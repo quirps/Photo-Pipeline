@@ -21,7 +21,7 @@ from pathlib import Path
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
-from cryptography.x509.oid import NameOID
+from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 
 BACKEND_HOST = "127.0.0.1"
 BACKEND_PORT = int(os.environ.get("PIPELINE_PORT", "8787"))
@@ -62,24 +62,92 @@ def cert_directory() -> Path:
     return directory
 
 
-def certificate_covers(cert_path: Path, ip: str) -> bool:
+def _load_certificate(path: Path) -> x509.Certificate | None:
     try:
-        cert = x509.load_pem_x509_certificate(cert_path.read_bytes())
+        return x509.load_pem_x509_certificate(path.read_bytes())
+    except Exception:  # noqa: BLE001 - a bad/old cert just triggers regeneration
+        return None
+
+
+def _certificate_covers(cert: x509.Certificate | None, ip: str) -> bool:
+    if cert is None:
+        return False
+    try:
         san = cert.extensions.get_extension_for_class(x509.SubjectAlternativeName).value
         return ip in {str(value) for value in san.get_values_for_type(x509.IPAddress)}
-    except Exception:  # noqa: BLE001 - a bad/old cert just triggers regeneration
+    except Exception:  # noqa: BLE001
         return False
+
+
+def ensure_ca(directory: Path) -> tuple[Path, Path]:
+    cert_path = directory / "capture-ca-cert.pem"
+    key_path = directory / "capture-ca-key.pem"
+    if cert_path.is_file() and key_path.is_file():
+        return cert_path, key_path
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    name = x509.Name(
+        [
+            x509.NameAttribute(NameOID.COMMON_NAME, "PhotoPipeline LAN CA"),
+            x509.NameAttribute(NameOID.ORGANIZATION_NAME, "PhotoPipeline LAN"),
+        ]
+    )
+    now = datetime.datetime.now(datetime.timezone.utc)
+    cert = (
+        x509.CertificateBuilder()
+        .subject_name(name)
+        .issuer_name(name)
+        .public_key(key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - datetime.timedelta(days=1))
+        .not_valid_after(now + datetime.timedelta(days=3650))
+        .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
+        .add_extension(
+            x509.KeyUsage(
+                digital_signature=True,
+                content_commitment=False,
+                key_encipherment=False,
+                data_encipherment=False,
+                key_agreement=False,
+                key_cert_sign=True,
+                crl_sign=True,
+                encipher_only=False,
+                decipher_only=False,
+            ),
+            critical=True,
+        )
+        .add_extension(x509.SubjectKeyIdentifier.from_public_key(key.public_key()), critical=False)
+        .sign(key, hashes.SHA256())
+    )
+    key_path.write_bytes(
+        key.private_bytes(
+            serialization.Encoding.PEM,
+            serialization.PrivateFormat.TraditionalOpenSSL,
+            serialization.NoEncryption(),
+        )
+    )
+    cert_path.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
+    print(f"[proxy] generated CA certificate in {directory}", flush=True)
+    return cert_path, key_path
 
 
 def ensure_certificate() -> tuple[Path, Path]:
     directory = cert_directory()
+    ca_cert_path, ca_key_path = ensure_ca(directory)
     cert_path = directory / "capture-cert.pem"
     key_path = directory / "capture-key.pem"
     ip = local_ip()
-    if cert_path.is_file() and key_path.is_file() and certificate_covers(cert_path, ip):
+    host = socket.gethostname()
+    ca_cert = _load_certificate(ca_cert_path)
+    existing = _load_certificate(cert_path) if (cert_path.is_file() and key_path.is_file()) else None
+    if (
+        ca_cert is not None
+        and existing is not None
+        and existing.issuer == ca_cert.subject
+        and _certificate_covers(existing, ip)
+    ):
         return cert_path, key_path
 
-    host = socket.gethostname()
+    ca_key = serialization.load_pem_private_key(ca_key_path.read_bytes(), password=None)
     key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
     name = x509.Name(
         [
@@ -100,14 +168,15 @@ def ensure_certificate() -> tuple[Path, Path]:
     cert = (
         x509.CertificateBuilder()
         .subject_name(name)
-        .issuer_name(name)
+        .issuer_name(ca_cert.subject if ca_cert is not None else name)
         .public_key(key.public_key())
         .serial_number(x509.random_serial_number())
         .not_valid_before(now - datetime.timedelta(days=1))
         .not_valid_after(now + datetime.timedelta(days=825))
         .add_extension(x509.SubjectAlternativeName(san), critical=False)
         .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
-        .sign(key, hashes.SHA256())
+        .add_extension(x509.ExtendedKeyUsage([ExtendedKeyUsageOID.SERVER_AUTH]), critical=False)
+        .sign(ca_key, hashes.SHA256())
     )
     key_path.write_bytes(
         key.private_bytes(
@@ -117,7 +186,7 @@ def ensure_certificate() -> tuple[Path, Path]:
         )
     )
     cert_path.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
-    print(f"[proxy] generated certificate for {ip} in {directory}", flush=True)
+    print(f"[proxy] generated CA-signed certificate for {ip} in {directory}", flush=True)
     return cert_path, key_path
 
 

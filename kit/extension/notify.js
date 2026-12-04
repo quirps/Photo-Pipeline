@@ -1,5 +1,5 @@
 (() => {
-  const PP_NOTIFY_VERSION = "0.3.9";
+  const PP_NOTIFY_VERSION = "0.5.0";
   if (window.__ppNotifyVersion === PP_NOTIFY_VERSION) return;
   if (window.__ppNotify) {
     console.warn("[PP-fix] older watcher is already running; reload the page to load", PP_NOTIFY_VERSION);
@@ -18,9 +18,11 @@
   const frameState = new Map(); // frameId -> { attempts, lastAt, direction }
   const busy = new Set(); // `${barcode}|${photoIndex}|${kind}`
   const failed = new Map(); // `${barcode}|${photoIndex}|${kind}` -> timestamp
-  const conditionCache = new Map(); // part -> { needs, analyzer, conditionHash }
-  const conditionLoading = new Set();
-  const conditionFailed = new Map(); // part -> timestamp
+  const itemDetailCache = new Map(); // part -> normalized item details (conditions, title, ...)
+  const itemDetailLoading = new Set();
+  const itemDetailFailed = new Map(); // part -> timestamp
+  const analysisCache = new Map(); // part -> { needs, analyzer }
+  const analysisLoading = new Set();
 
   function send(payload) {
     return new Promise((resolve) => {
@@ -166,17 +168,109 @@
   }
 
   // ---------------------------------------------------------------------
-  // Condition-description panel (teal, distinct from the amber AI flags).
+  // Item conditions from the station → shown as rows inside the card's
+  // existing "Photo check" notifications (.ai-agent).
   // ---------------------------------------------------------------------
-  function conditionKey(part) {
-    return "pp-condition:" + part;
+  function conditionSignature(conditions) {
+    return JSON.stringify((conditions || []).map((entry) => (entry.text || "").toLowerCase()));
   }
 
+  function prettyLabel(label) {
+    const value = String(label || "").trim();
+    if (!value || /^condition$/i.test(value)) return "";
+    return value.replace(/([a-z])([A-Z])/g, "$1 $2") + ": ";
+  }
+
+  function injectConditionNotifications(card, data) {
+    const conditions = (data && data.conditions) || [];
+    const existing = card.querySelector(".pp-condition-rows");
+    if (!conditions.length) {
+      if (existing) existing.remove();
+      return;
+    }
+    const signature = conditionSignature(conditions);
+    if (existing && existing.getAttribute("data-pp-sig") === signature) return;
+    if (existing) existing.remove();
+
+    let host = card.querySelector(".ai-agent");
+    let rows;
+    if (!host) {
+      host = document.createElement("div");
+      host.className = "ai-agent pp-condition-agent";
+      rows = document.createElement("div");
+      rows.className = "pp-condition-rows";
+      host.appendChild(rows);
+      const body = card.querySelector(".bi-card-body");
+      if (body && body.parentNode === card) card.insertBefore(host, body);
+      else card.appendChild(host);
+    } else {
+      rows = document.createElement("div");
+      rows.className = "pp-condition-rows";
+      const header = host.querySelector(".ai-agent-header");
+      if (header && header.parentNode === host) header.insertAdjacentElement("afterend", rows);
+      else host.insertBefore(rows, host.firstChild);
+    }
+    rows.setAttribute("data-pp-sig", signature);
+
+    const title = document.createElement("div");
+    title.textContent = "Item condition";
+    title.style.cssText = "font:700 11px/1.4 system-ui,-apple-system,Segoe UI,sans-serif;letter-spacing:.08em;text-transform:uppercase;color:#5eead4;margin:2px 0 2px;";
+    rows.appendChild(title);
+
+    conditions.slice(0, 4).forEach((condition) => {
+      const row = document.createElement("div");
+      row.className = "ai-agent-row pp-condition-row";
+      row.style.cssText = "display:flex;gap:8px;align-items:flex-start;margin:3px 0;padding:6px 8px;border-radius:8px;border-left:3px solid #2dd4bf;background:rgba(13,148,136,.12);color:#ccfbf1;";
+      const icon = document.createElement("i");
+      icon.className = "bi bi-info-circle ai-agent-row-icon";
+      icon.style.cssText = "color:#2dd4bf;margin-top:2px;flex:none;";
+      const text = document.createElement("span");
+      text.className = "ai-agent-row-text";
+      text.textContent = prettyLabel(condition.label) + condition.text;
+      row.append(icon, text);
+      rows.appendChild(row);
+    });
+    console.log("[PP-fix] conditions shown", data && data.partNumber, conditions);
+  }
+
+  async function ensureCardCondition(card) {
+    const part = cardPart(card);
+    if (!part) return;
+    if (itemDetailCache.has(part)) {
+      injectConditionNotifications(card, itemDetailCache.get(part));
+      return;
+    }
+    if (itemDetailLoading.has(part)) return;
+    const failedAt = itemDetailFailed.get(part) || 0;
+    if (Date.now() - failedAt < 120000) return;
+    itemDetailLoading.add(part);
+    try {
+      const response = await send({
+        type: "pipeline:condition",
+        partNumber: part
+      });
+      if (!response.ok || !response.condition) {
+        throw new Error(response.error || "no item details");
+      }
+      itemDetailCache.set(part, response.condition);
+      injectConditionNotifications(card, response.condition);
+    } catch (error) {
+      itemDetailFailed.set(part, Date.now());
+      console.warn("[PP-fix] item details fetch failed", part, error.message || error);
+    } finally {
+      itemDetailLoading.delete(part);
+    }
+  }
+
+  // ---------------------------------------------------------------------
+  // Optional "photo needs" panel (teal) derived from the same details,
+  // shown only on the target card.
+  // ---------------------------------------------------------------------
   function panelSignature(needs) {
     return JSON.stringify((needs || []).map((need) => (need.prompt || need.label || "").toLowerCase()));
   }
 
-  function injectConditionPanel(card, part, data) {
+  function injectAnalysisPanel(card, data) {
     const needs = (data && data.needs) || [];
     const existing = card.querySelector(".pp-photo-needs");
     if (!needs.length) {
@@ -238,45 +332,23 @@
     }
   }
 
-  async function ensureCondition(card, part) {
+  async function ensureTargetAnalysis() {
+    const target = document.querySelector(".bi-card.pp-target");
+    if (!target) return;
+    const part = cardPart(target);
     if (!part) return;
-    if (conditionCache.has(part)) {
-      injectConditionPanel(card, part, conditionCache.get(part));
+    const info = itemDetailCache.get(part);
+    if (!info) return;
+    const text = [info.conditionDescription, info.description].filter(Boolean).join(" ").trim();
+    if (!text) return;
+    if (analysisCache.has(part)) {
+      injectAnalysisPanel(target, analysisCache.get(part));
       return;
     }
-    let stored = null;
+    if (analysisLoading.has(part)) return;
+    analysisLoading.add(part);
     try {
-      stored = sessionStorage.getItem(conditionKey(part));
-    } catch (error) {
-      stored = null;
-    }
-    if (stored) {
-      try {
-        const parsed = JSON.parse(stored);
-        conditionCache.set(part, parsed);
-        injectConditionPanel(card, part, parsed);
-        return;
-      } catch (error) {
-        // fall through and refetch
-      }
-    }
-    if (conditionLoading.has(part)) return;
-    const failedAt = conditionFailed.get(part) || 0;
-    if (Date.now() - failedAt < 120000) return;
-    conditionLoading.add(part);
-    try {
-      const conditionResponse = await send({ type: "pipeline:condition", partNumber: part });
-      if (!conditionResponse.ok || !conditionResponse.condition) {
-        throw new Error(conditionResponse.error || "no condition data");
-      }
-      const info = conditionResponse.condition;
-      const text = [info.conditionDescription, info.description].filter(Boolean).join(" ");
-      if (!text) {
-        const empty = { needs: [], analyzer: "none" };
-        conditionCache.set(part, empty);
-        return;
-      }
-      const analysisResponse = await send({
+      const response = await send({
         type: "pipeline:analyze-condition",
         condition: {
           partNumber: part,
@@ -285,41 +357,24 @@
           description: info.description || ""
         }
       });
-      if (!analysisResponse.ok || !analysisResponse.analysis) {
-        throw new Error(analysisResponse.error || "analysis failed");
-      }
-      const analysis = analysisResponse.analysis;
-      const data = {
-        needs: analysis.needs || [],
-        analyzer: analysis.analyzer || "rules",
-        conditionHash: (info.conditionDescription || "").slice(0, 400)
-      };
-      conditionCache.set(part, data);
-      try {
-        sessionStorage.setItem(conditionKey(part), JSON.stringify(data));
-      } catch (error) {
-        // session storage may be unavailable
-      }
-      injectConditionPanel(card, part, data);
-      console.log("[PP-fix] condition needs", part, data.analyzer, data.needs);
+      if (!response.ok || !response.analysis) throw new Error(response.error || "analysis failed");
+      analysisCache.set(part, response.analysis);
+      injectAnalysisPanel(target, response.analysis);
+      console.log("[PP-fix] condition needs", part, response.analysis.analyzer, response.analysis.needs);
     } catch (error) {
-      conditionFailed.set(part, Date.now());
-      console.warn("[PP-fix] condition fetch failed", part, error.message || error);
+      console.warn("[PP-fix] condition analysis failed", part, error.message || error);
     } finally {
-      conditionLoading.delete(part);
+      analysisLoading.delete(part);
     }
-  }
-
-  function ensureTargetCondition() {
-    const target = document.querySelector(".bi-card.pp-target");
-    if (!target) return;
-    const part = cardPart(target);
-    if (part) ensureCondition(target, part);
   }
 
   function scan() {
     const cards = document.querySelectorAll(".bi-card");
     for (const card of cards) {
+      const hasNotifications = card.querySelector(".ai-agent");
+      if (hasNotifications || card.classList.contains("pp-target")) {
+        ensureCardCondition(card);
+      }
       if (!aiDone(card)) continue;
       const barcode = cardPart(card);
       if (!barcode) continue;
@@ -335,7 +390,7 @@
         handle(barcode, photo, text, kind);
       }
     }
-    ensureTargetCondition();
+    ensureTargetAnalysis();
   }
 
   let pending = 0;

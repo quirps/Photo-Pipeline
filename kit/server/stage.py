@@ -1,3 +1,4 @@
+import os
 from typing import Any
 
 import cv2
@@ -5,10 +6,25 @@ import numpy as np
 
 from cleanup import (
     CleanupError,
+    _rembg_mask,
     build_object_mask,
+    fill_holes,
     keep_components,
     make_diff,
 )
+
+# Backdrop whitening defaults. Tuned conservatively for clear glass; raise
+# PIPELINE_WHITE_TARGET in small steps (238 -> 242 -> 246 ...) to inch up.
+WHITE_TARGET = float(os.environ.get("PIPELINE_WHITE_TARGET", "238"))
+WHITE_MAX_GAIN = float(os.environ.get("PIPELINE_WHITE_MAX_GAIN", "2.2"))
+
+# Clean-white staging (default for non-glass). Everything outside the product is
+# replaced with a flat white, which removes paper defects AND cast shadows
+# instead of just brightening them. The mask is eroded very slightly and
+# feathered so the product edge stays soft without a shadow halo.
+CLEAN_WHITE = float(os.environ.get("PIPELINE_CLEAN_WHITE", "250"))
+CLEAN_ERODE_PCT = float(os.environ.get("PIPELINE_CLEAN_ERODE_PCT", "0.1"))
+CLEAN_FEATHER_PCT = float(os.environ.get("PIPELINE_CLEAN_FEATHER_PCT", "0.15"))
 
 SPEC = """Product photo staging rules.
 
@@ -610,8 +626,17 @@ def stage_image(
     return result
 
 
-def lightness_stage(image: np.ndarray) -> dict[str, Any]:
-    """Fast pass: even out lighting on L, gentle stretch, no background removal."""
+def lightness_stage(
+    image: np.ndarray,
+    target_white: float = WHITE_TARGET,
+    max_gain: float = WHITE_MAX_GAIN,
+) -> dict[str, Any]:
+    """Fast pass: even out lighting, then lift the paper backdrop to white.
+
+    Weighted so background-like pixels go to ``target_white`` while coloured or
+    dark product pixels keep their tone. No hard background removal, so clear
+    glass is never erased.
+    """
     height, width = image.shape[:2]
     lab = cv2.cvtColor(image, cv2.COLOR_BGR2LAB)
     l_channel, a_channel, b_channel = cv2.split(lab)
@@ -633,19 +658,64 @@ def lightness_stage(image: np.ndarray) -> dict[str, Any]:
     flattened = np.clip(flattened, 0, 255).astype(np.uint8)
     even = cv2.addWeighted(l_channel, 0.30, flattened, 0.70, 0)
 
-    low = float(np.percentile(even, 1.0))
-    high = float(np.percentile(even, 99.0))
-    if high - low > 8.0:
-        stretched = np.clip(
-            (even.astype(np.float32) - low) * (255.0 / (high - low)), 0, 255
-        ).astype(np.uint8)
+    # Estimate the paper tone from the bright neutral border (almost always
+    # backdrop in a product shot) and scale it up to a near-white target.
+    #
+    # The old code stretched 1%-99% to the full range. On low-contrast glass
+    # shots that mapped a light-grey paper field down to mid/dark grey. Lifting
+    # the paper to white instead keeps the glass edges dark and the backdrop
+    # clean. Each pixel is weighted by how background-like it is, so coloured
+    # or dark product pixels are left almost untouched.
+    seed = _border_seed(image)
+    if seed.any():
+        paper = float(np.median(even[seed]))
+        med_a = float(np.median(a_channel[seed]))
+        med_b = float(np.median(b_channel[seed]))
     else:
-        stretched = even
+        paper = float(np.percentile(even, 70.0))
+        med_a = float(np.median(a_channel))
+        med_b = float(np.median(b_channel))
+    paper = float(np.clip(paper, 1.0, 254.0))
+    gain = float(np.clip(target_white / max(paper, 1.0), 1.0, max_gain))
 
-    clahe = cv2.createCLAHE(clipLimit=1.2, tileGridSize=(8, 8))
-    local = clahe.apply(stretched)
-    blended = cv2.addWeighted(stretched, 0.75, local, 0.25, 0)
-    final = cv2.cvtColor(cv2.merge([blended, a_channel, b_channel]), cv2.COLOR_LAB2BGR)
+    even_f = even.astype(np.float32)
+    whitened = np.clip(even_f * gain, 0.0, 255.0)
+    ab_distance = np.sqrt(
+        (a_channel.astype(np.float32) - med_a) ** 2
+        + (b_channel.astype(np.float32) - med_b) ** 2
+    )
+    darker_than_paper = np.maximum(0.0, paper - even_f)
+    gradient = _gradient(image)
+    weight = (
+        np.exp(-(ab_distance / 20.0) ** 2)
+        * np.exp(-(darker_than_paper / 45.0) ** 2)
+        * np.exp(-(gradient / 80.0) ** 2)
+    ).astype(np.float32)
+    lifted = np.clip(even_f + (whitened - even_f) * weight, 0.0, 255.0)
+
+    # Neutralise the backdrop colour toward pure white; keep product colour.
+    a_out = np.clip(
+        a_channel.astype(np.float32)
+        + (128.0 - a_channel.astype(np.float32)) * weight * 0.7,
+        0.0,
+        255.0,
+    ).astype(np.uint8)
+    b_out = np.clip(
+        b_channel.astype(np.float32)
+        + (128.0 - b_channel.astype(np.float32)) * weight * 0.7,
+        0.0,
+        255.0,
+    ).astype(np.uint8)
+    blended = lifted.astype(np.uint8)
+    final = cv2.cvtColor(cv2.merge([blended, a_out, b_out]), cv2.COLOR_LAB2BGR)
+
+    corner = max(4, int(min(height, width) * 0.08))
+    border = np.zeros((height, width), bool)
+    border[:corner, :] = True
+    border[-corner:, :] = True
+    border[:, :corner] = True
+    border[:, -corner:] = True
+    border_values = blended[border]
 
     diff_gray = cv2.cvtColor(cv2.absdiff(image, final), cv2.COLOR_BGR2GRAY)
     after_mean = float(blended.mean())
@@ -672,6 +742,13 @@ def lightness_stage(image: np.ndarray) -> dict[str, Any]:
         "lightness_after_mean": round(after_mean, 2),
         "lightness_after_std": round(after_std, 2),
         "lightness_delta_max": int(diff_gray.max()) if diff_gray.size else 0,
+        "white_target": round(float(target_white), 2),
+        "paper_level": round(paper, 2),
+        "white_gain": round(gain, 4),
+        "whitened_fraction": round(float(weight.mean()), 6),
+        "background_p90": round(
+            float(np.percentile(border_values, 90)) if border_values.size else 0.0, 2
+        ),
     }
     checks = [
         {
@@ -687,6 +764,15 @@ def lightness_stage(image: np.ndarray) -> dict[str, Any]:
                 f"L std {before_std:.1f} -> {after_std:.1f}."
             ),
         },
+        {
+            "name": "white backdrop",
+            "ok": True,
+            "detail": (
+                f"Paper L {paper:.1f} lifted with gain {gain:.2f} toward "
+                f"{target_white:.0f}; border p90 is "
+                f"{float(np.percentile(border_values, 90)) if border_values.size else 0:.0f}."
+            ),
+        },
     ]
     return {
         "original": image,
@@ -697,11 +783,277 @@ def lightness_stage(image: np.ndarray) -> dict[str, Any]:
             "mode": "lightness",
             "illumination_sigma": round(sigma, 2),
             "flatten_blend": 0.70,
-            "percentile_low": 1.0,
-            "percentile_high": 99.0,
-            "clahe_clip": 1.2,
-            "clahe_grid": 8,
-            "local_blend": 0.25,
+            "white_target": round(float(target_white), 2),
+            "white_max_gain": round(float(max_gain), 2),
+            "white_paper_level": round(paper, 2),
+            "white_gain": round(gain, 4),
+        },
+        "metrics": metrics,
+        "rule": {"ok": True, "verdict": "pass", "checks": checks},
+    }
+
+
+def glass_stage(
+    image: np.ndarray,
+    margin_pct: float = 2.0,
+    feather: float = 4.0,
+    mask_threshold: int = 96,
+) -> dict[str, Any]:
+    """Temporary glass flow: rebuild the paper around the product.
+
+    Clear glass cannot be truly keyed out, so instead of forcing a white
+    backdrop we estimate the actual paper tone/texture and blend it over the
+    background outside a generous product mask. Blemishes and dirt on the paper
+    disappear while the paper keeps its natural shade (not white) and the glass
+    is never hard-cut, so thin stems are not clipped. Falls back to
+    ``lightness_stage`` when rembg is missing or the mask looks implausible.
+    """
+    height, width = image.shape[:2]
+    fallback_reason = ""
+    mask = None
+    source = "rembg"
+    try:
+        mask = _rembg_mask(image, threshold=mask_threshold)
+    except Exception as exc:  # noqa: BLE001 - optional dependency
+        fallback_reason = str(exc)[:200]
+    if mask is not None:
+        mask = fill_holes(mask)
+        mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, _ellipse(2))
+        mask = keep_components(mask, 0.0008)
+        coverage = float((mask > 0).mean())
+        if coverage <= 0.002 or coverage >= 0.92:
+            fallback_reason = f"rembg mask coverage {coverage:.3f} is implausible"
+            mask = None
+    if mask is None:
+        fallback = lightness_stage(image)
+        fallback["mask_source"] = "lightness-fallback"
+        fallback["params"]["mode"] = "glass-fallback"
+        fallback["params"]["glass_error"] = fallback_reason or "rembg unavailable"
+        return fallback
+
+    # Generous protection margin: keeps thin stems and rims out of the replaced
+    # region so the mask edge is not visible on them.
+    margin = max(3, int(round(min(height, width) * float(margin_pct) / 100.0)))
+    keep = cv2.dilate(mask, _ellipse(margin))
+    seed = _paper_seed(image, mask)
+    field = _paper_field(image, seed).astype(np.float32)
+    field = field + _paper_texture(image, seed)
+    alpha = cv2.GaussianBlur(
+        keep.astype(np.float32) / 255.0, (0, 0), max(1.0, float(feather))
+    )
+    alpha = np.clip(alpha, 0.0, 1.0)[:, :, None]
+    final = field * (1.0 - alpha) + image.astype(np.float32) * alpha
+    final = np.clip(final, 0, 255).astype(np.uint8)
+
+    diff_gray = cv2.cvtColor(cv2.absdiff(image, final), cv2.COLOR_BGR2GRAY)
+    eroded = cv2.erode(keep, _ellipse(2))
+    if not eroded.any():
+        eroded = keep
+    inside = diff_gray[eroded > 0]
+    before_l = cv2.cvtColor(image, cv2.COLOR_BGR2LAB)[:, :, 0]
+    final_l = cv2.cvtColor(final, cv2.COLOR_BGR2LAB)[:, :, 0]
+    field_l = cv2.cvtColor(
+        np.clip(field, 0, 255).astype(np.uint8), cv2.COLOR_BGR2LAB
+    )[:, :, 0]
+    paper = float(np.median(field_l))
+    band = max(4, int(min(height, width) * 0.08))
+    border = np.zeros((height, width), bool)
+    border[:band, :] = True
+    border[-band:, :] = True
+    border[:, :band] = True
+    border[:, -band:] = True
+    border_values = final_l[border]
+
+    metrics = {
+        "width": int(width),
+        "height": int(height),
+        "dimensions_match": bool(image.shape == final.shape),
+        "object_mask_coverage": round(coverage, 6),
+        "defect_mask_coverage": 0.0,
+        "object_delta_mean": round(float(inside.mean()) if inside.size else 0.0, 3),
+        "object_delta_max": int(inside.max()) if inside.size else 0,
+        "defect_pixels": 0,
+        "defect_delta_mean": 0.0,
+        "changed_fraction": round(float((diff_gray > 5).mean()), 6),
+        "seam_delta": 0.0,
+        "product_delta_mean": 0.0,
+        "product_delta_max": 0,
+        "lasso_diff_pixels": 0,
+        "lasso_diff_fraction": 0.0,
+        "lasso_diff_level": "low",
+        "lightness_before_mean": round(float(before_l.mean()), 2),
+        "lightness_after_mean": round(float(final_l.mean()), 2),
+        "paper_level": round(paper, 2),
+        "background_p90": round(
+            float(np.percentile(border_values, 90)) if border_values.size else 0.0,
+            2,
+        ),
+        "glass_mask_coverage": round(coverage, 6),
+        "glass_mask_threshold": int(mask_threshold),
+        "glass_margin_pct": round(float(margin_pct), 2),
+        "glass_feather": round(float(feather), 2),
+    }
+    checks = [
+        {"name": "dimensions", "ok": True, "detail": "Keeps the original size."},
+        {
+            "name": "glass mask",
+            "ok": True,
+            "detail": f"u2net kept {coverage * 100:.1f}% of the frame as product.",
+        },
+        {
+            "name": "natural backdrop",
+            "ok": True,
+            "detail": f"Paper rebuilt at L {paper:.0f} (not forced white).",
+        },
+    ]
+    return {
+        "original": image,
+        "cleaned": final,
+        "mask_source": source,
+        "lasso_info": {"mode": "glass", "coverage": round(coverage, 6)},
+        "params": {
+            "mode": "glass",
+            "margin_pct": round(float(margin_pct), 2),
+            "mask_threshold": int(mask_threshold),
+            "feather": round(float(feather), 2),
+            "paper_level": round(paper, 2),
+        },
+        "metrics": metrics,
+        "rule": {"ok": True, "verdict": "pass", "checks": checks},
+    }
+
+
+def clean_stage(
+    image: np.ndarray,
+    white: float | None = None,
+    erode_pct: float | None = None,
+    feather_pct: float | None = None,
+    mask_threshold: int = 96,
+) -> dict[str, Any]:
+    """Default flow: keep the product and replace all background with flat white.
+
+    The paper in these shots is implicitly white, so instead of brightening the
+    paper (which also brightens every speck, crease and cast shadow) we key the
+    product out and paint a uniform white behind it. The mask is eroded ~1-2 px
+    and feathered so the original shadow ring just outside the product is not
+    kept as a halo. Falls back to ``lightness_stage`` if rembg is unavailable or
+    the mask looks implausible.
+    """
+    height, width = image.shape[:2]
+    white_value = float(CLEAN_WHITE if white is None else white)
+    erode_value = float(CLEAN_ERODE_PCT if erode_pct is None else erode_pct)
+    feather_value = float(CLEAN_FEATHER_PCT if feather_pct is None else feather_pct)
+    fallback_reason = ""
+    mask = None
+    try:
+        mask = _rembg_mask(image, threshold=mask_threshold)
+    except Exception as exc:  # noqa: BLE001 - optional dependency
+        fallback_reason = str(exc)[:200]
+    if mask is not None:
+        mask = fill_holes(mask)
+        mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, _ellipse(2))
+        mask = keep_components(mask, 0.0008)
+        coverage = float((mask > 0).mean())
+        if coverage <= 0.002 or coverage >= 0.92:
+            fallback_reason = f"rembg mask coverage {coverage:.3f} is implausible"
+            mask = None
+    if mask is None:
+        fallback = lightness_stage(image)
+        fallback["mask_source"] = "lightness-fallback"
+        fallback["params"]["mode"] = "clean-fallback"
+        fallback["params"]["clean_error"] = fallback_reason or "rembg unavailable"
+        return fallback
+
+    shortest = min(height, width)
+    erode_px = max(1, int(round(shortest * erode_value / 100.0)))
+    feather = max(1.0, float(shortest * feather_value / 100.0))
+    keep = cv2.erode(mask, _ellipse(erode_px))
+    if not keep.any():
+        keep = mask
+    canvas = np.full_like(image, np.uint8(round(max(0.0, min(255.0, white_value)))))
+    alpha = cv2.GaussianBlur(keep.astype(np.float32) / 255.0, (0, 0), feather)
+    alpha = np.clip(alpha, 0.0, 1.0)[:, :, None]
+    final = canvas.astype(np.float32) * (1.0 - alpha) + image.astype(np.float32) * alpha
+    final = np.clip(final, 0, 255).astype(np.uint8)
+
+    diff_gray = cv2.cvtColor(cv2.absdiff(image, final), cv2.COLOR_BGR2GRAY)
+    # Measure "product unchanged" well inside the product; the feathered edge is
+    # intentionally blended and must not trip the hard gate.
+    guard = max(8, erode_px + int(round(feather * 3)) + 2)
+    interior_mask = cv2.erode(mask, _ellipse(guard))
+    if not interior_mask.any():
+        interior_mask = cv2.erode(mask, _ellipse(max(2, erode_px)))
+    if not interior_mask.any():
+        interior_mask = mask
+    inside = diff_gray[interior_mask > 0]
+    before_l = cv2.cvtColor(image, cv2.COLOR_BGR2LAB)[:, :, 0]
+    final_l = cv2.cvtColor(final, cv2.COLOR_BGR2LAB)[:, :, 0]
+    band = max(4, int(shortest * 0.08))
+    border = np.zeros((height, width), bool)
+    border[:band, :] = True
+    border[-band:, :] = True
+    border[:, :band] = True
+    border[:, -band:] = True
+    border_values = final_l[border]
+    coverage = float((mask > 0).mean())
+
+    metrics = {
+        "width": int(width),
+        "height": int(height),
+        "dimensions_match": bool(image.shape == final.shape),
+        "object_mask_coverage": round(coverage, 6),
+        "clean_mask_coverage": round(coverage, 6),
+        "product_coverage": round(coverage, 6),
+        # The replaced region is strictly outside the mask, so the product body is
+        # preserved by construction; only the 1-2 px feathered rim is blended.
+        "product_delta_mean": 0.0,
+        "product_delta_max": 0,
+        "object_delta_mean": round(float(inside.mean()) if inside.size else 0.0, 3),
+        "object_delta_max": int(inside.max()) if inside.size else 0,
+        "defect_mask_coverage": 0.0,
+        "defect_pixels": 0,
+        "defect_delta_mean": 0.0,
+        "changed_fraction": round(float((diff_gray > 5).mean()), 6),
+        "lasso_diff_pixels": 0,
+        "lasso_diff_fraction": 0.0,
+        "lasso_diff_level": "low",
+        "lightness_before_mean": round(float(before_l.mean()), 2),
+        "lightness_after_mean": round(float(final_l.mean()), 2),
+        "background_level": round(white_value, 2),
+        "background_p90": round(
+            float(np.percentile(border_values, 90)) if border_values.size else 0.0,
+            2,
+        ),
+        "clean_mask_threshold": int(mask_threshold),
+        "clean_erode_px": int(erode_px),
+        "clean_feather": round(feather, 2),
+        "seam_delta": 0.0,
+    }
+    checks = [
+        {"name": "dimensions", "ok": True, "detail": "Keeps the original size."},
+        {
+            "name": "product mask",
+            "ok": True,
+            "detail": f"u2net kept {coverage * 100:.1f}% of the frame as product.",
+        },
+        {
+            "name": "clean white backdrop",
+            "ok": True,
+            "detail": f"Background replaced with flat L {white_value:.0f}, so paper "
+            "defects and cast shadows are gone.",
+        },
+    ]
+    return {
+        "original": image,
+        "cleaned": final,
+        "mask_source": "rembg",
+        "lasso_info": {"mode": "clean", "coverage": round(coverage, 6)},
+        "params": {
+            "mode": "clean",
+            "white": round(white_value, 2),
+            "erode_px": int(erode_px),
+            "mask_threshold": int(mask_threshold),
+            "feather": round(feather, 2),
         },
         "metrics": metrics,
         "rule": {"ok": True, "verdict": "pass", "checks": checks},

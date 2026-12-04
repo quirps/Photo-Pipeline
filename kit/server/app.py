@@ -21,13 +21,18 @@ from batch import BatchStore, StageQueue, new_stage_id, normalize_barcode
 from blur import sharpness
 from focus import assess as assess_focus
 from judge import JudgeError, analyze_condition_text, config_summary, judge_item
+from curation import CurationStore
 from partmeta import PartMetaQueue
+from sessions import SessionStore
 
 BASE = Path(__file__).resolve().parent
 STORAGE = Path(os.environ.get("PIPELINE_STORAGE", BASE / "storage")).resolve()
 CLEANUP_ROOT = Path(os.environ.get("PIPELINE_CLEANUP_ROOT", BASE.parent / "cleanup")).resolve()
 DATA_ROOT = Path(os.environ.get("PIPELINE_DATA_ROOT", STORAGE.parent / "data")).resolve()
 THRESHOLD = float(os.environ.get("PIPELINE_BLUR_THRESHOLD", "100"))
+SIMILAR_DISTANCE = max(0, int(os.environ.get("PIPELINE_SIMILAR_DISTANCE", "20")))
+MIN_PHOTOS = max(1, int(os.environ.get("PIPELINE_MIN_PHOTOS", "5")))
+MAX_PHOTOS = max(MIN_PHOTOS, int(os.environ.get("PIPELINE_MAX_PHOTOS", "7")))
 STAGE_WORKERS = max(1, int(os.environ.get("PIPELINE_STAGE_WORKERS", "2")))
 TOKEN = os.environ.get("PIPELINE_TOKEN", "").strip()
 PORT = int(os.environ.get("PORT", "8787"))
@@ -39,10 +44,14 @@ STATION_COOKIE_FILE = Path(
     or (Path(os.environ.get("CRATE_FIT_DATA_DIR") or (Path.home() / ".crate_fit")) / "headless-auth-cookies.json")
 ).resolve()
 PART_META_ROOT = DATA_ROOT / "part_meta"
+SESSIONS_ROOT = DATA_ROOT / "sessions"
+CERT_DIR = Path(os.environ.get("PIPELINE_CERT_DIR", DATA_ROOT / "certs")).resolve()
+MAX_SESSIONS = max(1, int(os.environ.get("PIPELINE_MAX_SESSIONS", "100")))
 STORAGE.mkdir(parents=True, exist_ok=True)
 CLEANUP_ROOT.mkdir(parents=True, exist_ok=True)
 DATA_ROOT.mkdir(parents=True, exist_ok=True)
 PART_META_ROOT.mkdir(parents=True, exist_ok=True)
+SESSIONS_ROOT.mkdir(parents=True, exist_ok=True)
 
 app = FastAPI(title="Photo Pipeline", version="0.3.0")
 app.add_middleware(
@@ -60,6 +69,8 @@ META_QUEUE = PartMetaQueue(
     STATION_COOKIE_FILE,
     STATION_COOKIE,
 ) if PART_META_ENABLED else None
+SESSIONS = SessionStore(SESSIONS_ROOT, max_sessions=MAX_SESSIONS)
+CURATION = CurationStore(DATA_ROOT / "curation.json")
 CACHE: dict[str, tuple[int, int, dict[str, Any]]] = {}
 CACHE_PATH = DATA_ROOT / "photos_cache.json"
 CACHE_VERSION = 2
@@ -80,6 +91,10 @@ def warm_focus_model() -> None:
         pass
     try:
         QUEUE.resume()
+    except Exception:
+        pass
+    try:
+        SESSIONS.start_watcher()
     except Exception:
         pass
 SIM_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp"}
@@ -330,6 +345,12 @@ def ingest_frame(path: Path, barcode: str | None, fast: bool = False) -> dict[st
             "fast": bool(fast),
         }
     )
+    threading.Thread(
+        target=_similarity_worker,
+        args=(item_key, frame["frameId"], path),
+        name="similarity-worker",
+        daemon=True,
+    ).start()
     if fast:
         def quick_focus() -> None:
             try:
@@ -601,7 +622,10 @@ def photos() -> dict[str, Any]:
 
 @app.get("/api/items")
 def items() -> dict[str, Any]:
-    return STORE.list_items()
+    data = STORE.list_items()
+    for entry in data.get("items", []):
+        entry["photoTarget"] = _photo_target(entry)
+    return data
 
 
 @app.get("/api/items/{barcode}")
@@ -609,6 +633,7 @@ def item(barcode: str):
     data = STORE.get(barcode)
     if data is None:
         return JSONResponse({"error": "not found"}, status_code=404)
+    data["photoTarget"] = _photo_target(data)
     return data
 
 
@@ -620,6 +645,7 @@ def activate_item(payload: dict[str, Any] | None = Body(default=None)):
         return JSONResponse({"error": str(exc)}, status_code=400)
     ensure_part_meta(data["barcode"])
     data = STORE.get(data["barcode"]) or data
+    data["photoTarget"] = _photo_target(data)
     return {"active": data["barcode"], "item": data}
 
 
@@ -672,17 +698,16 @@ def decide_frame(
     return {"frame": frame}
 
 
-@app.post("/api/items/{barcode}/frames/{frame_id}/restage")
-def restage_frame(barcode: str, frame_id: str):
+def _queue_restage(barcode: str, frame_id: str) -> dict[str, Any] | None:
     data = STORE.get(barcode)
     if data is None:
-        return JSONResponse({"error": "not found"}, status_code=404)
+        return None
     frame = next((entry for entry in data["frames"] if entry.get("frameId") == frame_id), None)
     if frame is None:
-        return JSONResponse({"error": "frame not found"}, status_code=404)
+        return None
     source = Path(str(frame.get("path") or ""))
     if not source.is_file():
-        return JSONResponse({"error": "source frame missing"}, status_code=404)
+        return None
     stage_id = new_stage_id(barcode, frame_id)
     STORE.update_frame(
         barcode,
@@ -693,7 +718,65 @@ def restage_frame(barcode: str, frame_id: str):
     QUEUE.submit(
         {"barcode": barcode, "frameId": frame_id, "path": str(source), "stageId": stage_id}
     )
-    return {"frameId": frame_id, "stageId": stage_id, "status": "queued"}
+    return {"frameId": frame_id, "stageId": stage_id}
+
+
+@app.post("/api/items/{barcode}/frames/{frame_id}/restage")
+def restage_frame(barcode: str, frame_id: str):
+    result = _queue_restage(barcode, frame_id)
+    if result is None:
+        return JSONResponse(
+            {"error": "frame not found or source frame missing"}, status_code=404
+        )
+    # The cleaned image will change but the frame ids will not, so clear the
+    # relayed marker or staging would keep showing the old "Updated" state.
+    CURATION.clear_relayed(barcode)
+    return {**result, "status": "queued"}
+
+
+@app.post("/api/items/{barcode}/glass")
+def set_item_glass(barcode: str, payload: dict[str, Any] | None = Body(default=None)):
+    body = payload or {}
+    try:
+        item = STORE.set_glass(barcode, bool(body.get("glass", True)))
+    except KeyError:
+        return JSONResponse({"error": "not found"}, status_code=404)
+    queued: list[str] = []
+    if bool(body.get("restage", True)):
+        for frame in item.get("frames", []):
+            frame_id = frame.get("frameId")
+            if frame_id and _queue_restage(barcode, str(frame_id)):
+                queued.append(str(frame_id))
+        if queued:
+            CURATION.clear_relayed(barcode)
+    return {"glass": bool(item.get("glass")), "queued": queued}
+
+
+@app.post("/api/items/{barcode}/stage-mode")
+def set_item_stage_mode(
+    barcode: str, payload: dict[str, Any] | None = Body(default=None)
+):
+    body = payload or {}
+    mode = str(body.get("mode") or "auto").strip().lower()
+    if mode not in ("auto", "clean", "light", "legacy"):
+        return JSONResponse(
+            {"error": "mode must be auto, clean, light or legacy"}, status_code=400
+        )
+    try:
+        item = STORE.set_part_meta(barcode, stage_mode="" if mode == "auto" else mode)
+    except KeyError:
+        return JSONResponse({"error": "not found"}, status_code=404)
+    if item is None:
+        return JSONResponse({"error": "not found"}, status_code=404)
+    queued: list[str] = []
+    if bool(body.get("restage", True)):
+        for frame in item.get("frames", []):
+            frame_id = frame.get("frameId")
+            if frame_id and _queue_restage(barcode, str(frame_id)):
+                queued.append(str(frame_id))
+        if queued:
+            CURATION.clear_relayed(barcode)
+    return {"stage_mode": item.get("stage_mode") or "auto", "queued": queued}
 
 
 @app.post("/api/items/{barcode}/completed")
@@ -877,12 +960,21 @@ def item_staged(barcode: str, request: Request):
         stage = frame.get("stage") or {}
         if stage.get("status") != "done":
             continue
+        if frame.get("supersededBy"):
+            continue
         stage_id = stage.get("id")
         if not stage_id:
             continue
         url = f"/cleanup/{stage_id}/cleaned.png"
         preview = f"/cleanup/{stage_id}/cleaned-preview.jpg"
         metrics = stage.get("metrics") or {}
+        received = frame.get("received")
+        received_ms = None
+        if received:
+            try:
+                received_ms = int(datetime.fromisoformat(str(received)).timestamp() * 1000)
+            except (TypeError, ValueError):
+                received_ms = None
         images.append(
             {
                 "frameId": frame.get("frameId"),
@@ -894,7 +986,10 @@ def item_staged(barcode: str, request: Request):
                 "previewAbsoluteUrl": base + preview,
                 "width": metrics.get("width"),
                 "height": metrics.get("height"),
-                "received": frame.get("received"),
+                "received": received,
+                "receivedMs": received_ms,
+                "dhash": frame.get("dhash"),
+                "similarTo": frame.get("similarTo"),
                 "rule": (stage.get("rule") or {}).get("verdict"),
                 "stageMs": stage.get("stageMs"),
                 "writeMs": stage.get("writeMs"),
@@ -903,12 +998,31 @@ def item_staged(barcode: str, request: Request):
                 "fast": stage.get("fast", False),
             }
         )
-    images.sort(key=lambda entry: entry.get("order") or 0)
+    # Prefer the newest of near-identical shots.  Keep the newest of each
+    # perceptual-hash cluster and report how many older twins were folded in.
+    images.sort(key=lambda entry: entry.get("order") or 0, reverse=True)
+    kept: list[dict[str, Any]] = []
+    for entry in images:
+        digest = entry.get("dhash")
+        keeper = None
+        if digest:
+            for candidate in kept:
+                other = candidate.get("dhash")
+                if other and _hamming_hex(digest, other) <= SIMILAR_DISTANCE:
+                    keeper = candidate
+                    break
+        if keeper is not None:
+            keeper["similarCount"] = int(keeper.get("similarCount") or 1) + 1
+            continue
+        entry["similarCount"] = 1
+        kept.append(entry)
+    kept.sort(key=lambda entry: entry.get("order") or 0)
     return {
         "barcode": data.get("barcode"),
         "partNumber": data.get("partNumber") or data.get("barcode"),
-        "count": len(images),
-        "images": images,
+        "count": len(kept),
+        "images": kept,
+        "photoTarget": _photo_target(data),
         "generatedAt": datetime.now(timezone.utc).isoformat(),
     }
 
@@ -927,11 +1041,15 @@ def item_frames(barcode: str):
                 "order": frame.get("order"),
                 "received": frame.get("received"),
                 "decision": frame.get("decision"),
+                "similarTo": frame.get("similarTo"),
+                "similarDistance": frame.get("similarDistance"),
+                "supersededBy": frame.get("supersededBy"),
                 "stage": {"id": stage.get("id"), "status": stage.get("status")},
             }
         )
     frames.sort(key=lambda entry: entry.get("order") or 0)
     return {
+        "photoTarget": _photo_target(data),
         "barcode": data.get("barcode"),
         "partNumber": data.get("partNumber") or data.get("barcode"),
         "frames": frames,
@@ -1160,6 +1278,131 @@ def _dhash_image(image: Any) -> Any:
     gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY) if image.ndim == 3 else image
     small = cv2.resize(gray, (17, 16), interpolation=cv2.INTER_AREA)
     return (small[:, 1:] > small[:, :-1]).flatten()
+
+
+def _dhash_hex(image: Any) -> str:
+    bits = _dhash_image(image)
+    value = 0
+    for bit in bits:
+        value = (value << 1) | (1 if bool(bit) else 0)
+    return f"{value:064x}"
+
+
+def _hamming_hex(first: str, second: str) -> int:
+    try:
+        return bin(int(first, 16) ^ int(second, 16)).count("1")
+    except (TypeError, ValueError):
+        return 10**6
+
+
+def _photo_target(item: dict[str, Any]) -> dict[str, Any]:
+    frames = item.get("frames") or []
+    distinct = 0
+    superseded = 0
+    for frame in frames:
+        if frame.get("supersededBy"):
+            superseded += 1
+            continue
+        if (frame.get("stage") or {}).get("status") == "done":
+            distinct += 1
+    return {
+        "min": MIN_PHOTOS,
+        "max": MAX_PHOTOS,
+        "distinct": distinct,
+        "superseded": superseded,
+        "ready": MIN_PHOTOS <= distinct <= MAX_PHOTOS,
+        "full": distinct >= MAX_PHOTOS,
+        "need": max(0, MIN_PHOTOS - distinct),
+        "extra": max(0, distinct - MAX_PHOTOS),
+    }
+
+
+def _stage_frames(item: dict[str, Any]) -> list[dict[str, Any]]:
+    frames: list[dict[str, Any]] = []
+    for frame in item.get("frames", []):
+        stage = frame.get("stage") or {}
+        if stage.get("status") != "done":
+            continue
+        stage_id = stage.get("id")
+        if not stage_id:
+            continue
+        received = frame.get("received")
+        received_ms = None
+        if received:
+            try:
+                received_ms = int(datetime.fromisoformat(str(received)).timestamp() * 1000)
+            except (TypeError, ValueError):
+                received_ms = None
+        metrics = stage.get("metrics") or {}
+        frames.append(
+            {
+                "frameId": frame.get("frameId"),
+                "order": frame.get("order"),
+                "received": received,
+                "receivedMs": received_ms,
+                "previewUrl": f"/cleanup/{stage_id}/cleaned-preview.jpg",
+                "url": f"/cleanup/{stage_id}/cleaned.png",
+                "supersededBy": frame.get("supersededBy"),
+                "similarTo": frame.get("similarTo"),
+                "rule": (stage.get("rule") or {}).get("verdict"),
+                "width": metrics.get("width"),
+                "height": metrics.get("height"),
+            }
+        )
+    frames.sort(key=lambda entry: entry.get("order") or 0)
+    return frames
+
+
+def _similarity_worker(item_key: str, frame_id: str, path: Path) -> None:
+    """Store a perceptual hash and flag a very similar older shot.
+
+    The older shot is marked ``supersededBy`` so the newest of a near-identical
+    pair is the one the pipeline pushes.  It is never deleted, so nothing is lost.
+    """
+    try:
+        import cv2
+
+        image = cv2.imread(str(path), cv2.IMREAD_COLOR)
+        if image is None:
+            return
+        digest = _dhash_hex(image)
+        STORE.update_frame(item_key, frame_id, dhash=digest)
+        data = STORE.get(item_key)
+        if not data:
+            return
+        current = next((f for f in data.get("frames", []) if f.get("frameId") == frame_id), None)
+        current_order = int((current or {}).get("order") or 0)
+        best_distance = None
+        best_id = None
+        for frame in data.get("frames", []):
+            other_id = frame.get("frameId")
+            if not other_id or other_id == frame_id or frame.get("supersededBy"):
+                continue
+            if int(frame.get("order") or 0) >= current_order:
+                continue
+            other = frame.get("dhash")
+            if not other:
+                other_path = Path(str(frame.get("path") or ""))
+                if not other_path.is_file():
+                    continue
+                other_image = cv2.imread(str(other_path), cv2.IMREAD_COLOR)
+                if other_image is None:
+                    continue
+                other = _dhash_hex(other_image)
+                STORE.update_frame(item_key, other_id, dhash=other)
+            distance = _hamming_hex(digest, other)
+            if best_distance is None or distance < best_distance:
+                best_distance = distance
+                best_id = other_id
+        if best_id is not None and best_distance is not None and best_distance <= SIMILAR_DISTANCE:
+            STORE.update_frame(
+                item_key, best_id, supersededBy=frame_id, similarDistance=best_distance
+            )
+            STORE.update_frame(
+                item_key, frame_id, similarTo=best_id, similarDistance=best_distance
+            )
+    except Exception:  # noqa: BLE001 - similarity is best-effort, never block ingest
+        pass
 
 
 def _decode_image_data(value: str) -> Any:
@@ -1429,6 +1672,273 @@ def android_app():
         media_type="application/vnd.android.package-archive",
         filename="pipeline-relay.apk",
     )
+
+
+@app.get("/ca.crt")
+def ca_certificate():
+    path = CERT_DIR / "capture-ca-cert.pem"
+    if not path.is_file():
+        return JSONResponse(
+            {"error": "CA certificate not generated yet. Restart the capture HTTPS proxy."},
+            status_code=404,
+        )
+    return FileResponse(
+        path,
+        media_type="application/x-x509-ca-cert",
+        filename="photopipeline-ca.crt",
+    )
+
+
+@app.get("/api/sessions/status")
+def sessions_status() -> dict[str, Any]:
+    listing = SESSIONS.list()
+    return {"guard": listing.get("guard", {}), "count": len(listing.get("sessions", []))}
+
+
+@app.get("/api/sessions")
+def sessions_list() -> dict[str, Any]:
+    return SESSIONS.list()
+
+
+@app.post("/api/sessions")
+def sessions_create(payload: dict[str, Any] | None = Body(default=None)) -> dict[str, Any]:
+    try:
+        session = SESSIONS.create(str((payload or {}).get("label") or ""))
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+    return {"ok": True, "session": session, "guard": SESSIONS.guard}
+
+
+@app.get("/api/sessions/{session_id}")
+def sessions_get(session_id: str):
+    session = SESSIONS.get(session_id)
+    if session is None:
+        return JSONResponse({"error": "session not found"}, status_code=404)
+    return session
+
+
+@app.put("/api/sessions/{session_id}")
+def sessions_snapshot(session_id: str, payload: dict[str, Any] | None = Body(default=None)):
+    body = payload or {}
+    try:
+        result = SESSIONS.snapshot(session_id, body.get("cards") or [])
+    except KeyError:
+        return JSONResponse({"error": "session not found"}, status_code=404)
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=409)
+    return result
+
+
+@app.delete("/api/sessions/{session_id}")
+def sessions_delete(session_id: str):
+    if not SESSIONS.delete(session_id):
+        return JSONResponse({"error": "session not found"}, status_code=404)
+    return {"ok": True}
+
+
+@app.put("/api/sessions/{session_id}/image/{image_hash}")
+def sessions_put_image(session_id: str, image_hash: str, payload: dict[str, Any] | None = Body(default=None)):
+    try:
+        result = SESSIONS.put_image(session_id, image_hash, (payload or {}).get("dataUrl"))
+    except KeyError:
+        return JSONResponse({"error": "session not found"}, status_code=404)
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+    return result
+
+
+@app.get("/api/sessions/{session_id}/image/{image_hash}")
+def sessions_image(session_id: str, image_hash: str):
+    path = SESSIONS.image_path(session_id, image_hash)
+    if path is None or not path.is_file():
+        return JSONResponse({"error": "image not found"}, status_code=404)
+    media_type = {
+        ".jpg": "image/jpeg",
+        ".jpeg": "image/jpeg",
+        ".png": "image/png",
+        ".webp": "image/webp",
+    }.get(path.suffix.lower(), "application/octet-stream")
+    return FileResponse(path, media_type=media_type, headers={"Cache-Control": "public, max-age=86400"})
+
+
+@app.get("/stage")
+def stage_page():
+    return FileResponse(BASE / "static" / "stage.html")
+
+
+@app.get("/api/stage/parts")
+def stage_parts(session: str | None = None) -> dict[str, Any]:
+    data = STORE.list_items()
+
+    # When a session is supplied, the Bulk Imaging page is the source of truth:
+    # only parts that are on that tab's saved session may appear on /stage.
+    session_meta: dict[str, Any] | None = None
+    wanted: set[str] | None = None
+    if session:
+        session_data = SESSIONS.get(session)
+        if session_data is None:
+            return JSONResponse({"error": "session not found"}, status_code=404)
+        cards = []
+        wanted = set()
+        for card in session_data.get("cards") or []:
+            part = str(card.get("partNumber") or "").strip()
+            if not part:
+                continue
+            wanted.add(part.lower())
+            cards.append({"partNumber": part, "title": card.get("title") or ""})
+        session_meta = {
+            "id": session_data.get("id") or session,
+            "cardCount": len(cards),
+            "cards": cards,
+            "updatedAt": session_data.get("updatedAt"),
+        }
+
+    parts: list[dict[str, Any]] = []
+    matched: set[str] = set()
+    item_by_key: dict[str, dict[str, Any]] = {}
+    for item in data.get("items", []):
+        barcode = item.get("barcode") or ""
+        part_number = item.get("partNumber") or barcode
+        keys = {str(value).lower() for value in (barcode, part_number) if str(value)}
+        for key in keys:
+            item_by_key.setdefault(key, item)
+        if wanted is not None and not (keys & wanted):
+            continue
+        frames = _stage_frames(item)
+        if not frames:
+            continue
+        matched |= keys
+        available = [frame["frameId"] for frame in frames]
+        available_set = set(available)
+        default_selected = [frame["frameId"] for frame in frames if not frame.get("supersededBy")]
+        curation = CURATION.get(barcode)
+        if curation and isinstance(curation.get("frameIds"), list):
+            selected = [str(fid) for fid in curation["frameIds"] if str(fid) in available_set]
+        else:
+            selected = default_selected
+        signature = CURATION.signature(selected)
+        relayed_signature = (curation or {}).get("relayedSignature")
+        pending = relayed_signature is None or relayed_signature != signature
+        parts.append(
+            {
+                "barcode": barcode,
+                "partNumber": part_number,
+                "title": item.get("title") or "",
+                "frames": frames,
+                "available": available,
+                "selected": selected,
+                "updatedAt": (curation or {}).get("updatedAt"),
+                "relayedAt": (curation or {}).get("relayedAt"),
+                "relayedFrameIds": (curation or {}).get("relayedFrameIds") or [],
+                "pending": pending,
+                "glass": bool(item.get("glass")),
+            }
+        )
+    # A session card with no staged frames still belongs on the staging page so
+    # the operator can add photos from here.  Emit it as a zero-photo card
+    # instead of only listing it as "missing".
+    missing: list[dict[str, Any]] = []
+    if session_meta is not None:
+        seen_cards: set[str] = set()
+        for card in session_meta["cards"]:
+            part = str(card.get("partNumber") or "").strip()
+            if not part:
+                continue
+            key = part.lower()
+            if key in matched or key in seen_cards:
+                continue
+            seen_cards.add(key)
+            item = item_by_key.get(key)
+            barcode = (item.get("barcode") if item else "") or part
+            part_number = (item.get("partNumber") if item else "") or part
+            curation = CURATION.get(barcode)
+            entry = {
+                "barcode": barcode,
+                "partNumber": part_number,
+                "title": (item.get("title") if item else "") or card.get("title") or "",
+                "frames": [],
+                "available": [],
+                "selected": [],
+                "updatedAt": (curation or {}).get("updatedAt"),
+                "relayedAt": (curation or {}).get("relayedAt"),
+                "relayedFrameIds": (curation or {}).get("relayedFrameIds") or [],
+                "pending": True,
+                "missing": True,
+                "noItem": item is None,
+                "glass": bool(item.get("glass")) if item else False,
+            }
+            parts.append(entry)
+
+    parts.sort(key=lambda entry: str(entry.get("barcode") or ""))
+    return {
+        "parts": parts,
+        "min": MIN_PHOTOS,
+        "max": MAX_PHOTOS,
+        "session": session_meta,
+        "missing": missing,
+        "generatedAt": datetime.now(timezone.utc).isoformat(),
+    }
+
+
+@app.put("/api/stage/{barcode}")
+def stage_set(barcode: str, payload: dict[str, Any] | None = Body(default=None)):
+    data = STORE.get(barcode)
+    if data is None:
+        return JSONResponse({"error": "not found"}, status_code=404)
+    available = {frame["frameId"] for frame in _stage_frames(data)}
+    ids = [str(value) for value in (payload or {}).get("frameIds") or []]
+    ids = [value for value in ids if value in available]
+    entry = CURATION.set_selection(data["barcode"], ids)
+    return {"ok": True, "selected": entry.get("frameIds") or [], "updatedAt": entry.get("updatedAt")}
+
+
+@app.post("/api/stage/{barcode}/relayed")
+def stage_relayed(barcode: str, payload: dict[str, Any] | None = Body(default=None)):
+    ids = [str(value) for value in (payload or {}).get("frameIds") or []]
+    entry = CURATION.mark_relayed(barcode, ids)
+    return {"ok": True, "relayedAt": entry.get("relayedAt"), "relayedFrameIds": entry.get("relayedFrameIds")}
+
+
+@app.delete("/api/stage/{barcode}/frames/{frame_id}")
+def stage_remove_frame(barcode: str, frame_id: str):
+    data = STORE.get(barcode)
+    if data is None:
+        return JSONResponse({"error": "not found"}, status_code=404)
+    frame = next(
+        (entry for entry in data.get("frames", []) if entry.get("frameId") == frame_id),
+        None,
+    )
+    if frame is None:
+        return JSONResponse({"error": "frame not found"}, status_code=404)
+    stage_id = (frame.get("stage") or {}).get("id")
+    source = Path(str(frame.get("path") or "")) if frame.get("path") else None
+    STORE.remove_frame(data["barcode"], frame_id)
+    if source is not None:
+        try:
+            resolved = source.resolve()
+            if STORAGE in resolved.parents and resolved.is_file():
+                resolved.unlink()
+        except OSError:
+            pass
+    if stage_id:
+        try:
+            directory = (CLEANUP_ROOT / str(stage_id)).resolve()
+            if directory.parent == CLEANUP_ROOT and directory.is_dir():
+                shutil.rmtree(directory, ignore_errors=True)
+        except OSError:
+            pass
+    entry = CURATION.get(data["barcode"])
+    if entry and isinstance(entry.get("frameIds"), list):
+        remaining = [str(value) for value in entry["frameIds"] if str(value) != str(frame_id)]
+        CURATION.set_selection(data["barcode"], remaining)
+    remaining_count = len((STORE.get(data["barcode"]) or {}).get("frames", []))
+    return {"ok": True, "deleted": frame_id, "remaining": remaining_count}
+
+
+@app.delete("/api/stage/{barcode}")
+def stage_reset(barcode: str):
+    CURATION.reset(barcode)
+    return {"ok": True}
 
 
 app.mount("/", StaticFiles(directory=BASE / "static", html=True), name="static")

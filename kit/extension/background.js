@@ -1,5 +1,6 @@
 const SERVER = "http://127.0.0.1:8787";
 const MAX_IMAGES = 7;
+const AUTO_PUSH_QUIET_MS = 3000;
 
 async function getJson(path) {
   const response = await fetch(SERVER + path, { cache: "no-store" });
@@ -54,6 +55,243 @@ async function clearSelection() {
   const response = await fetch(SERVER + "/api/items/active/clear", { method: "POST" });
   if (!response.ok) throw new Error("clear returned " + response.status);
   return response.json();
+}
+
+async function sessionCreate() {
+  const response = await fetch(SERVER + "/api/sessions", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: "{}"
+  });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(data.error || ("create session returned " + response.status));
+  return data.session;
+}
+
+async function sessionList() {
+  return getJson("/api/sessions");
+}
+
+async function sessionDelete(id) {
+  const response = await fetch(SERVER + "/api/sessions/" + encodeURIComponent(id), { method: "DELETE" });
+  if (!response.ok) {
+    const data = await response.json().catch(() => ({}));
+    throw new Error(data.error || ("delete returned " + response.status));
+  }
+  return response.json();
+}
+
+async function sessionSnapshot(id, cards) {
+  const response = await fetch(SERVER + "/api/sessions/" + encodeURIComponent(id), {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ cards })
+  });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(data.error || ("snapshot returned " + response.status));
+  return data;
+}
+
+async function sessionImage(id, hash) {
+  return fetchDataUrl(
+    SERVER + "/api/sessions/" + encodeURIComponent(id) + "/image/" + encodeURIComponent(hash)
+  );
+}
+
+async function sessionImagePut(id, hash, dataUrl) {
+  const response = await fetch(
+    SERVER + "/api/sessions/" + encodeURIComponent(id) + "/image/" + encodeURIComponent(hash),
+    {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ dataUrl })
+    }
+  );
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(data.error || ("image upload returned " + response.status));
+  return data;
+}
+
+async function sessionRestore(tabId, id, inputSelector) {
+  if (!tabId) throw new Error("No tab to restore into.");
+  const session = await getJson("/api/sessions/" + encodeURIComponent(id));
+  const results = [];
+  const hashes = [];
+  let added = 0;
+  for (const card of session.cards || []) {
+    const partNumber = String(card.partNumber || "").trim();
+    if (!partNumber) continue;
+    const images = [];
+    for (const image of card.images || []) {
+      if (image.hash) hashes.push(image.hash);
+      try {
+        images.push(await fetchDataUrl(SERVER + image.url));
+      } catch (error) {
+        console.warn("[PP-sess] image fetch failed", partNumber, image.hash, error);
+      }
+    }
+    try {
+      const response = await chrome.scripting.executeScript({
+        target: { tabId },
+        world: "MAIN",
+        func: restoreOneCardInPage,
+        args: [{ partNumber, images, inputSelector: inputSelector || "" }]
+      });
+      const result = response && response[0] ? response[0].result : null;
+      if (result) {
+        results.push(result);
+        if (!result.error) added += 1;
+      } else {
+        results.push({ part: partNumber, error: "no result" });
+      }
+    } catch (error) {
+      results.push({ part: partNumber, error: String(error.message || error) });
+    }
+  }
+  return { added, results, cardCount: (session.cards || []).length, hashes };
+}
+
+function readTabSessionId() {
+  try {
+    return window.sessionStorage.getItem("pp-session-id") || "";
+  } catch (error) {
+    return "";
+  }
+}
+
+async function tabSessionId(tabId) {
+  if (!tabId) return "";
+  try {
+    const results = await chrome.scripting.executeScript({
+      target: { tabId },
+      world: "ISOLATED",
+      func: readTabSessionId
+    });
+    return (results && results[0] && results[0].result) || "";
+  } catch (error) {
+    return "";
+  }
+}
+
+async function stageContext(preferredTabId) {
+  const preferred = Number(preferredTabId || 0);
+  // Trust the tab we were explicitly told about first; its URL may not match a
+  // legacy pattern.
+  if (preferred) {
+    try {
+      const tab = await chrome.tabs.get(preferred);
+      if (tab && tab.id) {
+        const sessionId = await tabSessionId(tab.id);
+        return { context: { tabId: tab.id, sessionId, title: tab.title || "" } };
+      }
+    } catch (error) {
+      // fall through to a broad search
+    }
+  }
+  const tabs = await chrome.tabs.query({});
+  const bulk = tabs.filter((tab) => tab.id && looksLikeBulkPage(tab.url));
+  if (!bulk.length) return { context: { tabId: null, sessionId: "", title: "" } };
+
+  let ordered = bulk.slice().sort((a, b) => (b.lastAccessed || 0) - (a.lastAccessed || 0));
+  const active = tabs.find((tab) => tab.active) || null;
+  if (active && active.id) {
+    const found = bulk.find((tab) => tab.id === active.id);
+    if (found) ordered = [found].concat(ordered.filter((tab) => tab.id !== found.id));
+  }
+
+  for (const tab of ordered) {
+    const sessionId = await tabSessionId(tab.id);
+    if (sessionId) {
+      return { context: { tabId: tab.id, sessionId, title: tab.title || "" } };
+    }
+  }
+  return { context: { tabId: ordered[0].id, sessionId: "", title: ordered[0].title || "" } };
+}
+
+async function openStage(tabId, sessionId) {
+  const params = new URLSearchParams();
+  if (sessionId) params.set("session", sessionId);
+  if (tabId) params.set("tab", String(tabId));
+  const url = SERVER + "/stage" + (params.toString() ? "?" + params.toString() : "");
+  const created = await chrome.tabs.create({ url });
+  return { tabId: created.id || null, url };
+}
+
+async function stageRelay(barcode, frameIds, tabId) {
+  const ids = Array.isArray(frameIds) ? frameIds.map((value) => String(value)) : [];
+  if (!barcode) throw new Error("No part to relay.");
+  if (!ids.length) throw new Error("Select at least one photo.");
+  if (ids.length > MAX_IMAGES) throw new Error("Select " + MAX_IMAGES + " or fewer photos.");
+  const parts = await getJson("/api/stage/parts");
+  const key = String(barcode).toLowerCase();
+  const part = (parts.parts || []).find(
+    (entry) => String(entry.barcode || "").toLowerCase() === key
+  );
+  if (!part) throw new Error("Part " + barcode + " has no staged photos.");
+  const byId = new Map();
+  for (const frame of part.frames || []) byId.set(String(frame.frameId), frame);
+  const picked = [];
+  for (const id of ids) {
+    const frame = byId.get(id);
+    if (frame) picked.push(frame);
+  }
+  if (!picked.length) throw new Error("The selected photos are no longer available.");
+
+  let tab = null;
+  const wantedTab = Number(tabId || 0);
+  if (wantedTab) {
+    try {
+      const candidate = await chrome.tabs.get(wantedTab);
+      // Trust the tab staging was opened from; the URL may not match a legacy
+      // pattern even though it is the correct company page.
+      if (candidate && candidate.id) tab = candidate;
+    } catch (error) {
+      tab = null;
+    }
+  }
+  if (!tab) {
+    const tabs = await chrome.tabs.query({});
+    tab = tabs.find((entry) => looksLikeBulkPage(entry.url));
+  }
+  if (!tab || !tab.id) throw new Error("Open the company Bulk Imaging page first.");
+
+  const images = [];
+  for (const frame of picked.slice(0, MAX_IMAGES)) {
+    const dataUrl = await fetchDataUrl(SERVER + frame.previewUrl);
+    images.push({ frameId: frame.frameId, dataUrl });
+  }
+
+  const results = await chrome.scripting.executeScript({
+    target: { tabId: tab.id },
+    world: "MAIN",
+    func: setCardPhotosInPage,
+    args: [{
+      barcode: part.barcode || barcode,
+      partNumber: part.partNumber || barcode,
+      images
+    }]
+  });
+  const result = results && results[0] ? results[0].result : null;
+  if (!result || !result.ok) {
+    throw new Error((result && result.error) || "The Bulk Imaging page did not accept the photos.");
+  }
+
+  const relayedIds = picked.slice(0, MAX_IMAGES).map((frame) => frame.frameId);
+  try {
+    await fetch(SERVER + "/api/stage/" + encodeURIComponent(part.barcode || barcode) + "/relayed", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ frameIds: relayedIds })
+    });
+  } catch (error) {
+    console.warn("[PP-stage] could not mark relayed", error);
+  }
+  return {
+    ok: true,
+    added: result.added || images.length,
+    total: result.total || images.length,
+    frameIds: relayedIds
+  };
 }
 
 async function matchPhoto(barcode, image) {
@@ -144,8 +382,32 @@ async function fixLight(tabId, barcode, photoIndex, frameId, direction, strength
 
 async function injectSite(tabId) {
   if (!tabId) throw new Error("No tab to inject into.");
-  await chrome.scripting.executeScript({ target: { tabId }, files: ["site.js", "notify.js"] });
+  await chrome.scripting.executeScript({ target: { tabId }, files: ["site.js", "notify.js", "sessions.js"] });
 }
+
+function looksLikeBulkPage(url) {
+  return /bulkimaging|bulk[-_]imaging/i.test(String(url || ""));
+}
+
+function isTargetPage(url) {
+  return looksLikeBulkPage(url) || /swedemom\.com\/hub\//i.test(String(url || ""));
+}
+
+chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
+  const url = (tab && tab.url) || changeInfo.url || "";
+  if ((changeInfo.url || changeInfo.status === "complete") && isTargetPage(url)) {
+    injectSite(tabId).catch(() => {});
+  }
+});
+
+chrome.tabs.onActivated.addListener(async (info) => {
+  try {
+    const tab = await chrome.tabs.get(info.tabId);
+    if (isTargetPage(tab && tab.url)) injectSite(info.tabId).catch(() => {});
+  } catch (error) {
+    // ignore
+  }
+});
 
 async function injectMatchingTabs() {
   try {
@@ -153,7 +415,7 @@ async function injectMatchingTabs() {
     for (const tab of tabs) {
       if (!tab.id) continue;
       const url = tab.url || "";
-      if (/bulkimaging|bulk[-_]imaging/i.test(url)) {
+      if (isTargetPage(url)) {
         injectSite(tab.id).catch(() => {});
       }
     }
@@ -213,16 +475,19 @@ function pushPageImages(payload) {
   const MAX = 7;
   const partNumber = String(payload.partNumber || payload.barcode || "");
   const key = partNumber.toLowerCase();
-  const itemList = typeof items !== "undefined" && Array.isArray(items)
+  const getItems = () => (typeof items !== "undefined" && Array.isArray(items))
     ? items
     : (Array.isArray(window.items) ? window.items : []);
+  const findTarget = () => getItems().find(
+    (entry) => String((entry && entry.partNumber) || "").toLowerCase() === key
+  ) || null;
   const addFiles = typeof processFilesForItem === "function"
     ? processFilesForItem
     : window.processFilesForItem;
-  if (!itemList.length || typeof addFiles !== "function") {
+  if (!getItems().length || typeof addFiles !== "function") {
     return Promise.resolve({ ok: false, error: "Bulk page is not ready." });
   }
-  const target = itemList.find((entry) => String(entry.partNumber || "").toLowerCase() === key);
+  let target = findTarget();
   if (!target) {
     return Promise.resolve({ ok: false, error: "Part " + partNumber + " is not on this page." });
   }
@@ -249,18 +514,49 @@ function pushPageImages(payload) {
     );
   }
   return (async () => {
+    const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
     const files = [];
     for (let index = 0; index < fresh.length; index += 1) {
       files.push(await toFile(fresh[index], index));
     }
-    await addFiles(files, target);
-    fresh.forEach((entry) => { pushed[entry.frameId] = true; });
+    // Fetching the files awaited; the page may have re-rendered. Resolve again
+    // so processFilesForItem does not get a stale item (which dumps files into
+    // the global upload area).
+    target = findTarget() || target;
+    if (!target) {
+      return { ok: false, error: "Part " + partNumber + " disappeared from the page." };
+    }
+    const before = Array.isArray(target.images) ? target.images.length : 0;
+    const toAdd = files.slice(0, Math.max(0, MAX - before));
+    if (!toAdd.length) {
+      return { ok: true, added: 0, full: true, total: before, skipped: (payload.images || []).length };
+    }
+    await addFiles(toAdd, target);
+    // Only mark frames pushed once the item actually owns them, otherwise they
+    // would never be retried.
+    let after = before;
+    const deadline = Date.now() + 4000;
+    while (Date.now() < deadline) {
+      const current = findTarget() || target;
+      after = Array.isArray(current.images) ? current.images.length : before;
+      if (after >= before + toAdd.length) break;
+      await sleep(120);
+    }
+    if (after < before + toAdd.length) {
+      return {
+        ok: false,
+        added: 0,
+        error: "Photos did not attach to " + partNumber + "; check the page upload area."
+      };
+    }
+    const addedIds = fresh.slice(0, toAdd.length);
+    addedIds.forEach((entry) => { pushed[entry.frameId] = true; });
     return {
       ok: true,
-      added: files.length,
-      total: target.images.length,
-      skipped: (payload.images || []).length - files.length,
-      frameIds: fresh.map((entry) => entry.frameId)
+      added: toAdd.length,
+      total: after,
+      skipped: (payload.images || []).length - toAdd.length,
+      frameIds: addedIds.map((entry) => entry.frameId)
     };
   })();
 }
@@ -302,15 +598,16 @@ function replaceCardPhotoInPage(payload) {
   if (!old) return Promise.resolve({ ok: false, error: "photo not found" });
   const remove = old.querySelector(".remove-btn");
   if (!remove) return Promise.resolve({ ok: false, error: "remove button not found" });
-  const itemList = typeof items !== "undefined" && Array.isArray(items)
+  const getItems = () => (typeof items !== "undefined" && Array.isArray(items))
     ? items
     : (Array.isArray(window.items) ? window.items : []);
+  const findTarget = () => getItems().find(
+    (entry) => String((entry && entry.partNumber) || "").toLowerCase() === part
+  ) || null;
   const addFiles = typeof processFilesForItem === "function"
     ? processFilesForItem
     : window.processFilesForItem;
-  const target = itemList.find(
-    (entry) => String(entry.partNumber || "").toLowerCase() === part
-  );
+  let target = findTarget();
   if (!target || typeof addFiles !== "function") {
     return Promise.resolve({ ok: false, error: "page is not ready" });
   }
@@ -320,6 +617,42 @@ function replaceCardPhotoInPage(payload) {
   const CANCEL_WORDS = /(cancel|close|no\b|keep|back)/i;
 
   const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+  function clickLikeUser(el) {
+    if (!el) return;
+    const opts = { bubbles: true, cancelable: true, view: window };
+    try {
+      el.dispatchEvent(new PointerEvent("pointerdown", opts));
+      el.dispatchEvent(new MouseEvent("mousedown", opts));
+      el.dispatchEvent(new PointerEvent("pointerup", opts));
+      el.dispatchEvent(new MouseEvent("mouseup", opts));
+      el.dispatchEvent(new MouseEvent("click", opts));
+    } catch (error) {
+      try { el.click(); } catch (inner) { /* ignore */ }
+    }
+  }
+
+  function forceCloseRemoveModal() {
+    const modals = Array.from(document.querySelectorAll("#removeImageModal, .modal.show"));
+    for (const modal of modals) {
+      try {
+        const instance = window.bootstrap && window.bootstrap.Modal && window.bootstrap.Modal.getInstance(modal);
+        if (instance && typeof instance.hide === "function") instance.hide();
+      } catch (error) { /* ignore */ }
+      const dismiss = modal.querySelector('[data-bs-dismiss="modal"]');
+      if (dismiss && modal.getClientRects().length) {
+        try { dismiss.click(); } catch (error) { /* ignore */ }
+      }
+      modal.classList.remove("show", "in");
+      modal.style.display = "none";
+      modal.setAttribute("aria-hidden", "true");
+      modal.removeAttribute("aria-modal");
+    }
+    document.querySelectorAll(".modal-backdrop").forEach((node) => node.remove());
+    document.body.classList.remove("modal-open");
+    document.body.style.removeProperty("overflow");
+    document.body.style.removeProperty("padding-right");
+  }
 
   function visibleModal() {
     const exact = document.getElementById("removeImageModal");
@@ -380,8 +713,9 @@ function replaceCardPhotoInPage(payload) {
       const exact = exactConfirmButton();
       if (exact) {
         console.log("[PP-fix] confirming remove photo (#confirmRemoveImage)");
-        exact.click();
+        clickLikeUser(exact);
         await waitForDisconnect(1200);
+        forceCloseRemoveModal();
         return true;
       }
 
@@ -394,8 +728,9 @@ function replaceCardPhotoInPage(payload) {
         const button = findConfirm(modal);
         if (button) {
           console.log("[PP-fix] confirming remove modal:", (button.textContent || "").trim());
-          button.click();
+          clickLikeUser(button);
           await waitForDisconnect(1200);
+          forceCloseRemoveModal();
           return true;
         }
       }
@@ -406,40 +741,590 @@ function replaceCardPhotoInPage(payload) {
   }
 
   return (async () => {
-    remove.click();
-    await confirmRemoval();
-    await new Promise((resolve) => setTimeout(resolve, 180));
-    const response = await fetch(payload.dataUrl);
-    const blob = await response.blob();
-    const file = new File(
-      [blob],
-      (payload.barcode || "photo") + "_bright.jpg",
-      { type: blob.type || "image/jpeg" }
-    );
-    await addFiles([file], target);
-    await new Promise((resolve) => setTimeout(resolve, 250));
-    const count = Array.isArray(target.images) ? target.images.length : 0;
-    return { ok: true, newIndex: count, count };
+    const guard = () => {
+      try { forceCloseRemoveModal(); } catch (error) { /* ignore */ }
+    };
+    // Safety net: if anything stalls, never leave the remove modal or its
+    // backdrop blocking the page.
+    setTimeout(guard, 2500);
+    setTimeout(guard, 6000);
+    setTimeout(guard, 12000);
+    try {
+      const beforeCount = Array.isArray(target.images) ? target.images.length : 0;
+      remove.click();
+      await confirmRemoval();
+      guard();
+      const deadline = Date.now() + 1600;
+      let removed = !old.isConnected;
+      while (!removed && Date.now() < deadline) {
+        await sleep(60);
+        removed = !old.isConnected ||
+          (Array.isArray(target.images) && target.images.length < beforeCount);
+      }
+      guard();
+      if (!removed) {
+        return { ok: false, error: "remove photo did not complete (modal closed)" };
+      }
+      await sleep(150);
+      const response = await fetch(payload.dataUrl);
+      const blob = await response.blob();
+      const file = new File(
+        [blob],
+        (payload.barcode || "photo") + "_bright.jpg",
+        { type: blob.type || "image/jpeg" }
+      );
+      // Removing re-rendered the list, so refresh the item before adding. A
+      // stale item makes the site route the new file to the upload area.
+      target = findTarget() || target;
+      const base = Array.isArray(target.images) ? target.images.length : 0;
+      const added = await Promise.race([
+        Promise.resolve(addFiles([file], target)).then(() => true).catch(() => false),
+        sleep(5000).then(() => false)
+      ]);
+      await sleep(200);
+      guard();
+      setTimeout(guard, 1200);
+      setTimeout(guard, 3000);
+      if (!added) {
+        return { ok: false, error: "adding the replacement photo timed out (modal closed)" };
+      }
+      const deadline2 = Date.now() + 4000;
+      let count = base;
+      while (Date.now() < deadline2) {
+        const current = findTarget() || target;
+        count = Array.isArray(current.images) ? current.images.length : base;
+        if (count > base) break;
+        await sleep(120);
+      }
+      if (count <= base) {
+        return { ok: false, error: "replacement did not attach; check the page upload area" };
+      }
+      return { ok: true, newIndex: count, count };
+    } catch (error) {
+      guard();
+      return { ok: false, error: "replace failed: " + (error.message || error) };
+    } finally {
+      guard();
+    }
   })();
 }
 
-function fetchPartConditionInPage(partNumber) {
-  const url = "/hub/Item/GetItemByPartNumber?partNumber=" + encodeURIComponent(partNumber);
-  return fetch(url, { credentials: "include", headers: { Accept: "application/json" } })
-    .then((response) => {
+function setCardPhotosInPage(payload) {
+  const MAX = 7;
+  const partNumber = String((payload && payload.partNumber) || (payload && payload.barcode) || "");
+  const barcode = String((payload && payload.barcode) || partNumber);
+  const images = (payload && payload.images) || [];
+  const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  const visible = (el) => {
+    if (!el || !el.isConnected) return false;
+    const rect = el.getBoundingClientRect();
+    const style = getComputedStyle(el);
+    return rect.width > 0 && rect.height > 0 && style.visibility !== "hidden" && style.display !== "none";
+  };
+  const getItems = () => {
+    if (typeof items !== "undefined" && Array.isArray(items)) return items;
+    if (Array.isArray(window.items)) return window.items;
+    return [];
+  };
+  const addFiles = typeof processFilesForItem === "function" ? processFilesForItem : window.processFilesForItem;
+  if (typeof addFiles !== "function") return Promise.resolve({ ok: false, error: "Bulk page is not ready." });
+  const keys = [partNumber.toLowerCase(), barcode.toLowerCase()].filter(Boolean);
+  // The site re-renders `items` and the card DOM whenever photos change. Resolve
+  // both fresh so we never hand a detached/stale object to processFilesForItem:
+  // doing that makes the site dump the files into the global upload area.
+  const findTarget = () => getItems().find(
+    (entry) => keys.indexOf(String((entry && entry.partNumber) || "").toLowerCase()) >= 0
+  ) || null;
+  const findCard = () => Array.from(
+    document.querySelectorAll("#itemsContainer .bi-card, .bi-card")
+  ).find((node) => {
+    const badge = node.querySelector(".part-number-badge");
+    return badge && keys.indexOf(badge.textContent.trim().toLowerCase()) >= 0;
+  }) || null;
+  const thumbCount = (node) => node
+    ? node.querySelectorAll(".thumbnail-wrapper:not(.placeholder-box) img").length
+    : 0;
+  let target = findTarget();
+  if (!target) return Promise.resolve({ ok: false, error: "Part " + partNumber + " is not on this page." });
+  let card = findCard();
+
+  async function settleModal() {
+    for (let index = 0; index < 8; index += 1) {
+      const modals = Array.from(document.querySelectorAll("#removeImageModal, .modal.show, [role='dialog']")).filter(visible);
+      if (!modals.length) return;
+      const modal = modals[0];
+      const danger = modal.querySelector("#confirmRemoveImage, .ds-btn--danger, .swal2-confirm");
+      let button = danger;
+      if (!button) {
+        button = Array.from(modal.querySelectorAll("button")).find((node) => {
+          const text = (node.textContent || "").trim();
+          return /(remove|delete|clear|confirm|yes|ok|reset|continue)/i.test(text) &&
+            !/(cancel|close|no\b|keep|back)/i.test(text);
+        }) || null;
+      }
+      if (button) {
+        button.click();
+        await sleep(220);
+        continue;
+      }
+      const dismiss = modal.querySelector('[data-bs-dismiss="modal"]');
+      if (dismiss) {
+        dismiss.click();
+        await sleep(180);
+        continue;
+      }
+      break;
+    }
+    document.querySelectorAll(".modal-backdrop").forEach((node) => node.remove());
+    document.body.classList.remove("modal-open");
+    document.body.style.removeProperty("overflow");
+    document.body.style.removeProperty("padding-right");
+  }
+
+  async function photosCleared() {
+    const count = Array.isArray(target.images) ? target.images.length : 0;
+    if (count > 0) return false;
+    if (!card) return true;
+    return card.querySelectorAll(".thumbnail-wrapper:not(.placeholder-box) img").length === 0;
+  }
+
+  async function refreshRefs() {
+    target = findTarget() || target;
+    card = findCard() || card;
+  }
+
+  async function clearPhotos() {
+    await refreshRefs();
+    if (await photosCleared()) return true;
+    // Delete each old photo with its per-photo Remove button. Do NOT click the
+    // card's Reset button: the site labels it "Return photos to the upload
+    // area", so Reset is what dumps photos into the page-wide upload area.
+    let guard = 0;
+    while (guard < 16) {
+      await refreshRefs();
+      if (await photosCleared()) return true;
+      guard += 1;
+      const remove = card
+        ? card.querySelector(".thumbnail-wrapper:not(.placeholder-box) .remove-btn") ||
+          card.querySelector(".thumbnail-wrapper .remove-btn")
+        : null;
+      if (!remove) break;
+      remove.click();
+      await sleep(220);
+      await settleModal();
+      await sleep(220);
+    }
+    await refreshRefs();
+    return photosCleared();
+  }
+
+  return (async () => {
+    const cleared = await clearPhotos();
+    if (!cleared) {
+      return { ok: false, error: "Could not clear the existing photos on the card. Remove them manually (do not use Reset, which sends them to the upload area) and retry.", cleared: false };
+    }
+    const want = Math.min(images.length, MAX);
+    const files = [];
+    for (let index = 0; index < want; index += 1) {
+      const response = await fetch(images[index].dataUrl);
+      const blob = await response.blob();
+      files.push(new File(
+        [blob],
+        partNumber + "_stage_" + String(index + 1).padStart(2, "0") + ".jpg",
+        { type: blob.type || "image/jpeg" }
+      ));
+    }
+    if (!files.length) return { ok: false, error: "No photos to add." };
+
+    // Reset re-renders the list and building the files awaited; resolve the
+    // item/card again so processFilesForItem gets a live object. A stale object
+    // is what makes the site dump these files into the global upload area.
+    // Also give the re-render a moment to put the card back before adding.
+    const readyDeadline = Date.now() + 2500;
+    do {
+      await refreshRefs();
+      if (target && card) break;
+      await sleep(100);
+    } while (Date.now() < readyDeadline);
+    if (!target) {
+      return { ok: false, cleared: true, error: "Part " + partNumber + " disappeared from the page before adding." };
+    }
+    await addFiles(files, target);
+
+    const attached = async () => {
+      await refreshRefs();
+      if (card && thumbCount(card) >= files.length) return true;
+      return Array.isArray(target.images) && target.images.length >= files.length;
+    };
+    const present = () => {
+      const model = Array.isArray(target.images) ? target.images.length : 0;
+      return Math.max(model, thumbCount(card));
+    };
+
+    let ok = false;
+    let deadline = Date.now() + 6000;
+    while (Date.now() < deadline) {
+      if (await attached()) { ok = true; break; }
+      await sleep(120);
+    }
+    if (!ok) {
+      await refreshRefs();
+      // Only retry when nothing landed; otherwise we would risk duplicates.
+      if (target && present() === 0) {
+        try { await addFiles(files, target); } catch (error) { /* reported below */ }
+        deadline = Date.now() + 3000;
+        while (Date.now() < deadline) {
+          if (await attached()) { ok = true; break; }
+          await sleep(120);
+        }
+      }
+    }
+    await settleModal();
+    if (!ok) {
+      return {
+        ok: false,
+        cleared: true,
+        error: "Photos did not attach to " + partNumber +
+          ". Check the page upload area, clear it, and relay again."
+      };
+    }
+    const total = Array.isArray(target.images) ? target.images.length : thumbCount(card);
+    return { ok: true, added: files.length, total, cleared: true };
+  })();
+}
+
+function restoreOneCardInPage(payload) {
+  const partNumber = String((payload && payload.partNumber) || "").trim();
+  const images = (payload && payload.images) || [];
+  const inputSelector = String((payload && payload.inputSelector) || "");
+  if (!partNumber) return Promise.resolve({ part: "", error: "missing part number" });
+
+  const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  const visible = (el) => {
+    if (!el || !el.isConnected) return false;
+    const rect = el.getBoundingClientRect();
+    const style = getComputedStyle(el);
+    return rect.width > 0 && rect.height > 0 && style.visibility !== "hidden" && style.display !== "none";
+  };
+  const getItems = () => {
+    if (typeof items !== "undefined" && Array.isArray(items)) return items;
+    if (Array.isArray(window.items)) return window.items;
+    return [];
+  };
+  const findItem = (part) => {
+    const key = part.toLowerCase();
+    return getItems().find((entry) => String((entry && entry.partNumber) || "").toLowerCase() === key) || null;
+  };
+  const addFiles = typeof processFilesForItem === "function" ? processFilesForItem : window.processFilesForItem;
+
+  const findInput = () => {
+    if (inputSelector) {
+      try {
+        const selected = document.querySelector(inputSelector);
+        if (selected && visible(selected)) return selected;
+      } catch (error) {
+        // ignore a stale selector
+      }
+    }
+    const candidates = Array.from(document.querySelectorAll("input, textarea")).filter(visible);
+    let best = null;
+    let bestScore = -1;
+    for (const el of candidates) {
+      const type = String(el.getAttribute("type") || "text").toLowerCase();
+      if (!["", "text", "search", "tel"].includes(type)) continue;
+      const text = [
+        el.getAttribute("placeholder"),
+        el.getAttribute("aria-label"),
+        el.getAttribute("name"),
+        el.id
+      ].join(" ").toLowerCase();
+      let score = 0;
+      if (/part|scan|barcode|sku|item/.test(text)) score += 10;
+      if (el.closest("#itemsContainer")) score -= 25;
+      if (el.closest(".bi-card")) score -= 25;
+      if (type === "text" || type === "") score += 1;
+      if (score > bestScore) {
+        bestScore = score;
+        best = el;
+      }
+    }
+    return best;
+  };
+
+  const setValue = (el, value) => {
+    const proto = el.tagName === "TEXTAREA" ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+    const descriptor = Object.getOwnPropertyDescriptor(proto, "value");
+    if (descriptor && descriptor.set) descriptor.set.call(el, value);
+    else el.value = value;
+  };
+
+  const pressEnter = (el) => {
+    const opts = { key: "Enter", code: "Enter", keyCode: 13, which: 13, bubbles: true, cancelable: true };
+    el.dispatchEvent(new KeyboardEvent("keydown", opts));
+    el.dispatchEvent(new KeyboardEvent("keypress", opts));
+    el.dispatchEvent(new KeyboardEvent("keyup", opts));
+  };
+
+  const waitForItem = async (part, timeoutMs) => {
+    const startedAt = Date.now();
+    while (Date.now() - startedAt < timeoutMs) {
+      const found = findItem(part);
+      if (found) return found;
+      await sleep(150);
+    }
+    return null;
+  };
+
+  const dataUrlToFile = async (dataUrl, name) => {
+    const response = await fetch(dataUrl);
+    const blob = await response.blob();
+    return new File([blob], name, { type: blob.type || "image/jpeg" });
+  };
+
+  return (async () => {
+    let target = findItem(partNumber);
+    let created = false;
+    if (!target) {
+      const input = findInput();
+      if (!input) return { part: partNumber, error: "scanner input not found; use Set scan box" };
+      input.focus();
+      setValue(input, partNumber);
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      input.dispatchEvent(new Event("change", { bubbles: true }));
+      pressEnter(input);
+      target = await waitForItem(partNumber, 2500);
+      if (!target) {
+        const form = input.closest("form");
+        if (form && typeof form.requestSubmit === "function") {
+          form.requestSubmit();
+        } else {
+          const button = Array.from(document.querySelectorAll("button, [role=button]"))
+            .filter(visible)
+            .find((node) => /^(add|scan|lookup|find|enter)$/i.test((node.textContent || "").trim()));
+          if (button) button.click();
+        }
+        target = await waitForItem(partNumber, 4000);
+      }
+      created = Boolean(target);
+    }
+    if (!target) return { part: partNumber, error: "card did not appear after entering the part number" };
+
+    await sleep(300);
+    const wanted = (images || []).slice(0, 7);
+    const existing = Array.isArray(target.images) ? target.images.length : 0;
+    const room = Math.max(0, 7 - existing);
+    const toAdd = wanted.slice(0, room);
+    let added = 0;
+    if (toAdd.length) {
+      if (typeof addFiles !== "function") {
+        return { part: partNumber, error: "page image handler not available", created };
+      }
+      const files = [];
+      for (let index = 0; index < toAdd.length; index += 1) {
+        files.push(await dataUrlToFile(
+          toAdd[index],
+          partNumber + "_restore_" + String(index + 1).padStart(2, "0") + ".jpg"
+        ));
+      }
+      try {
+        await addFiles(files, target);
+        added = files.length;
+      } catch (error) {
+        return { part: partNumber, error: "image add failed: " + (error.message || error), created };
+      }
+    }
+    return {
+      part: partNumber,
+      created,
+      added,
+      total: Array.isArray(target.images) ? target.images.length : existing + added
+    };
+  })();
+}
+
+function fetchPartConditionInPage(arg) {
+  const partNumber = typeof arg === "string" ? arg : String((arg && arg.partNumber) || "");
+  const itemId = typeof arg === "object" && arg ? String(arg.itemId || "") : "";
+  const headers = { Accept: "application/json" };
+
+  const clean = (value) =>
+    String(value == null ? "" : value)
+      .replace(/<[^>]+>/g, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+
+  const findItem = (node, depth) => {
+    if (depth > 7 || node == null) return null;
+    if (Array.isArray(node)) {
+      for (const entry of node) {
+        const hit = findItem(entry, depth + 1);
+        if (hit) return hit;
+      }
+      return null;
+    }
+    if (typeof node === "object") {
+      const keys = Object.keys(node);
+      const hasId = keys.some(
+        (key) => /^(itemid|id)$/i.test(key) && node[key] != null &&
+          String(node[key]).trim() !== "" && String(node[key]) !== "0"
+      );
+      const hasPart = keys.some(
+        (key) => /^(partnum|partnumber|partno|sku)$/i.test(key) && node[key]
+      );
+      if (hasId || hasPart) return node;
+      for (const key of keys) {
+        const hit = findItem(node[key], depth + 1);
+        if (hit) return hit;
+      }
+    }
+    return null;
+  };
+
+  const pick = (node, names) => {
+    if (!node || typeof node !== "object") return "";
+    const wanted = names.map((name) => name.toLowerCase());
+    for (const key of Object.keys(node)) {
+      if (wanted.includes(key.toLowerCase()) && node[key] != null && String(node[key]).trim() !== "") {
+        return clean(node[key]);
+      }
+    }
+    return "";
+  };
+
+  const collectConditions = (node, out, depth, inCondition) => {
+    if (depth > 6 || node == null) return;
+    if (Array.isArray(node)) {
+      for (const value of node) collectConditions(value, out, depth + 1, inCondition);
+      return;
+    }
+    if (typeof node !== "object") return;
+    for (const key of Object.keys(node)) {
+      const value = node[key];
+      const keyIsCondition = /condition|defect|flaw|damage|note/i.test(key);
+      const nextContext = inCondition || keyIsCondition;
+      if (value && typeof value === "object") {
+        collectConditions(value, out, depth + 1, nextContext);
+        continue;
+      }
+      if (inCondition && /id$/i.test(key)) continue;
+      const text = clean(value);
+      if (!text || text.length < 3 || /^\d+$/.test(text)) continue;
+      if (nextContext) out.push({ label: key, text });
+    }
+  };
+
+  const getJson = async (url) => {
+    try {
+      const response = await fetch(url, { credentials: "include", headers });
+      const text = await response.text();
       if (!response.ok) return { ok: false, status: response.status };
-      return response.json().then((data) => {
-        const item = (data && data.Data) || {};
-        return {
-          ok: true,
-          partNumber: item.Partnum || partNumber,
-          title: item.Title || "",
-          conditionDescription: item.ConditionDescription || "",
-          description: item.Description || ""
-        };
-      });
-    })
-    .catch((error) => ({ ok: false, error: String(error.message || error) }));
+      try {
+        return { ok: true, data: JSON.parse(text) };
+      } catch (error) {
+        return { ok: false, status: response.status, error: "non-JSON response" };
+      }
+    } catch (error) {
+      return { ok: false, error: String(error.message || error) };
+    }
+  };
+
+  const collectItemDicts = (node, out, depth) => {
+    if (depth > 6 || node == null) return;
+    if (Array.isArray(node)) {
+      for (const value of node) collectItemDicts(value, out, depth + 1);
+      return;
+    }
+    if (typeof node !== "object") return;
+    const keys = Object.keys(node);
+    const hasId = keys.some(
+      (key) => /^itemid$/i.test(key) && node[key] != null &&
+        String(node[key]).trim() !== "" && String(node[key]) !== "0"
+    );
+    if (hasId) out.push(node);
+    for (const key of keys) collectItemDicts(node[key], out, depth + 1);
+  };
+
+  return (async () => {
+    let resolvedId = "";
+    if (partNumber) {
+      const search = await getJson("/hub/Item/GetItemSearchResult?partNumber=" + encodeURIComponent(partNumber));
+      if (search.ok && search.data) {
+        const entries = [];
+        collectItemDicts(search.data, entries, 0);
+        const wanted = partNumber.toLowerCase();
+        let chosen = null;
+        for (const entry of entries) {
+          const value = pick(entry, ["Partnum", "PartNumber", "PartNo", "PartNum", "Sku"]).toLowerCase();
+          if (value && value === wanted) { chosen = entry; break; }
+        }
+        if (!chosen && entries.length) chosen = entries[0];
+        if (chosen) resolvedId = pick(chosen, ["ItemId", "Id"]);
+      }
+    }
+    if (!resolvedId) resolvedId = itemId;
+
+    const urls = [];
+    if (resolvedId) {
+      urls.push(
+        "/hub/Item/GetItemDetails?itemId=" + encodeURIComponent(resolvedId) +
+        (partNumber ? "&partNumber=" + encodeURIComponent(partNumber) : "")
+      );
+      urls.push("/hub/Item/GetItem?itemId=" + encodeURIComponent(resolvedId));
+    }
+    if (partNumber) {
+      urls.push("/hub/Item/GetItemDetails?partNumber=" + encodeURIComponent(partNumber));
+      urls.push("/hub/Item/GetItemByPartNumber?partNumber=" + encodeURIComponent(partNumber));
+    }
+
+    let data = null;
+    let source = "";
+    for (const url of urls) {
+      const result = await getJson(url);
+      if (result.ok && result.data) {
+        data = result.data;
+        source = url;
+        if (findItem(result.data, 0)) break;
+      }
+    }
+    if (!data) return { ok: false, error: "item details unavailable", partNumber, itemId };
+
+    const root = data && data.Data;
+    const item = findItem(data, 0) || (root && typeof root === "object" ? root : data) || {};
+
+    const found = [];
+    collectConditions(item, found, 0);
+    if (root && typeof root === "object" && root !== item) collectConditions(root, found, 0);
+
+    const seen = new Set();
+    const conditions = [];
+    const pushCondition = (label, text) => {
+      const value = clean(text);
+      if (!value || value.length < 3 || /^\d+$/.test(value)) return;
+      const signature = value.toLowerCase();
+      if (seen.has(signature)) return;
+      seen.add(signature);
+      conditions.push({ label: String(label || "Condition"), text: value.slice(0, 600) });
+    };
+    found.forEach((entry) => pushCondition(entry.label, entry.text));
+
+    const conditionDescription = pick(item, ["ConditionDescription", "ConditionDesc", "Condition"]);
+    const description = pick(item, ["Description"]);
+    if (!conditions.length) {
+      if (conditionDescription) pushCondition("ConditionDescription", conditionDescription);
+      else if (description) pushCondition("Description", description);
+    }
+
+    return {
+      ok: true,
+      partNumber: pick(item, ["Partnum", "PartNumber", "PartNo", "PartNum", "Sku"]) || partNumber,
+      itemId: pick(item, ["ItemId", "Id"]) || itemId,
+      title: pick(item, ["Title", "ShortDescription"]),
+      conditionDescription,
+      description,
+      conditions,
+      source
+    };
+  })();
 }
 
 async function autoPush(tabId, barcode, sinceIso, pushedIds) {
@@ -447,11 +1332,26 @@ async function autoPush(tabId, barcode, sinceIso, pushedIds) {
   const t0 = performance.now();
   const manifest = await getStaged(barcode);
   const t1 = performance.now();
+  const stagedImages = Array.isArray(manifest.images) ? manifest.images : [];
+  let newestMs = 0;
+  for (const image of stagedImages) {
+    const ms = Number(image && image.receivedMs) || 0;
+    if (ms > newestMs) newestMs = ms;
+  }
+  // Hold pushes until the item has been quiet for a moment, so a quick retake
+  // can supersede a near-identical earlier shot before either is pushed.
+  if (newestMs && Date.now() - newestMs < AUTO_PUSH_QUIET_MS) {
+    return { pushed: [], result: null, waiting: true };
+  }
+  const sinceMs = sinceIso ? Date.parse(sinceIso) : 0;
   const pushed = new Set(pushedIds || []);
-  const wanted = (manifest.images || []).filter((image) => {
+  const wanted = stagedImages.filter((image) => {
     if (!image || !image.frameId) return false;
     if (pushed.has(image.frameId)) return false;
-    if (sinceIso && image.received && image.received < sinceIso) return false;
+    if (Number.isFinite(sinceMs) && sinceMs > 0) {
+      const ms = Number(image.receivedMs) || 0;
+      if (ms && ms < sinceMs) return false;
+    }
     return true;
   });
   if (!wanted.length) return { pushed: [], result: null };
@@ -473,9 +1373,11 @@ async function autoPush(tabId, barcode, sinceIso, pushedIds) {
   });
   const t3 = performance.now();
   const result = results && results[0] ? results[0].result : null;
+  // Only report frames the page confirmed it attached. Never assume success here,
+  // or a misrouted add would be marked pushed and never retried.
   const pushedOut = result && Array.isArray(result.frameIds)
     ? result.frameIds
-    : wanted.map((image) => image.frameId);
+    : [];
   console.log(
     "[PP] autopush", barcode,
     "staged_ms", Math.round(t1 - t0),
@@ -491,7 +1393,7 @@ async function fillActiveTab(barcodeOverride) {
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
   if (!tab || !tab.id) throw new Error("No active tab.");
   const url = tab.url || "";
-  if (!/^https:\/\/np\.swedemom\.com\/hub\/Account\/BulkImagingPage/i.test(url)) {
+  if (!looksLikeBulkPage(url)) {
     throw new Error("Open the company Bulk Imaging page first.");
   }
   const status = await getStatus();
@@ -825,7 +1727,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       target: { tabId },
       world: "MAIN",
       func: fetchPartConditionInPage,
-      args: [message.partNumber]
+      args: [{ partNumber: message.partNumber || "", itemId: message.itemId || "" }]
     })
       .then((results) => {
         const info = results && results[0] ? results[0].result : null;
@@ -858,6 +1760,68 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         return injectSite(tab && tab.id).then(() => ({ tabId: tab && tab.id }));
       })
       .then((info) => sendResponse({ ok: true, tabId: info.tabId }))
+      .catch((error) => sendResponse({ ok: false, error: String(error.message || error) }));
+    return true;
+  }
+  if (message.type === "pipeline:session-create") {
+    sessionCreate()
+      .then((session) => sendResponse({ ok: true, session }))
+      .catch((error) => sendResponse({ ok: false, error: String(error.message || error) }));
+    return true;
+  }
+  if (message.type === "pipeline:session-list") {
+    sessionList()
+      .then((data) => sendResponse({ ok: true, sessions: data.sessions || [], guard: data.guard || {} }))
+      .catch((error) => sendResponse({ ok: false, error: String(error.message || error) }));
+    return true;
+  }
+  if (message.type === "pipeline:session-snapshot") {
+    sessionSnapshot(message.id, message.cards)
+      .then((data) => sendResponse({ ok: true, ...data }))
+      .catch((error) => sendResponse({ ok: false, error: String(error.message || error) }));
+    return true;
+  }
+  if (message.type === "pipeline:session-image") {
+    sessionImage(message.id, message.hash)
+      .then((dataUrl) => sendResponse({ ok: true, dataUrl }))
+      .catch((error) => sendResponse({ ok: false, error: String(error.message || error) }));
+    return true;
+  }
+  if (message.type === "pipeline:session-image-put") {
+    sessionImagePut(message.id, message.hash, message.dataUrl)
+      .then((data) => sendResponse({ ok: true, ...data }))
+      .catch((error) => sendResponse({ ok: false, error: String(error.message || error) }));
+    return true;
+  }
+  if (message.type === "pipeline:session-delete") {
+    sessionDelete(message.id)
+      .then(() => sendResponse({ ok: true }))
+      .catch((error) => sendResponse({ ok: false, error: String(error.message || error) }));
+    return true;
+  }
+  if (message.type === "pipeline:session-restore") {
+    const tabId = sender && sender.tab && sender.tab.id;
+    sessionRestore(tabId, message.id, message.inputSelector)
+      .then((result) => sendResponse({ ok: true, result }))
+      .catch((error) => sendResponse({ ok: false, error: String(error.message || error) }));
+    return true;
+  }
+  if (message.type === "pipeline:stage-context") {
+    stageContext(message.tabId)
+      .then((data) => sendResponse({ ok: true, ...data }))
+      .catch((error) => sendResponse({ ok: false, error: String(error.message || error) }));
+    return true;
+  }
+  if (message.type === "pipeline:open-stage") {
+    const tabId = (sender && sender.tab && sender.tab.id) || message.tabId;
+    openStage(tabId, message.session)
+      .then((data) => sendResponse({ ok: true, ...data }))
+      .catch((error) => sendResponse({ ok: false, error: String(error.message || error) }));
+    return true;
+  }
+  if (message.type === "pipeline:stage-relay") {
+    stageRelay(message.barcode, message.frameIds, message.tabId)
+      .then((result) => sendResponse(result))
       .catch((error) => sendResponse({ ok: false, error: String(error.message || error) }));
     return true;
   }

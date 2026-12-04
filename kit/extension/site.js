@@ -1,5 +1,5 @@
 ﻿(() => {
-  const PP_VERSION = "0.4.1";
+  const PP_VERSION = "0.4.7";
   if (window.__ppVersion === PP_VERSION) return;
   window.__ppVersion = PP_VERSION;
   window.__ppSelect = true;
@@ -95,7 +95,7 @@
   // Dock (shadow DOM so the site's CSS cannot touch it).
   // ---------------------------------------------------------------------
   const host = document.createElement("div");
-  host.style.cssText = "position:fixed;right:18px;bottom:18px;z-index:2147483600;";
+  host.style.cssText = "position:fixed;right:18px;bottom:18px;z-index:2147483600;display:none;";
   const shadow = host.attachShadow({ mode: "open" });
   shadow.innerHTML = `
     <style>
@@ -144,7 +144,7 @@
       .message.bad { color: #fca5a5; }
       .message.ok { color: #86efac; }
     </style>
-    <div class="dock" id="dock">
+    <div class="dock open" id="dock">
       <div class="head" id="head">
         <span class="dot" id="dot"></span>
         <strong>Pipeline fill</strong>
@@ -158,6 +158,8 @@
         <button id="fill" type="button">Fill this page</button>
         <button id="push" class="ghost" type="button">Push staged now</button>
         <button id="clear" class="ghost" type="button">Clear target</button>
+        <button id="sessions" class="ghost" type="button">Sessions</button>
+        <button id="staging" class="ghost" type="button">Open staging</button>
         <div class="hint">Click any part card on the page to make it the next-photo target.</div>
         <div class="message" id="message"></div>
       </div>
@@ -289,6 +291,12 @@
       if (force) message("Push failed: " + response.error, "bad");
       return;
     }
+    if (response.result && response.result.ok === false) {
+      console.warn("[PP] auto-push rejected:", response.result.error);
+      if (force) message("Push failed: " + (response.result.error || "unknown"), "bad");
+      else message("Auto-push did not attach to " + active + ".", "bad");
+      return;
+    }
     for (const id of response.pushed || []) pushedFrames.add(id);
     if (response.result && response.result.added) {
       console.log("[PP] auto-pushed", response.result.added, "photo(s) to", active, response.result);
@@ -338,7 +346,37 @@
     true
   );
 
-  // Keep gold state correct when the site re-renders the grid.
+  // Newly scanned cards should become the target automatically. Parts already
+  // seen are remembered so a re-render of the same grid does not re-trigger it.
+  const knownParts = new Set();
+  let autoSelectTimer = 0;
+  function currentParts() {
+    const out = [];
+    const seen = new Set();
+    for (const card of cards()) {
+      const part = partOf(card);
+      if (!part) continue;
+      const key = part.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push(part);
+    }
+    return out;
+  }
+  function autoSelectNewest() {
+    const parts = currentParts();
+    const fresh = parts.filter((part) => !knownParts.has(part.toLowerCase()));
+    for (const part of parts) knownParts.add(part.toLowerCase());
+    if (!fresh.length) return;
+    const newest = fresh[fresh.length - 1];
+    clearTimeout(autoSelectTimer);
+    autoSelectTimer = setTimeout(() => {
+      console.log("[PP] new part appeared, targeting:", newest);
+      select(newest);
+    }, 400);
+  }
+
+  // Keep gold state correct when the site re-renders the grid, and target new parts.
   const grid = document.getElementById("itemsContainer");
   if (grid && "MutationObserver" in window) {
     let queued = false;
@@ -348,6 +386,7 @@
       requestAnimationFrame(() => {
         queued = false;
         paint();
+        autoSelectNewest();
       });
     });
     observer.observe(grid, { childList: true, subtree: true });
@@ -385,6 +424,24 @@
     refresh();
   });
 
+  $("sessions").addEventListener("click", () => {
+    if (typeof window.__ppSessionsOpen === "function") window.__ppSessionsOpen();
+    else document.dispatchEvent(new CustomEvent("pp-sessions-toggle"));
+  });
+
+  $("staging").addEventListener("click", async () => {
+    let session = sessionStorage.getItem("pp-session-id") || "";
+    if (!session && typeof window.__ppSessionsEnsure === "function") {
+      session = (await window.__ppSessionsEnsure()) || "";
+    }
+    const response = await send({ type: "pipeline:open-stage", session });
+    if (!response.ok) {
+      message("Could not open staging: " + (response.error || "unknown"), "bad");
+      return;
+    }
+    message(session ? "Opened staging for " + session + "." : "Opened staging (all parts).", "ok");
+  });
+
   $("clear").addEventListener("click", async () => {
     active = "";
     lockedUntil = Date.now() + 1500;
@@ -401,6 +458,19 @@
   });
 
   document.documentElement.appendChild(host);
+  const revealDock = () => {
+    if (document.getElementById("itemsContainer") || document.querySelector(".bi-card")) {
+      host.style.display = "";
+      return true;
+    }
+    return false;
+  };
+  if (!revealDock()) {
+    const revealTimer = setInterval(() => {
+      if (revealDock()) clearInterval(revealTimer);
+    }, 500);
+    setTimeout(() => clearInterval(revealTimer), 20000);
+  }
   refresh();
   setInterval(() => {
     if (!document.hidden) refresh();

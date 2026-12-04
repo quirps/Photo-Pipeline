@@ -56,7 +56,7 @@ def keep_components(mask: np.ndarray, min_area_fraction: float = 0.0005) -> np.n
     return out
 
 
-def _rembg_mask(image: np.ndarray) -> np.ndarray:
+def _rembg_mask(image: np.ndarray, threshold: int = 127) -> np.ndarray:
     global _REMBG_SESSION
     from PIL import Image
     from rembg import new_session, remove
@@ -68,7 +68,7 @@ def _rembg_mask(image: np.ndarray) -> np.ndarray:
     rgb = cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
     result = remove(Image.fromarray(rgb), session=_REMBG_SESSION, only_mask=True)
     mask = np.array(result)
-    return np.where(mask > 127, 255, 0).astype(np.uint8)
+    return np.where(mask > int(threshold), 255, 0).astype(np.uint8)
 
 
 def _grabcut_mask(image: np.ndarray) -> np.ndarray:

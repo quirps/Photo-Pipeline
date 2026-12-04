@@ -14,7 +14,7 @@ from typing import Any
 SAFE = re.compile(r"[^A-Za-z0-9._-]+")
 BARCODE_MAX = 120
 FAST_STAGE_DIM = max(512, int(os.environ.get("PIPELINE_FAST_STAGE_DIM", "1600")))
-STAGE_MODE = os.environ.get("PIPELINE_STAGE_MODE", "light").strip().lower()
+STAGE_MODE = os.environ.get("PIPELINE_STAGE_MODE", "clean").strip().lower()
 
 
 def now() -> str:
@@ -84,6 +84,7 @@ class BatchStore:
             item.setdefault("metaState", "")
             item.setdefault("metaError", "")
             item.setdefault("metaFetchedAt", None)
+            item.setdefault("glass", False)
         return data
 
     def _save(self) -> None:
@@ -124,6 +125,7 @@ class BatchStore:
                 "metaState": "",
                 "metaError": "",
                 "metaFetchedAt": None,
+                "glass": False,
                 "frames": [],
             }
             self.data["items"][key] = item
@@ -272,6 +274,17 @@ class BatchStore:
             self._save()
             return json.loads(json.dumps(item))
 
+    def set_glass(self, barcode: str, glass: bool) -> dict[str, Any]:
+        key = normalize_barcode(barcode)
+        with self.lock:
+            item = self._item(key, create=False)
+            if item is None:
+                raise KeyError("unknown part number")
+            item["glass"] = bool(glass)
+            item["updated"] = now()
+            self._save()
+            return json.loads(json.dumps(item))
+
     def set_part_meta(self, barcode: str, **fields: Any) -> dict[str, Any] | None:
         allowed = {
             "title",
@@ -282,6 +295,7 @@ class BatchStore:
             "metaState",
             "metaError",
             "metaFetchedAt",
+            "stage_mode",
         }
         key = normalize_barcode(barcode)
         with self.lock:
@@ -343,6 +357,14 @@ class BatchStore:
             excluded: list[dict[str, Any]] = []
             for frame in item["frames"]:
                 stage = frame.get("stage") or {}
+                if frame.get("supersededBy"):
+                    excluded.append(
+                        {
+                            "frameId": frame.get("frameId"),
+                            "reason": "similar to a newer shot",
+                        }
+                    )
+                    continue
                 if frame.get("decision") != "approved":
                     excluded.append(
                         {
@@ -463,15 +485,27 @@ class StageQueue:
     def _stage(self, job: dict[str, Any]) -> None:
         import cv2
 
-        from stage import hard_gate, lightness_stage, stage_image
+        from stage import (
+            clean_stage,
+            glass_stage,
+            hard_gate,
+            lightness_stage,
+            stage_image,
+        )
 
         barcode = job.get("barcode") or ""
         frame_id = job.get("frameId") or ""
         source = Path(str(job.get("path") or ""))
         stage_id = str(job.get("stageId") or "")
         fast = bool(job.get("fast"))
-        light_mode = STAGE_MODE != "legacy"
-        artifact_fast = fast or light_mode
+        item = self.store.get(barcode)
+        item_mode = str((item or {}).get("stage_mode") or "").strip().lower()
+        requested_mode = item_mode if item_mode in ("clean", "light", "legacy") else STAGE_MODE
+        clean_mode = requested_mode == "clean"
+        legacy_mode = requested_mode == "legacy"
+        light_mode = not legacy_mode
+        glass_mode = bool((item or {}).get("glass"))
+        artifact_fast = fast or light_mode or glass_mode
         if not source.is_file() or not stage_id:
             raise ValueError("missing source frame or stage id")
 
@@ -502,8 +536,20 @@ class StageQueue:
                 )
 
         stage_started = time.perf_counter()
-        result = lightness_stage(image) if light_mode else stage_image(image, fast=fast)
+        if glass_mode:
+            result = glass_stage(image)
+        elif clean_mode:
+            result = clean_stage(image)
+        elif legacy_mode:
+            result = stage_image(image, fast=fast)
+        else:
+            result = lightness_stage(image)
         stage_ms = round((time.perf_counter() - stage_started) * 1000, 1)
+        mode_name = (
+            "glass"
+            if glass_mode
+            else ("clean" if clean_mode else ("stage" if legacy_mode else "light"))
+        )
         item_dir = self.cleanup_root / stage_id
         item_dir.mkdir(parents=True, exist_ok=True)
         write_started = time.perf_counter()
@@ -533,7 +579,7 @@ class StageQueue:
             "input": str(source),
             "created": now(),
             "mask_source": result["mask_source"],
-            "mode": "light" if light_mode else "stage",
+            "mode": mode_name,
             "barcode": barcode,
             "part_number": barcode,
             "frame_id": frame_id,
@@ -555,7 +601,7 @@ class StageQueue:
             stage={
                 "status": "done",
                 "id": stage_id,
-                "mode": "light" if light_mode else "stage",
+                "mode": mode_name,
                 "rule": result["rule"],
                 "metrics": result["metrics"],
                 "hardGate": hard_gate_info,
@@ -568,7 +614,7 @@ class StageQueue:
             },
         )
         print(
-            f"[stage] {barcode} {frame_id} mode={'light' if light_mode else 'stage'} "
+            f"[stage] {barcode} {frame_id} mode={mode_name} "
             f"fast={fast} stage_ms={stage_ms} write_ms={write_ms}",
             flush=True,
         )

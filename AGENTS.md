@@ -13,6 +13,7 @@ Not a git repo (no tree is under version control).
 - Opencode is installed locally at `%LOCALAPPDATA%\PhotoPipeline\opencode\opencode.exe` (added to user PATH). Auth lives at `%USERPROFILE%\.local\share\opencode\auth.json`; config at `%USERPROFILE%\.config\opencode\opencode.jsonc`. An older auth copy remains at `I:\opencode\auth.json` as a USB backup. Never print, copy, or commit these keys.
 - `pipeline-relay.apk` is byte-identical in `kit\`, `kit\server\static\`, and `server\static\` (current 0.2.2 build SHA-256 `DC4AECDC…CBA045C`).
 - `packages\PhotoPipeline-0.2.2.zip` is the downloaded kit archive; `backups\pp-backup-20261123-131059` is the pre-update source/storage backup.
+- Background tuning notes are in `glass-notes.md`. Default non-glass staging is `stage.clean_stage()` (`batch.STAGE_MODE=clean`): u2net product mask + flat-white background (env `PIPELINE_CLEAN_WHITE` default 250, `PIPELINE_CLEAN_ERODE_PCT` 0.1, `PIPELINE_CLEAN_FEATHER_PCT` 0.15). Glass items use the natural paper rebuild (`glass=true`). Per-item override: `stage_mode` (`clean`/`light`/`legacy`, empty = default) via `POST /api/items/{barcode}/stage-mode`; NMZ9086 is forced to `light`. The old lift (`lightness_stage`) uses `PIPELINE_WHITE_TARGET` (238) / `PIPELINE_WHITE_MAX_GAIN` (2.2). Any of these need a server restart + re-stage.
 
 ## What it is
 

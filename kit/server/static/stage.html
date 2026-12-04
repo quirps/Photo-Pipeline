@@ -1,0 +1,669 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Photo Staging</title>
+<style>
+  :root { color-scheme: dark; --bg:#0b0d10; --panel:#151a20; --line:#2a323c; --text:#eef2f7; --muted:#9aa6b2; --ok:#34d399; --warn:#f5b94c; --bad:#f87171; --accent:#7aa2f7; }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  body { margin:0; background: radial-gradient(900px 500px at 50% -10%, #1a2434 0%, var(--bg) 60%); color:var(--text); font:14px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif; padding:14px; }
+  header.top { display:flex; align-items:center; gap:14px; flex-wrap:wrap; margin-bottom:14px; }
+  header.top h1 { margin:0; font-size:20px; }
+  header.top .sub { color:var(--muted); font-size:12px; }
+  header.top .spacer { flex:1; }
+  .stats { color:var(--muted); font-size:12.5px; }
+  .ext { font-size:12px; color:var(--muted); }
+  .ext.ok { color:var(--ok); }
+  .ext.bad { color:var(--bad); }
+  button { font:inherit; cursor:pointer; }
+  .btn { background:#1a2130; color:#dfe8fb; border:1px solid #33415c; border-radius:9px; padding:7px 12px; font-weight:600; font-size:12.5px; }
+  .btn:hover { border-color:#5a6b91; }
+  .btn.primary { background:linear-gradient(115deg,#4c1d95,#7c3aed,#a855f7); border-color:#b58cff; color:#fff; }
+  .btn:disabled { opacity:.45; cursor:default; }
+  .btn.small { padding:5px 9px; font-size:11.5px; }
+  .btn.small.on { background:#1f3a2e; border-color:#2f7a55; color:#c9f7e1; }
+  .parts { display:grid; grid-template-columns:repeat(auto-fill,minmax(430px,1fr)); gap:14px; }
+  .part { background:var(--panel); border:1px solid var(--line); border-radius:14px; overflow:hidden; }
+  .part.pending { border-color:#6b4a1f; }
+  .part.updated { border-color:#2f7a55; }
+  .part.active { border-color:#b58cff; box-shadow:0 0 0 2px rgba(168,85,247,.35), 0 0 22px rgba(168,85,247,.16); }
+  .targetbadge { font-size:9.5px; font-weight:800; letter-spacing:.06em; color:#f3e8ff; background:linear-gradient(115deg,#4c1d95,#7c3aed,#a855f7); border:1px solid #b58cff; border-radius:999px; padding:3px 8px; }
+  .head { display:flex; align-items:center; gap:8px; padding:10px 12px; border-bottom:1px solid var(--line); flex-wrap:wrap; }
+  .pn { font:700 14px ui-monospace,Consolas,monospace; color:#c4a6ff; }
+  .title { flex:1; min-width:120px; color:var(--muted); font-size:12px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .badge { font-size:10.5px; font-weight:700; letter-spacing:.04em; padding:3px 8px; border-radius:999px; border:1px solid #333b47; color:var(--muted); }
+  .badge.updated { color:#86efac; border-color:#2f7a55; background:rgba(52,211,153,.1); }
+  .badge.pending { color:#fcd34d; border-color:#6b4a1f; background:rgba(245,185,76,.1); }
+  .badge.new { color:#93c5fd; border-color:#2f4a7a; background:rgba(122,162,247,.1); }
+  .count { font-size:11.5px; color:var(--muted); margin-left:auto; }
+  .count b { color:var(--text); }
+  .frames { display:flex; flex-wrap:wrap; gap:8px; padding:12px; min-height:40px; }
+  .frame { position:relative; width:118px; height:118px; padding:0; border-radius:10px; overflow:hidden; border:2px solid #33415c; background:#0b0d10; }
+  .frame img { width:100%; height:100%; object-fit:cover; display:block; }
+  .frame.selected { border-color:var(--ok); box-shadow:0 0 0 2px rgba(52,211,153,.2); }
+  .frame.excluded { opacity:.38; border-color:#5b2a2a; }
+  .frame .mark { position:absolute; right:5px; top:5px; width:20px; height:20px; border-radius:50%; background:var(--ok); color:#052e1c; font:800 12px/20px system-ui; text-align:center; }
+  .frame .dup { position:absolute; left:5px; top:5px; background:rgba(245,185,76,.92); color:#2a2114; font:700 9px/1 system-ui; padding:3px 5px; border-radius:5px; }
+  .frame .ix { position:absolute; left:5px; bottom:5px; background:rgba(6,8,12,.78); color:#dfe8fb; font:700 9.5px/1 system-ui; padding:2px 5px; border-radius:5px; }
+  .frame .remove { position:absolute; right:4px; top:4px; width:22px; height:22px; padding:0; border-radius:50%; border:1px solid #5b2a2a; background:rgba(36,20,23,.92); color:#fecaca; font:700 12px/20px system-ui; text-align:center; cursor:pointer; }
+  .frame .remove:hover { background:#7f1d1d; color:#fff; }
+  .actions { display:flex; gap:8px; flex-wrap:wrap; padding:10px 12px; border-top:1px solid var(--line); align-items:center; }
+  .actions .spacer { flex:1; }
+  .empty { color:var(--muted); text-align:center; padding:40px; }
+  .toast { position:fixed; left:50%; bottom:20px; transform:translateX(-50%); background:#12301f; border:1px solid #2f7a55; color:#c9f7e1; padding:10px 16px; border-radius:10px; font-weight:600; font-size:13px; z-index:50; max-width:90vw; }
+  .toast.bad { background:#241417; border-color:#5b2a2a; color:#fecaca; }
+  .sessionbar { display:flex; align-items:center; gap:10px; flex-wrap:wrap; margin:-4px 0 12px; padding:8px 12px; border:1px solid var(--line); border-radius:10px; background:rgba(21,26,32,.7); font-size:12px; color:var(--muted); }
+  .sessionbar b { color:var(--text); font-weight:600; font-family:ui-monospace,Consolas,monospace; }
+  .sessionbar .state { margin-left:auto; }
+  .sessionbar .state.ok { color:var(--ok); }
+  .sessionbar .state.bad { color:var(--bad); }
+  .missing { margin:0 0 12px; padding:10px 12px; border:1px dashed #4a5568; border-radius:10px; color:var(--muted); font-size:12.5px; }
+  .missing b { color:var(--text); }
+</style>
+</head>
+<body>
+<header class="top">
+  <div>
+    <h1>Photo Staging</h1>
+    <div class="sub">Follows the active Bulk Imaging tab when available. Click a part header to target it on the camera, curate, then relay the final 5-7.</div>
+  </div>
+  <div class="spacer"></div>
+  <div class="stats" id="stats">Loading...</div>
+  <span class="ext" id="ext">Extension: checking...</span>
+  <button class="btn" id="refresh" type="button">Refresh</button>
+</header>
+
+<div class="sessionbar" id="sessionbar">
+  <span>Session <b id="sessionid">&mdash;</b></span>
+  <span id="sessioncards"></span>
+  <span class="state" id="syncstate">connecting&hellip;</span>
+</div>
+
+<main class="parts" id="parts"></main>
+<div class="missing" id="missing" hidden></div>
+<div class="empty" id="empty" hidden>No staged photos yet.</div>
+<div class="toast" id="toast" hidden></div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+let MAX = 7;
+let MIN = 5;
+const state = new Map();
+const pendingRelays = new Map();
+let toastTimer = 0;
+let sessionId = "";
+let tabId = "";
+let sessionMeta = null;
+let activeBarcode = "";
+let lastSignature = "";
+let lastSaveAt = 0;
+let contextRetry = 0;
+const params = new URLSearchParams(location.search);
+
+function esc(value) {
+  return String(value == null ? "" : value)
+    .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+}
+
+function toast(text, bad) {
+  const el = $("toast");
+  el.textContent = text;
+  el.className = "toast" + (bad ? " bad" : "");
+  el.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { el.hidden = true; }, 5000);
+}
+
+function fmtTime(iso) {
+  const t = new Date(iso).getTime();
+  if (!Number.isFinite(t)) return "";
+  return new Date(t).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+}
+
+function requestContext() {
+  return new Promise((resolve) => {
+    const requestId = Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+    const timer = setTimeout(() => { cleanup(); resolve(null); }, 2200);
+    function onMessage(event) {
+      if (event.source !== window) return;
+      const data = event.data;
+      if (!data || data.source !== "pp-stage" || data.type !== "context-result" || data.requestId !== requestId) return;
+      cleanup();
+      resolve(data);
+    }
+    function cleanup() {
+      clearTimeout(timer);
+      window.removeEventListener("message", onMessage);
+    }
+    window.addEventListener("message", onMessage);
+    window.postMessage({ source: "pp-stage", type: "context", requestId, tabId }, "*");
+  });
+}
+
+function setSync(text, tone) {
+  const el = $("syncstate");
+  el.textContent = text;
+  el.className = "state " + (tone || "");
+}
+
+function renderSessionMeta() {
+  $("sessionid").textContent = sessionId || "\u2014";
+  if (sessionMeta) {
+    const count = Number(sessionMeta.cardCount) || 0;
+    $("sessioncards").textContent = count + " part" + (count === 1 ? "" : "s") + " on main page";
+  } else {
+    $("sessioncards").textContent = sessionId ? "" : "no active session";
+  }
+}
+
+function applyContext(context) {
+  if (!context) return false;
+  if (context.tabId) tabId = String(context.tabId);
+  if (context.sessionId && context.sessionId !== sessionId) {
+    sessionId = context.sessionId;
+    console.log("[PP-stage] bound to session", sessionId, "tab", tabId);
+  }
+  renderSessionMeta();
+  return Boolean(sessionId);
+}
+
+function isActive(part) {
+  if (!activeBarcode) return false;
+  return String(part.barcode || "").toLowerCase() === activeBarcode ||
+    String(part.partNumber || "").toLowerCase() === activeBarcode;
+}
+
+function applyActiveHighlight() {
+  for (const part of state.values()) {
+    if (!part.el) continue;
+    const on = isActive(part);
+    part.el.classList.toggle("active", on);
+    const badge = part.el.querySelector(".targetbadge");
+    if (badge) badge.hidden = !on;
+    const btn = part.el.querySelector('[data-act="target"]');
+    if (btn) btn.textContent = on ? "Targeted" : "Target";
+  }
+}
+
+async function targetPart(part) {
+  try {
+    const response = await fetch("/api/selection", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ barcode: part.barcode })
+    });
+    if (!response.ok) throw new Error("target returned " + response.status);
+    activeBarcode = String(part.barcode || "").toLowerCase();
+    applyActiveHighlight();
+    toast("Targeting " + (part.partNumber || part.barcode) + " on the camera.");
+  } catch (error) {
+    toast("Could not set target: " + (error.message || error), true);
+  }
+}
+
+function orderedSelected(part) {
+  // Every remaining photo is relayed; removing a photo is the curation step.
+  return part.frames.map((frame) => frame.frameId);
+}
+
+function updateCounts(part) {
+  const count = part.el.querySelector(".count");
+  const n = part.frames.length;
+  let hint = "";
+  if (n < MIN) hint = " \u2022 need " + (MIN - n) + " more";
+  else if (n > MAX) hint = " \u2022 remove " + (n - MAX);
+  else hint = " \u2022 ready";
+  count.innerHTML = "<b>" + n + "</b> / " + MAX + " photos" + hint;
+  const badge = part.el.querySelector(".badge");
+  badge.className = "badge";
+  if (part.busy) {
+    badge.textContent = "Relaying...";
+    badge.classList.add("pending");
+  } else if (n === 0) {
+    badge.textContent = part.noItem ? "No item yet" : "No photos yet";
+    badge.classList.add("new");
+  } else if (!part.pending && part.relayedAt) {
+    badge.textContent = "Updated " + fmtTime(part.relayedAt);
+    badge.classList.add("updated");
+  } else if (part.relayedAt) {
+    badge.textContent = "Unsaved changes";
+    badge.classList.add("pending");
+  } else {
+    badge.textContent = "Not updated";
+    badge.classList.add("new");
+  }
+  part.el.classList.toggle("pending", part.pending && Boolean(part.relayedAt));
+  part.el.classList.toggle("updated", !part.pending && Boolean(part.relayedAt));
+  const updateBtn = part.el.querySelector('[data-act="update"]');
+  updateBtn.disabled = part.busy || n === 0 || n > MAX;
+  updateBtn.textContent = part.busy ? "Relaying..." : "Update main page";
+}
+
+function frameEl(part, frame) {
+  const el = document.createElement("div");
+  el.className = "frame";
+  el.title = "Photo #" + (frame.order || frame.frameId);
+  const img = document.createElement("img");
+  img.loading = "lazy";
+  img.src = frame.previewUrl;
+  img.alt = "";
+  el.appendChild(img);
+  if (frame.supersededBy) {
+    const dup = document.createElement("span");
+    dup.className = "dup";
+    dup.textContent = "dup";
+    el.appendChild(dup);
+  }
+  const ix = document.createElement("span");
+  ix.className = "ix";
+  ix.textContent = "#" + (frame.order || frame.frameId);
+  el.appendChild(ix);
+  const remove = document.createElement("button");
+  remove.type = "button";
+  remove.className = "remove";
+  remove.title = "Remove this photo and free its space";
+  remove.textContent = "\u2715";
+  remove.addEventListener("click", (event) => {
+    event.stopPropagation();
+    removeFrame(part, frame);
+  });
+  el.appendChild(remove);
+  return el;
+}
+
+async function toggleGlass(part) {
+  if (part.busy) return;
+  const next = !part.glass;
+  part.glass = next;
+  const btn = part.el && part.el.querySelector('[data-act="glass"]');
+  const paintGlass = () => {
+    if (!btn) return;
+    btn.textContent = part.glass ? "Glass \u2713" : "Glass";
+    btn.classList.toggle("on", part.glass);
+  };
+  paintGlass();
+  toast((next ? "Glass cut on" : "Glass cut off") + " for " + part.barcode + "; re-staging...");
+  try {
+    const response = await fetch("/api/items/" + encodeURIComponent(part.barcode) + "/glass", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ glass: next, restage: true })
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(data.error || ("glass returned " + response.status));
+    const count = (data.queued || []).length;
+    toast((next ? "Glass background cut on" : "Glass background cut off") + " for " +
+      part.barcode + "; re-staging " + count + " photo(s)...");
+    setTimeout(() => refresh(), 1500);
+  } catch (error) {
+    part.glass = !next;
+    paintGlass();
+    toast("Could not set glass mode: " + (error.message || error), true);
+  }
+}
+
+function renderPart(part) {
+  const el = document.createElement("section");
+  el.className = "part";
+  el.setAttribute("data-barcode", part.barcode);
+
+  const head = document.createElement("div");
+  head.className = "head";
+  head.innerHTML =
+    '<span class="pn">' + esc(part.partNumber || part.barcode) + '</span>' +
+    '<span class="title" title="' + esc(part.title) + '">' + esc(part.title) + '</span>' +
+    '<span class="targetbadge"' + (isActive(part) ? '' : ' hidden') + '>ACTIVE</span>' +
+    '<span class="badge"></span>' +
+    '<span class="count"></span>';
+  head.title = "Click to target this part on the camera";
+  head.style.cursor = "pointer";
+  head.addEventListener("click", () => targetPart(part));
+  if (isActive(part)) el.classList.add("active");
+  el.appendChild(head);
+
+  const frames = document.createElement("div");
+  frames.className = "frames";
+  part.frames.forEach((frame) => frames.appendChild(frameEl(part, frame)));
+  el.appendChild(frames);
+
+  const actions = document.createElement("div");
+  actions.className = "actions";
+  const addLabel = document.createElement("label");
+  addLabel.className = "btn small";
+  addLabel.textContent = "Add photos";
+  const fileInput = document.createElement("input");
+  fileInput.type = "file";
+  fileInput.accept = "image/jpeg,image/png,image/webp";
+  fileInput.multiple = true;
+  fileInput.hidden = true;
+  fileInput.addEventListener("change", () => uploadPhotos(part, fileInput));
+  addLabel.appendChild(fileInput);
+
+  const glassBtn = document.createElement("button");
+  glassBtn.type = "button";
+  glassBtn.className = "btn small" + (part.glass ? " on" : "");
+  glassBtn.dataset.act = "glass";
+  glassBtn.textContent = part.glass ? "Glass \u2713" : "Glass";
+  glassBtn.title = "Cut the backdrop to white for transparent glass (u2net cutout). Click to toggle and re-stage.";
+  glassBtn.addEventListener("click", () => toggleGlass(part));
+
+  const targetBtn = document.createElement("button");
+  targetBtn.type = "button";
+  targetBtn.className = "btn small";
+  targetBtn.dataset.act = "target";
+  targetBtn.textContent = isActive(part) ? "Targeted" : "Target";
+  targetBtn.addEventListener("click", () => targetPart(part));
+
+  const spacer = document.createElement("span");
+  spacer.className = "spacer";
+
+  const updateBtn = document.createElement("button");
+  updateBtn.type = "button";
+  updateBtn.className = "btn primary";
+  updateBtn.dataset.act = "update";
+  updateBtn.textContent = "Update main page";
+  updateBtn.addEventListener("click", () => updatePart(part));
+
+  actions.append(addLabel, glassBtn, targetBtn, spacer, updateBtn);
+  el.appendChild(actions);
+
+  part.el = el;
+  updateCounts(part);
+  return el;
+}
+
+function rerenderFrames(part) {
+  const frames = part.el.querySelector(".frames");
+  frames.textContent = "";
+  part.frames.forEach((frame) => frames.appendChild(frameEl(part, frame)));
+}
+
+let saveTimers = new Map();
+function scheduleSave(part) {
+  clearTimeout(saveTimers.get(part.barcode));
+  saveTimers.set(part.barcode, setTimeout(() => savePart(part), 400));
+}
+
+async function savePart(part) {
+  clearTimeout(saveTimers.get(part.barcode));
+  lastSaveAt = Date.now();
+  const ids = orderedSelected(part);
+  try {
+    const response = await fetch("/api/stage/" + encodeURIComponent(part.barcode), {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ frameIds: ids })
+    });
+    if (!response.ok) throw new Error("save returned " + response.status);
+    part.pending = true;
+    updateCounts(part);
+  } catch (error) {
+    toast("Could not save selection: " + (error.message || error), true);
+  }
+}
+
+async function uploadPhotos(part, input) {
+  const files = Array.from(input.files || []);
+  input.value = "";
+  if (!files.length) return;
+  toast("Uploading " + files.length + " photo(s)...");
+  let ok = 0;
+  for (const file of files) {
+    try {
+      const form = new FormData();
+      form.append("file", file, file.name);
+      form.append("barcode", part.barcode);
+      form.append("fast", "1");
+      const response = await fetch("/upload", { method: "POST", body: form });
+      if (response.ok) ok += 1;
+    } catch (error) { /* count as failed */ }
+  }
+  toast("Uploaded " + ok + " of " + files.length + ". New photos appear after staging.");
+  setTimeout(refresh, 1400);
+}
+
+async function removeFrame(part, frame) {
+  if (part.busy) return;
+  try {
+    const response = await fetch(
+      "/api/stage/" + encodeURIComponent(part.barcode) + "/frames/" + encodeURIComponent(frame.frameId),
+      { method: "DELETE" }
+    );
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(data.error || ("delete returned " + response.status));
+    part.frames = part.frames.filter((entry) => entry.frameId !== frame.frameId);
+    part.pending = true;
+    rerenderFrames(part);
+    updateCounts(part);
+    scheduleSave(part);
+    toast("Removed photo #" + (frame.order || frame.frameId) + " from " + part.barcode + ".");
+  } catch (error) {
+    toast("Could not remove photo: " + (error.message || error), true);
+  }
+}
+
+function setBusy(part, busy) {
+  part.busy = busy;
+  updateCounts(part);
+}
+
+function updatePart(part) {
+  const ids = orderedSelected(part);
+  if (!ids.length) { toast("Select at least one photo for " + part.barcode + ".", true); return; }
+  if (ids.length > MAX) { toast("Select " + MAX + " or fewer before updating " + part.barcode + ".", true); return; }
+  savePart(part).then(() => {
+    setBusy(part, true);
+    const requestId = Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 7);
+    const timer = setTimeout(() => {
+      pendingRelays.delete(requestId);
+      setBusy(part, false);
+      toast("No response from the extension. Is it loaded and the Bulk Imaging page open?", true);
+    }, 25000);
+    pendingRelays.set(requestId, { part, ids, timer });
+    window.postMessage({ source: "pp-stage", type: "relay", requestId, barcode: part.barcode, frameIds: ids, tabId }, "*");
+  });
+}
+
+function handleRelayResult(data) {
+  const entry = pendingRelays.get(data.requestId);
+  if (!entry) return;
+  clearTimeout(entry.timer);
+  pendingRelays.delete(data.requestId);
+  const part = entry.part;
+  setBusy(part, false);
+  if (data.ok) {
+    part.pending = false;
+    part.relayedAt = new Date().toISOString();
+    updateCounts(part);
+    toast("Relayed " + (data.added || entry.ids.length) + " photo(s) to " + part.barcode + ".");
+  } else {
+    part.pending = true;
+    updateCounts(part);
+    toast("Relay failed for " + part.barcode + ": " + (data.error || "unknown"), true);
+  }
+}
+
+window.addEventListener("message", (event) => {
+  if (event.source !== window) return;
+  const data = event.data;
+  if (!data || data.source !== "pp-stage") return;
+  if (data.type === "ready") {
+    $("ext").textContent = "Extension connected";
+    $("ext").className = "ext ok";
+  } else if (data.type === "relay-result") {
+    handleRelayResult(data);
+  }
+});
+
+let pingTimer = 0;
+function ping() {
+  window.postMessage({ source: "pp-stage", type: "ping" }, "*");
+}
+setInterval(() => {
+  $("ext").textContent = "Extension: checking...";
+  $("ext").className = "ext";
+  ping();
+  setTimeout(() => {
+    if ($("ext").textContent.indexOf("checking") >= 0) {
+      $("ext").textContent = "Extension not detected";
+      $("ext").className = "ext bad";
+    }
+  }, 1200);
+}, 6000);
+
+function signatureOf(data) {
+  const parts = (data.parts || []).map((part) => [
+    part.barcode,
+    (part.frames || []).map((frame) => frame.frameId + (frame.supersededBy ? "@" + frame.supersededBy : "")).join(","),
+    (part.selected || []).join(","),
+    part.pending ? 1 : 0,
+    part.relayedAt || ""
+  ].join("~"));
+  const missing = (data.missing || []).map((card) => card.partNumber);
+  return JSON.stringify({ id: (data.session || {}).id || "", parts, missing, min: data.min, max: data.max });
+}
+
+async function refresh(options) {
+  const quiet = Boolean(options && options.quiet);
+  if (!sessionId) {
+    const context = await requestContext();
+    if (context && context.ok) applyContext(context.context || {});
+    if (!sessionId) {
+      $("stats").textContent = "No session yet";
+      $("empty").hidden = false;
+      $("empty").textContent = "Scan a part on the Bulk Imaging page for this tab, then open staging from there.";
+      setSync("no session", "bad");
+      $("parts").textContent = "";
+      return;
+    }
+  }
+  try {
+    const response = await fetch(
+      "/api/stage/parts?session=" + encodeURIComponent(sessionId),
+      { cache: "no-store" }
+    );
+    if (response.status === 404) {
+      sessionId = "";
+      sessionMeta = null;
+      renderSessionMeta();
+      $("stats").textContent = "Session expired";
+      $("empty").hidden = false;
+      $("empty").textContent = "That session no longer exists. Scan a part and open staging again.";
+      setSync("expired", "bad");
+      $("parts").textContent = "";
+      return;
+    }
+    if (!response.ok) throw new Error("stage returned " + response.status);
+    const data = await response.json();
+    try {
+      const selection = await fetch("/api/selection", { cache: "no-store" }).then((r) => r.json());
+      activeBarcode = String((selection && selection.active) || "").toLowerCase();
+    } catch (error) { /* keep the previous target */ }
+    MAX = Number(data.max) || 7;
+    MIN = Number(data.min) || 5;
+    sessionMeta = data.session || null;
+    if (sessionMeta && sessionMeta.id) sessionId = sessionMeta.id;
+    renderSessionMeta();
+
+    const signature = signatureOf(data);
+    if (quiet && signature === lastSignature) {
+      setSync("synced " + fmtTime(new Date().toISOString()), "ok");
+      return;
+    }
+    lastSignature = signature;
+
+    const container = $("parts");
+    container.textContent = "";
+    state.clear();
+    const parts = data.parts || [];
+    const missing = data.missing || [];
+    $("empty").hidden = parts.length > 0 || missing.length > 0;
+    if (!parts.length) {
+      $("empty").textContent = sessionId
+        ? (missing.length
+            ? "The parts on the main page have no staged photos yet."
+            : "No staged photos for the parts on the main page yet.")
+        : "No staged photos yet. Shoot a part, then refresh.";
+    }
+
+    const missingEl = $("missing");
+    if (missing.length) {
+      missingEl.hidden = false;
+      missingEl.innerHTML = "<b>" + missing.length + " part" + (missing.length === 1 ? "" : "s") +
+        " on the main page have no staged photos yet:</b> " +
+        missing.slice(0, 40).map((card) => esc(card.partNumber) + (card.title ? " (" + esc(card.title) + ")" : "")).join(", ") +
+        (missing.length > 40 ? " \u2026" : "");
+    } else {
+      missingEl.hidden = true;
+      missingEl.textContent = "";
+    }
+
+    let pending = 0;
+    let ready = 0;
+    for (const raw of parts) {
+      const part = {
+        barcode: raw.barcode,
+        partNumber: raw.partNumber,
+        title: raw.title,
+        frames: raw.frames || [],
+        pending: Boolean(raw.pending),
+        relayedAt: raw.relayedAt || "",
+        missing: Boolean(raw.missing),
+        noItem: Boolean(raw.noItem),
+        glass: Boolean(raw.glass),
+        busy: false
+      };
+      state.set(part.barcode, part);
+      if (part.pending) pending += 1;
+      const selectedCount = part.frames.length;
+      if (selectedCount >= MIN && selectedCount <= MAX) ready += 1;
+      container.appendChild(renderPart(part));
+    }
+    $("stats").textContent = parts.length + " parts | " + ready + " ready (" + MIN + "-" + MAX + ") | " + pending + " pending";
+    setSync("synced " + fmtTime(new Date().toISOString()), "ok");
+  } catch (error) {
+    $("stats").textContent = "Cannot reach the pipeline server.";
+    setSync("offline", "bad");
+    if (!quiet) toast("Refresh failed: " + (error.message || error), true);
+  }
+}
+
+$("refresh").addEventListener("click", () => refresh());
+if (params.get("tab")) tabId = params.get("tab");
+if (params.get("session")) sessionId = params.get("session");
+renderSessionMeta();
+
+async function bindAndRefresh() {
+  if (!sessionId) {
+    const context = await requestContext();
+    if (context && context.ok) applyContext(context.context || {});
+  }
+  await refresh();
+  if (!sessionId) {
+    contextRetry += 1;
+    if (contextRetry < 100) setTimeout(bindAndRefresh, 3000);
+  }
+}
+
+function maybePoll() {
+  if (document.hidden || pendingRelays.size) return;
+  if (Date.now() - lastSaveAt < 1500) return;
+  for (const part of state.values()) {
+    if (part.busy) return;
+  }
+  refresh({ quiet: true });
+}
+
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden) refresh({ quiet: true });
+});
+setInterval(maybePoll, 4000);
+bindAndRefresh();
+setTimeout(ping, 300);
+setTimeout(ping, 1500);
+</script>
+</body>
+</html>

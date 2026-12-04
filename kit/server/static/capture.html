@@ -44,53 +44,99 @@
       linear-gradient(180deg, rgba(6,8,12,.72) 0%, rgba(6,8,12,0) 26%, rgba(6,8,12,0) 62%, rgba(6,8,12,.78) 100%);
   }
 
+  /* 1:1 capture guide: everything outside the square is dimmed. */
+  .frame-guide {
+    position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%);
+    width: min(88vw, 70vh); height: min(88vw, 70vh);
+    border: 2px solid rgba(255,255,255,.82);
+    border-radius: 8px;
+    box-shadow: 0 0 0 100vmax rgba(4,6,10,.5), 0 0 26px rgba(0,0,0,.45);
+    z-index: 2; pointer-events: none;
+  }
+  .frame-guide::before, .frame-guide::after {
+    content: ""; position: absolute; width: 20px; height: 20px;
+    border: 0 solid rgba(255,255,255,.92);
+  }
+  .frame-guide::before { left: -2px; top: -2px; border-left-width: 3px; border-top-width: 3px; }
+  .frame-guide::after { right: -2px; bottom: -2px; border-right-width: 3px; border-bottom-width: 3px; }
+  .frame-guide .ratio {
+    position: absolute; left: 8px; top: 8px;
+    font: 700 10px/1 system-ui, -apple-system, Segoe UI, sans-serif;
+    letter-spacing: .06em;
+    color: #e9d5ff; background: rgba(18,21,26,.78);
+    border: 1px solid #6d4bb0; border-radius: 6px; padding: 3px 6px;
+  }
+
+
   .hud {
-    position: fixed; top: calc(10px + env(safe-area-inset-top)); left: calc(10px + env(safe-area-inset-left)); right: auto;
-    z-index: 3; display: flex; flex-direction: column; align-items: flex-start; gap: 8px;
-    max-width: min(82vw, 360px);
+    position: fixed; top: calc(7px + env(safe-area-inset-top)); left: calc(7px + env(safe-area-inset-left)); right: auto;
+    z-index: 3; display: flex; flex-direction: column; align-items: flex-start; gap: 5px;
+    max-width: min(58vw, 210px);
   }
   .target {
     width: 100%;
     background: var(--panel);
-    border: 2px solid rgba(168,85,247,.7);
-    border-radius: 16px;
-    padding: 10px 14px;
-    box-shadow: 0 0 0 3px rgba(168,85,247,.14), 0 10px 34px rgba(0,0,0,.45);
-    backdrop-filter: blur(8px);
+    border: 1.5px solid rgba(168,85,247,.65);
+    border-radius: 10px;
+    padding: 5px 8px;
+    box-shadow: 0 0 0 2px rgba(168,85,247,.12), 0 6px 20px rgba(0,0,0,.4);
+    backdrop-filter: blur(7px);
   }
-  .target .top { display: flex; align-items: center; gap: 8px; }
+  .target .top { display: flex; align-items: center; gap: 6px; }
   .target .label {
-    font-size: 11px; letter-spacing: .14em; text-transform: uppercase; color: var(--muted);
+    font-size: 8.5px; letter-spacing: .11em; text-transform: uppercase; color: var(--muted);
   }
   .target .live {
-    margin-left: auto; display: inline-flex; align-items: center; gap: 6px;
-    font-size: 11px; font-weight: 700; letter-spacing: .08em; color: #e9d5ff;
+    margin-left: auto; display: inline-flex; align-items: center; gap: 4px;
+    font-size: 8.5px; font-weight: 700; letter-spacing: .06em; color: #e9d5ff;
   }
   .target .live::before {
-    content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--purple2);
-    box-shadow: 0 0 8px var(--purple2); animation: pulse 1s infinite;
+    content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--purple2);
+    box-shadow: 0 0 6px var(--purple2); animation: pulse 1s infinite;
   }
   .target .code {
-    font: 800 30px/1.1 ui-monospace, Consolas, monospace;
+    font: 800 19px/1.05 ui-monospace, Consolas, monospace;
     color: #f3e8ff;
-    margin-top: 2px;
+    margin-top: 1px;
     overflow-wrap: anywhere;
-    text-shadow: 0 0 26px rgba(168,85,247,.55);
+    text-shadow: 0 0 16px rgba(168,85,247,.45);
   }
-  .target .meta { color: var(--muted); font-size: 12px; margin-top: 4px; }
+  .target .meta { color: var(--muted); font-size: 9.5px; margin-top: 1px; line-height: 1.25; }
   .target .meta b { color: #e9d5ff; font-weight: 650; }
   .target.empty { border-color: #3a3f4a; box-shadow: none; }
-  .target.empty .code { color: var(--muted); font-size: 26px; text-shadow: none; }
+  .target.empty .code { color: var(--muted); font-size: 15px; text-shadow: none; }
 
   .status {
     align-self: flex-start;
-    display: inline-flex; align-items: center; gap: 8px;
+    display: inline-flex; align-items: center; gap: 5px;
     background: var(--panel); border: 1px solid #2a2f3a;
-    border-radius: 999px; padding: 6px 12px; font-size: 12px; color: var(--muted);
+    border-radius: 999px; padding: 3px 8px; font-size: 9.5px; color: var(--muted);
   }
-  .status .dot { width: 8px; height: 8px; border-radius: 50%; background: #6b7280; }
+  .status .dot { width: 6px; height: 6px; border-radius: 50%; background: #6b7280; }
   .status .dot.ok { background: var(--ok); }
   .status .dot.bad { background: var(--bad); }
+
+  /* Digital zoom control (pinch also works). */
+  .zoomc {
+    position: fixed; right: calc(10px + env(safe-area-inset-right)); top: 50%;
+    transform: translateY(-50%);
+    z-index: 3; display: flex; flex-direction: column; align-items: center; gap: 6px;
+    background: var(--panel); border: 1px solid #3a2a5c; border-radius: 999px;
+    padding: 8px 6px; backdrop-filter: blur(7px);
+    box-shadow: 0 8px 24px rgba(0,0,0,.4);
+  }
+  .zoomc button {
+    width: 40px; height: 40px; border-radius: 50%;
+    border: 1px solid #6d4bb0; background: #241b38; color: #f3e8ff;
+    font: 700 22px/1 system-ui, -apple-system, "Segoe UI", sans-serif;
+    display: flex; align-items: center; justify-content: center;
+    cursor: pointer; touch-action: manipulation;
+  }
+  .zoomc button:active { transform: scale(.94); }
+  .zoomc .lvl {
+    font: 700 11px ui-monospace, Consolas, monospace; color: #e9d5ff;
+    min-width: 34px; text-align: center;
+  }
 
   .capturebar {
     position: fixed; left: 0; right: 0; bottom: calc(18px + env(safe-area-inset-bottom));
@@ -164,6 +210,8 @@
 <body>
 <video id="video" autoplay playsinline muted></video>
 <div class="shade"></div>
+<div class="frame-guide" id="guide" hidden><span class="ratio">1:1</span></div>
+
 
 <div class="hud">
   <section class="target empty" id="target">
@@ -176,6 +224,7 @@
   </section>
   <div class="status"><span class="dot" id="dot"></span><span id="status">Connecting</span></div>
   <div class="status"><span id="counts">Sent 0 &bull; Queued 0 &bull; Failed 0</span><span id="burstTag" hidden> &bull; BURST</span></div>
+  <div class="status"><span id="camInfo">Camera starting&hellip;</span></div>
 </div>
 
 <div class="fallback" id="fallback" hidden>
@@ -185,6 +234,12 @@
   <div class="note" id="fallback-note">
     Live camera needs a secure (HTTPS) page. Open the <b>https</b> URL to get an always-on viewfinder.
   </div>
+</div>
+
+<div class="zoomc" id="zoomc" hidden>
+  <button id="zoomIn" type="button" aria-label="Zoom in">+</button>
+  <span class="lvl" id="zoomLevel">1.0x</span>
+  <button id="zoomOut" type="button" aria-label="Zoom out">&minus;</button>
 </div>
 
 <div class="capturebar">
@@ -201,6 +256,10 @@ const video = $("video");
 let active = "";
 let activeAt = "";
 let frameCount = 0;
+let similarCount = 0;
+let photoMin = 5;
+let photoMax = 7;
+let photoReady = false;
 let live = false;
 let toastTimer = 0;
 let stream = null;
@@ -212,6 +271,15 @@ const MAX_CONCURRENT = 2;
 let burstTimer = null;
 let lastMs = 0;
 let lastServerMs = 0;
+const MAX_ZOOM = 4;
+let zoom = 1;
+
+function setZoom(value) {
+  zoom = Math.max(1, Math.min(MAX_ZOOM, Number(value) || 1));
+  video.style.transformOrigin = "50% 50%";
+  video.style.transform = zoom > 1.001 ? "scale(" + zoom.toFixed(3) + ")" : "";
+  $("zoomLevel").textContent = zoom.toFixed(1) + "x";
+}
 
 function fmtAgo(iso) {
   if (!iso) return "changed time unknown";
@@ -252,8 +320,16 @@ function renderTarget() {
   $("target").classList.toggle("empty", !has);
   $("part").textContent = has ? active : "No part selected";
   const clock = fmtClock(activeAt);
+  let hint = "";
+  if (has) {
+    if (photoReady) hint = " \u2022 ready";
+    else if (frameCount < photoMin) hint = " \u2022 need " + (photoMin - frameCount) + " more";
+    else hint = " \u2022 full";
+    if (similarCount) hint += " \u2022 " + similarCount + " dup skipped";
+  }
   $("part-meta").textContent = has
-    ? (frameCount + " photo" + (frameCount === 1 ? "" : "s") + " \u2022 " + fmtAgo(activeAt) + (clock ? " (" + clock + ")" : ""))
+    ? (frameCount + "/" + photoMax + " photos" + hint +
+       " \u2022 " + fmtAgo(activeAt) + (clock ? " (" + clock + ")" : ""))
     : "Click a part on the Bulk Imaging page";
   $("shutter").disabled = !has;
 }
@@ -267,7 +343,12 @@ async function refreshTarget() {
     active = sel.active || items.active || "";
     activeAt = sel.activeAt || items.activeAt || "";
     const item = (items.items || []).find((entry) => entry.barcode === active) || null;
-    frameCount = item ? (item.frames || []).length : 0;
+    const target = item && item.photoTarget ? item.photoTarget : null;
+    frameCount = target ? Number(target.distinct || 0) : (item ? (item.frames || []).length : 0);
+    similarCount = target ? Number(target.superseded || 0) : 0;
+    photoMin = target ? Number(target.min || 5) : 5;
+    photoMax = target ? Number(target.max || 7) : 7;
+    photoReady = Boolean(target && target.ready);
     renderTarget();
     setStatus("ok", "Online");
   } catch (error) {
@@ -287,17 +368,25 @@ async function startCamera() {
       audio: false,
       video: {
         facingMode: { ideal: "environment" },
-        width: { ideal: 1920 },
-        height: { ideal: 1080 }
+        // Ask for the biggest stream the phone will give so digital zoom still
+        // has real pixels to crop for closeups of tiny labels.
+        width: { ideal: 3840 },
+        height: { ideal: 2160 }
       }
     });
     video.srcObject = stream;
     await video.play();
+    updateCamInfo();
     live = true;
     $("live").hidden = false;
     $("fallback").hidden = true;
     $("shutter").style.display = "";
+    $("guide").hidden = false;
+    $("zoomc").hidden = false;
+    setZoom(zoom);
     video.addEventListener("loadedmetadata", renderTarget);
+    video.addEventListener("loadedmetadata", updateCamInfo);
+    video.addEventListener("resize", updateCamInfo);
   } catch (error) {
     console.warn("camera failed", error);
     useFallback();
@@ -310,22 +399,72 @@ function useFallback() {
   $("fallback").hidden = false;
   $("shutter").style.display = "none";
   $("video").style.display = "none";
+  $("guide").hidden = true;
+  $("zoomc").hidden = true;
+  setZoom(1);
+}
+
+function updateCamInfo() {
+  const el = $("camInfo");
+  if (!el) return;
+  const w = video.videoWidth;
+  const h = video.videoHeight;
+  if (!w || !h) { el.textContent = "Camera starting\u2026"; return; }
+  const low = Math.min(w, h) < 1440;
+  el.textContent = "Camera " + w + "\u00d7" + h +
+    (low ? " \u2014 low-res stream, phone detail will be limited" : "");
 }
 
 function captureFrame() {
-  const width = video.videoWidth;
-  const height = video.videoHeight;
-  if (!width || !height) throw new Error("Camera is not ready yet.");
+  const vw = video.videoWidth;
+  const vh = video.videoHeight;
+  if (!vw || !vh) throw new Error("Camera is not ready yet.");
+  // Map the on-screen 1:1 guide back through the object-fit: cover transform
+  // so the saved file is exactly the square the user sees. Use the layout size,
+  // not getBoundingClientRect(), because the video may be CSS-scaled for zoom.
+  const vr = {
+    left: 0,
+    top: 0,
+    width: video.clientWidth || window.innerWidth,
+    height: video.clientHeight || window.innerHeight
+  };
+  const guide = $("guide");
+  let sx = (vw - Math.min(vw, vh)) / 2;
+  let sy = (vh - Math.min(vw, vh)) / 2;
+  let side = Math.min(vw, vh);
+  if (guide && !guide.hidden && vr.width && vr.height) {
+    const gr = guide.getBoundingClientRect();
+    const scale = Math.max(vr.width / vw, vr.height / vh);
+    const offsetX = (vw * scale - vr.width) / 2;
+    const offsetY = (vh * scale - vr.height) / 2;
+    const gx = gr.left - vr.left + offsetX;
+    const gy = gr.top - vr.top + offsetY;
+    side = Math.min(gr.width, gr.height) / scale;
+    sx = gx / scale;
+    sy = gy / scale;
+  }
+  // Digital zoom: shrink the cropped source square about the guide centre.
+  if (zoom > 1.001) {
+    const cx = sx + side / 2;
+    const cy = sy + side / 2;
+    side = side / zoom;
+    sx = cx - side / 2;
+    sy = cy - side / 2;
+  }
+  side = Math.max(1, Math.min(side, vw, vh));
+  sx = Math.max(0, Math.min(vw - side, sx));
+  sy = Math.max(0, Math.min(vh - side, sy));
+  const out = Math.max(800, Math.min(1600, Math.round(side)));
   const canvas = document.createElement("canvas");
-  canvas.width = width;
-  canvas.height = height;
+  canvas.width = out;
+  canvas.height = out;
   const ctx = canvas.getContext("2d");
-  ctx.drawImage(video, 0, 0, width, height);
+  ctx.drawImage(video, sx, sy, side, side, 0, 0, out, out);
   return new Promise((resolve, reject) => {
     canvas.toBlob((blob) => {
       if (!blob) { reject(new Error("Could not encode the photo.")); return; }
       resolve(new File([blob], "capture-" + Date.now() + ".jpg", { type: "image/jpeg" }));
-    }, "image/jpeg", 0.9);
+    }, "image/jpeg", 0.95);
   });
 }
 
@@ -440,6 +579,65 @@ shutter.addEventListener("pointerup", stopBurst);
 shutter.addEventListener("pointercancel", stopBurst);
 shutter.addEventListener("pointerleave", stopBurst);
 shutter.addEventListener("contextmenu", (event) => event.preventDefault());
+
+// ---------------------------------------------------------------------
+// Zoom: buttons, pinch, wheel, double-tap to reset.
+// ---------------------------------------------------------------------
+function ignoreZoomTouch(el) {
+  return Boolean(el && el.closest && el.closest(".hud, .capturebar, .zoomc, .fallback, .toast"));
+}
+
+$("zoomIn").addEventListener("click", () => setZoom(zoom * 1.25));
+$("zoomOut").addEventListener("click", () => setZoom(zoom / 1.25));
+
+let pinchDist = 0;
+let pinchStartZoom = 1;
+let pinchActive = false;
+let lastTapAt = 0;
+
+function touchDistance(touches) {
+  const [a, b] = touches;
+  return Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY);
+}
+
+document.addEventListener("touchstart", (event) => {
+  if (event.touches.length === 2) {
+    stopBurst();
+    if (ignoreZoomTouch(event.target)) { pinchDist = 0; return; }
+    pinchActive = true;
+    pinchDist = touchDistance(event.touches);
+    pinchStartZoom = zoom;
+    lastTapAt = 0;
+  }
+}, { passive: true });
+
+document.addEventListener("touchmove", (event) => {
+  if (event.touches.length === 2 && pinchDist > 0) {
+    event.preventDefault();
+    const distance = touchDistance(event.touches);
+    if (distance > 0) setZoom(pinchStartZoom * (distance / pinchDist));
+  }
+}, { passive: false });
+
+document.addEventListener("touchend", (event) => {
+  if (event.touches.length < 2) pinchDist = 0;
+  if (event.touches.length) return;
+  if (pinchActive) { pinchActive = false; return; }
+  if (ignoreZoomTouch(event.target)) return;
+  const now = Date.now();
+  if (now - lastTapAt < 320) {
+    setZoom(1);
+    lastTapAt = 0;
+  } else {
+    lastTapAt = now;
+  }
+}, { passive: true });
+
+video.addEventListener("wheel", (event) => {
+  if (!live) return;
+  event.preventDefault();
+  setZoom(zoom * (event.deltaY < 0 ? 1.1 : 1 / 1.1));
+}, { passive: false });
 
 $("filecam").addEventListener("change", (event) => {
   const file = event.target.files && event.target.files[0];
