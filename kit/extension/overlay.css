@@ -1,0 +1,88 @@
+#pipeline-overlay {
+  position: fixed;
+  right: 20px;
+  bottom: 20px;
+  width: 240px;
+  padding: 14px 16px;
+  border-radius: 12px;
+  background: #14161a;
+  color: #e8eaed;
+  font: 13px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif;
+  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.45);
+  border: 1px solid #2a2e35;
+  z-index: 2147483647;
+}
+
+#pipeline-overlay header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+#pipeline-overlay header strong {
+  flex: 1;
+  font-size: 13px;
+  letter-spacing: 0.02em;
+}
+
+#pipeline-overlay .pipeline-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #6b7280;
+}
+
+#pipeline-overlay .pipeline-dot[data-state="ok"] {
+  background: #34d399;
+}
+
+#pipeline-overlay .pipeline-dot[data-state="down"] {
+  background: #f87171;
+}
+
+#pipeline-overlay button {
+  background: none;
+  border: 0;
+  color: #9aa0a6;
+  font: inherit;
+  cursor: pointer;
+  padding: 2px 4px;
+}
+
+#pipeline-overlay button:hover {
+  color: #e8eaed;
+}
+
+#pipeline-overlay dl {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 4px 12px;
+  margin: 0 0 12px;
+}
+
+#pipeline-overlay dt {
+  color: #9aa0a6;
+}
+
+#pipeline-overlay dd {
+  margin: 0;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+#pipeline-overlay .pipeline-hint {
+  margin: 0 0 12px;
+  color: #fca5a5;
+  font-size: 12px;
+}
+
+#pipeline-overlay a {
+  color: #8ab4f8;
+  text-decoration: none;
+  font-size: 12px;
+}
+
+#pipeline-overlay a:hover {
+  text-decoration: underline;
+}

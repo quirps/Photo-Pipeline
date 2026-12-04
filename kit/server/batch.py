@@ -1,0 +1,617 @@
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import queue
+import re
+import threading
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+SAFE = re.compile(r"[^A-Za-z0-9._-]+")
+BARCODE_MAX = 120
+FAST_STAGE_DIM = max(512, int(os.environ.get("PIPELINE_FAST_STAGE_DIM", "1600")))
+STAGE_MODE = os.environ.get("PIPELINE_STAGE_MODE", "light").strip().lower()
+
+
+def now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def normalize_barcode(value: str | None) -> str:
+    text = (value or "").strip()
+    if not text:
+        return ""
+    return text[:BARCODE_MAX]
+
+
+def safe_slug(value: str, limit: int = 40) -> str:
+    slug = SAFE.sub("_", value).strip("._-")[:limit]
+    return slug or "item"
+
+
+def barcode_hash(value: str) -> str:
+    return hashlib.sha1(value.encode("utf-8")).hexdigest()[:8]
+
+
+def atomic_json(path: Path, data: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temp = path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+    temp.write_text(json.dumps(data, indent=2), encoding="utf-8")
+    for _ in range(8):
+        try:
+            os.replace(temp, path)
+            return
+        except OSError:
+            time.sleep(0.1)
+    temp.unlink(missing_ok=True)
+    raise OSError(f"could not write {path}")
+
+
+class BatchStore:
+    def __init__(self, root: Path):
+        self.root = root
+        self.root.mkdir(parents=True, exist_ok=True)
+        self.path = root / "items.json"
+        self.lock = threading.RLock()
+        self.changed = threading.Condition()
+        self.version = 0
+        self.data = self._load()
+
+    def _empty(self) -> dict[str, Any]:
+        return {"version": 1, "active": "", "activeAt": "", "items": {}}
+
+    def _load(self) -> dict[str, Any]:
+        try:
+            data = json.loads(self.path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return self._empty()
+        if not isinstance(data, dict) or not isinstance(data.get("items"), dict):
+            return self._empty()
+        data.setdefault("version", 1)
+        data.setdefault("active", "")
+        for item in data["items"].values():
+            item.setdefault("completed", False)
+            item.setdefault("completedAt", None)
+            item.setdefault("title", "")
+            item.setdefault("referenceUrl", "")
+            item.setdefault("referenceFile", "")
+            item.setdefault("referenceType", "")
+            item.setdefault("stationItemId", "")
+            item.setdefault("metaState", "")
+            item.setdefault("metaError", "")
+            item.setdefault("metaFetchedAt", None)
+        return data
+
+    def _save(self) -> None:
+        atomic_json(self.path, self.data)
+        with self.changed:
+            self.version += 1
+            self.changed.notify_all()
+
+    def wait_version(self, since: int, timeout: float = 15.0) -> int:
+        deadline = time.monotonic() + max(0.0, timeout)
+        with self.changed:
+            while self.version == since:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                self.changed.wait(remaining)
+            return self.version
+
+    def _item(self, barcode: str, create: bool = True) -> dict[str, Any] | None:
+        key = normalize_barcode(barcode)
+        if not key:
+            return None
+        item = self.data["items"].get(key)
+        if item is None and create:
+            stamp = now()
+            item = {
+                "barcode": key,
+                "partNumber": key,
+                "created": stamp,
+                "updated": stamp,
+                "completed": False,
+                "completedAt": None,
+                "title": "",
+                "referenceUrl": "",
+                "referenceFile": "",
+                "referenceType": "",
+                "stationItemId": "",
+                "metaState": "",
+                "metaError": "",
+                "metaFetchedAt": None,
+                "frames": [],
+            }
+            self.data["items"][key] = item
+        return item
+
+    def snapshot(self) -> dict[str, Any]:
+        with self.lock:
+            return json.loads(json.dumps(self.data))
+
+    def active(self) -> str:
+        with self.lock:
+            return self.data.get("active", "")
+
+    def active_at(self) -> str:
+        with self.lock:
+            return self.data.get("activeAt", "")
+
+    def activate(self, barcode: str) -> dict[str, Any]:
+        key = normalize_barcode(barcode)
+        if not key:
+            raise ValueError("barcode is required")
+        with self.lock:
+            item = self._item(key)
+            if self.data.get("active") != key or not self.data.get("activeAt"):
+                self.data["activeAt"] = now()
+            self.data["active"] = key
+            item["updated"] = now()
+            self._save()
+            return json.loads(json.dumps(item))
+
+    def clear_active(self) -> None:
+        with self.lock:
+            self.data["active"] = ""
+            self.data["activeAt"] = ""
+            self._save()
+
+    def get(self, barcode: str) -> dict[str, Any] | None:
+        with self.lock:
+            item = self._item(barcode, create=False)
+            return json.loads(json.dumps(item)) if item else None
+
+    def list_items(self) -> dict[str, Any]:
+        with self.lock:
+            items = sorted(
+                self.data["items"].values(),
+                key=lambda item: item.get("updated") or "",
+                reverse=True,
+            )
+            return {
+                "version": self.version,
+                "active": self.data.get("active", ""),
+                "activeAt": self.data.get("activeAt", ""),
+                "items": json.loads(json.dumps(items)),
+            }
+
+    def next_frame_id(self, item: dict[str, Any]) -> str:
+        used = {frame.get("frameId") for frame in item.get("frames", [])}
+        index = 1
+        while f"{index:04d}" in used:
+            index += 1
+        return f"{index:04d}"
+
+    def add_frame(self, barcode: str, frame: dict[str, Any]) -> dict[str, Any]:
+        key = normalize_barcode(barcode)
+        with self.lock:
+            item = self._item(key)
+            if item is None:
+                raise ValueError("barcode is required")
+            frame.setdefault("frameId", self.next_frame_id(item))
+            frame.setdefault("order", len(item["frames"]) + 1)
+            frame.setdefault("created", now())
+            frame.setdefault("decision", None)
+            item["frames"].append(frame)
+            item["completed"] = False
+            item["completedAt"] = None
+            item["updated"] = now()
+            self._save()
+            return json.loads(json.dumps(frame))
+
+    def remove_frame(self, barcode: str, frame_id: str) -> dict[str, Any] | None:
+        key = normalize_barcode(barcode)
+        with self.lock:
+            item = self._item(key, create=False)
+            if item is None:
+                return None
+            before = len(item["frames"])
+            item["frames"] = [frame for frame in item["frames"] if frame.get("frameId") != frame_id]
+            if len(item["frames"]) == before:
+                return None
+            item["updated"] = now()
+            self._save()
+            return json.loads(json.dumps(item))
+
+    def update_frame(self, barcode: str, frame_id: str, **fields: Any) -> dict[str, Any] | None:
+        with self.lock:
+            item = self._item(barcode, create=False)
+            if item is None:
+                return None
+            for frame in item["frames"]:
+                if frame.get("frameId") == frame_id:
+                    frame.update(fields)
+                    frame["updated"] = now()
+                    item["updated"] = now()
+                    self._save()
+                    return json.loads(json.dumps(frame))
+            return None
+
+    def set_decision(self, barcode: str, frame_id: str, decision: str, note: str = "") -> dict[str, Any]:
+        key = normalize_barcode(barcode)
+        with self.lock:
+            item = self._item(key, create=False)
+            if item is None:
+                raise KeyError("unknown barcode")
+            frame = next((f for f in item["frames"] if f.get("frameId") == frame_id), None)
+            if frame is None:
+                raise KeyError("unknown frame")
+            if decision not in ("approved", "rejected", "held", ""):
+                raise ValueError("decision must be approved, rejected, or held")
+            stage = frame.get("stage") or {}
+            rule = (stage.get("rule") or {}).get("verdict")
+            if decision == "approved":
+                if stage.get("status") != "done":
+                    raise ValueError("photo is still being cleaned")
+                if rule != "pass":
+                    raise ValueError("automatic checks failed; cannot approve")
+                if (stage.get("hard_gate") or {}).get("fail"):
+                    raise ValueError("photo checks failed; cannot approve")
+            frame["decision"] = decision
+            frame["decidedAt"] = now() if decision else None
+            frame["note"] = note
+            item["updated"] = now()
+            self._save()
+            return json.loads(json.dumps(frame))
+
+    def set_completed(self, barcode: str, completed: bool) -> dict[str, Any]:
+        key = normalize_barcode(barcode)
+        with self.lock:
+            item = self._item(key, create=False)
+            if item is None:
+                raise KeyError("unknown part number")
+            item["completed"] = bool(completed)
+            item["completedAt"] = now() if completed else None
+            item["updated"] = now()
+            if completed and self.data.get("active") == key:
+                self.data["active"] = ""
+            self._save()
+            return json.loads(json.dumps(item))
+
+    def set_part_meta(self, barcode: str, **fields: Any) -> dict[str, Any] | None:
+        allowed = {
+            "title",
+            "referenceUrl",
+            "referenceFile",
+            "referenceType",
+            "stationItemId",
+            "metaState",
+            "metaError",
+            "metaFetchedAt",
+        }
+        key = normalize_barcode(barcode)
+        with self.lock:
+            item = self._item(key, create=False)
+            if item is None:
+                return None
+            for name, value in fields.items():
+                if name in allowed:
+                    item[name] = value
+            item["updated"] = now()
+            self._save()
+            return json.loads(json.dumps(item))
+
+    def move_frame(self, from_barcode: str, frame_id: str, to_barcode: str) -> dict[str, Any]:
+        source_key = normalize_barcode(from_barcode)
+        target_key = normalize_barcode(to_barcode)
+        if not source_key or not target_key:
+            raise ValueError("both part numbers are required")
+        if source_key == target_key:
+            raise ValueError("the photo is already in that part number")
+        with self.lock:
+            source = self._item(source_key, create=False)
+            if source is None:
+                raise KeyError("unknown source part number")
+            frame = next((f for f in source["frames"] if f.get("frameId") == frame_id), None)
+            if frame is None:
+                raise KeyError("unknown photo")
+            target = self._item(target_key)
+            if target is None:
+                raise ValueError("target part number is required")
+            source["frames"].remove(frame)
+            frame["frameId"] = self.next_frame_id(target)
+            frame["order"] = len(target["frames"]) + 1
+            frame["decision"] = None
+            frame["decidedAt"] = None
+            frame["note"] = ""
+            frame["movedFrom"] = source_key
+            frame["updated"] = now()
+            target["frames"].append(frame)
+            for item in (source, target):
+                item["completed"] = False
+                item["completedAt"] = None
+                item["updated"] = now()
+            self._save()
+            return {
+                "from": source_key,
+                "to": target_key,
+                "frame": json.loads(json.dumps(frame)),
+                "source": json.loads(json.dumps(source)),
+                "target": json.loads(json.dumps(target)),
+            }
+
+    def manifest(self, barcode: str, base_url: str) -> dict[str, Any] | None:
+        with self.lock:
+            item = self._item(barcode, create=False)
+            if item is None:
+                return None
+            approved: list[dict[str, Any]] = []
+            excluded: list[dict[str, Any]] = []
+            for frame in item["frames"]:
+                stage = frame.get("stage") or {}
+                if frame.get("decision") != "approved":
+                    excluded.append(
+                        {
+                            "frameId": frame.get("frameId"),
+                            "reason": frame.get("decision") or stage.get("status") or "undecided",
+                        }
+                    )
+                    continue
+                stage_id = stage.get("id")
+                url = f"/cleanup/{stage_id}/cleaned.png"
+                preview = f"/cleanup/{stage_id}/cleaned-preview.jpg"
+                approved.append(
+                    {
+                        "frameId": frame.get("frameId"),
+                        "order": frame.get("order"),
+                        "id": stage_id,
+                        "url": url,
+                        "absoluteUrl": base_url.rstrip("/") + url,
+                        "preview": preview,
+                        "previewAbsoluteUrl": base_url.rstrip("/") + preview,
+                        "width": (stage.get("metrics") or {}).get("width"),
+                        "height": (stage.get("metrics") or {}).get("height"),
+                        "productDeltaMax": (stage.get("metrics") or {}).get("product_delta_max"),
+                        "lassoDiffPixels": (stage.get("metrics") or {}).get("lasso_diff_pixels"),
+                        "rule": (stage.get("rule") or {}).get("verdict"),
+                    }
+                )
+            approved.sort(key=lambda entry: entry.get("order") or 0)
+            return {
+                "barcode": item.get("barcode"),
+                "partNumber": item.get("partNumber"),
+                "count": len(approved),
+                "max": 7,
+                "images": approved,
+                "excluded": excluded,
+                "generatedAt": now(),
+            }
+
+    def pending_frames(self) -> list[dict[str, Any]]:
+        with self.lock:
+            jobs: list[dict[str, Any]] = []
+            for barcode, item in self.data["items"].items():
+                for frame in item["frames"]:
+                    stage = frame.get("stage") or {}
+                    if stage.get("status") in ("queued", "running"):
+                        jobs.append(
+                            {
+                                "barcode": barcode,
+                                "frameId": frame.get("frameId"),
+                                "path": frame.get("path"),
+                                "stageId": stage.get("id"),
+                                "queuedAt": frame.get("created"),
+                            }
+                        )
+            return jobs
+
+
+class StageQueue:
+    def __init__(self, store: BatchStore, cleanup_root: Path, workers: int = 1):
+        self.store = store
+        self.cleanup_root = cleanup_root
+        self.jobs: queue.Queue[dict[str, Any]] = queue.Queue()
+        self.workers = max(1, int(workers))
+        self.threads: list[threading.Thread] = []
+        self.lock = threading.Lock()
+
+    def start(self) -> None:
+        with self.lock:
+            self.threads = [thread for thread in self.threads if thread.is_alive()]
+            while len(self.threads) < self.workers:
+                index = len(self.threads) + 1
+                thread = threading.Thread(
+                    target=self._run,
+                    name=f"stage-worker-{index}",
+                    daemon=True,
+                )
+                thread.start()
+                self.threads.append(thread)
+
+    def resume(self) -> int:
+        jobs = self.store.pending_frames()
+        for job in jobs:
+            self.jobs.put(job)
+        self.start()
+        return len(jobs)
+
+    def submit(self, job: dict[str, Any]) -> None:
+        self.start()
+        self.jobs.put(job)
+
+    def _run(self) -> None:
+        while True:
+            job = self.jobs.get()
+            try:
+                self._stage(job)
+            except Exception as exc:
+                self._fail(job, exc)
+            finally:
+                self.jobs.task_done()
+
+    def _fail(self, job: dict[str, Any], exc: Exception) -> None:
+        barcode = job.get("barcode") or ""
+        frame_id = job.get("frameId") or ""
+        try:
+            self.store.update_frame(
+                barcode,
+                frame_id,
+                stage={
+                    "status": "error",
+                    "id": job.get("stageId"),
+                    "error": str(exc),
+                    "updated": now(),
+                },
+            )
+        except Exception:
+            pass
+
+    def _stage(self, job: dict[str, Any]) -> None:
+        import cv2
+
+        from stage import hard_gate, lightness_stage, stage_image
+
+        barcode = job.get("barcode") or ""
+        frame_id = job.get("frameId") or ""
+        source = Path(str(job.get("path") or ""))
+        stage_id = str(job.get("stageId") or "")
+        fast = bool(job.get("fast"))
+        light_mode = STAGE_MODE != "legacy"
+        artifact_fast = fast or light_mode
+        if not source.is_file() or not stage_id:
+            raise ValueError("missing source frame or stage id")
+
+        started_iso = now()
+        self.store.update_frame(
+            barcode,
+            frame_id,
+            stage={
+                "status": "running",
+                "id": stage_id,
+                "startedAt": started_iso,
+                "fast": fast,
+            },
+        )
+
+        image = cv2.imread(str(source), cv2.IMREAD_COLOR)
+        if image is None:
+            raise ValueError("cannot decode source frame")
+        if fast or light_mode:
+            height, width = image.shape[:2]
+            longest = max(height, width)
+            if longest > FAST_STAGE_DIM:
+                scale = FAST_STAGE_DIM / longest
+                image = cv2.resize(
+                    image,
+                    (max(1, int(width * scale)), max(1, int(height * scale))),
+                    interpolation=cv2.INTER_AREA,
+                )
+
+        stage_started = time.perf_counter()
+        result = lightness_stage(image) if light_mode else stage_image(image, fast=fast)
+        stage_ms = round((time.perf_counter() - stage_started) * 1000, 1)
+        item_dir = self.cleanup_root / stage_id
+        item_dir.mkdir(parents=True, exist_ok=True)
+        write_started = time.perf_counter()
+        self._write_artifacts(item_dir, result, fast=artifact_fast)
+        write_ms = round((time.perf_counter() - write_started) * 1000, 1)
+
+        artifacts = (
+            ["cleaned.png", "original-preview.jpg", "cleaned-preview.jpg"]
+            if artifact_fast
+            else [
+                "original.png",
+                "cleaned.png",
+                "diff.png",
+                "masks.png",
+                "outline.png",
+                "lasso_diff.png",
+                "original-preview.jpg",
+                "cleaned-preview.jpg",
+                "diff-preview.jpg",
+                "masks-preview.jpg",
+            ]
+        )
+        hard_gate_info = hard_gate(result["metrics"])
+        data = {
+            "id": stage_id,
+            "stem": source.stem,
+            "input": str(source),
+            "created": now(),
+            "mask_source": result["mask_source"],
+            "mode": "light" if light_mode else "stage",
+            "barcode": barcode,
+            "part_number": barcode,
+            "frame_id": frame_id,
+            "stage_info": result.get("lasso_info", {}),
+            "params": result["params"],
+            "metrics": result["metrics"],
+            "rule": result["rule"],
+            "hard_gate": hard_gate_info,
+            "artifacts": artifacts,
+            "fast": fast,
+            "timings": {"stageMs": stage_ms, "writeMs": write_ms},
+        }
+        atomic_json(item_dir / "result.json", data)
+
+        done_iso = now()
+        self.store.update_frame(
+            barcode,
+            frame_id,
+            stage={
+                "status": "done",
+                "id": stage_id,
+                "mode": "light" if light_mode else "stage",
+                "rule": result["rule"],
+                "metrics": result["metrics"],
+                "hardGate": hard_gate_info,
+                "hard_gate": hard_gate_info,
+                "fast": fast,
+                "stageMs": stage_ms,
+                "writeMs": write_ms,
+                "startedAt": started_iso,
+                "updated": done_iso,
+            },
+        )
+        print(
+            f"[stage] {barcode} {frame_id} mode={'light' if light_mode else 'stage'} "
+            f"fast={fast} stage_ms={stage_ms} write_ms={write_ms}",
+            flush=True,
+        )
+
+    def _write_artifacts(self, item_dir: Path, result: dict[str, Any], fast: bool = False) -> None:
+        import cv2
+
+        def png(key: str) -> None:
+            if not cv2.imwrite(str(item_dir / f"{key}.png"), result[key]):
+                raise OSError(f"could not write {key}.png")
+
+        def preview(name: str, key: str) -> None:
+            image = result[key]
+            height, width = image.shape[:2]
+            longest = max(height, width)
+            if longest > 1600:
+                scale = 1600 / longest
+                image = cv2.resize(
+                    image,
+                    (int(width * scale), int(height * scale)),
+                    interpolation=cv2.INTER_AREA,
+                )
+            if not cv2.imwrite(
+                str(item_dir / name), image, [cv2.IMWRITE_JPEG_QUALITY, 88]
+            ):
+                raise OSError(f"could not write {name}")
+
+        if fast:
+            png("cleaned")
+            preview("original-preview.jpg", "original")
+            preview("cleaned-preview.jpg", "cleaned")
+            return
+        png("original")
+        png("cleaned")
+        png("diff")
+        png("masks")
+        png("outline")
+        png("lasso_diff")
+        preview("original-preview.jpg", "original")
+        preview("cleaned-preview.jpg", "cleaned")
+        preview("diff-preview.jpg", "diff")
+        preview("masks-preview.jpg", "masks")
+
+
+def new_stage_id(barcode: str, frame_id: str) -> str:
+    return f"{safe_slug(barcode)}-{barcode_hash(barcode)}-{frame_id}"

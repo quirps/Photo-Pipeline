@@ -1,0 +1,994 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Cleanup Review</title>
+<style>
+  :root {
+    color-scheme: dark;
+    --bg: #0f1115;
+    --panel: #171a1f;
+    --panel-2: #12151a;
+    --line: #262b33;
+    --text: #e6e9ee;
+    --muted: #9aa3af;
+    --accent: #7aa2f7;
+    --keep: #34d399;
+    --retake: #f87171;
+    --warn: #fbbf24;
+  }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  body {
+    margin: 0;
+    min-height: 100vh;
+    background: radial-gradient(1200px 600px at 20% -10%, #1b2230 0%, var(--bg) 55%);
+    color: var(--text);
+    font: 14px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif;
+  }
+  body > header {
+    display: flex;
+    align-items: center;
+    gap: 24px;
+    padding: 24px 32px 18px;
+    border-bottom: 1px solid var(--line);
+  }
+  h1 { margin: 0; font-size: 20px; letter-spacing: 0.01em; }
+  .sub { margin: 2px 0 0; color: var(--muted); font-size: 13px; }
+  .status { margin-left: auto; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .dot { width: 9px; height: 9px; border-radius: 50%; background: #6b7280; }
+  .dot[data-state="ok"] { background: var(--keep); box-shadow: 0 0 0 4px rgba(52, 211, 153, 0.12); }
+  .dot[data-state="down"] { background: var(--retake); box-shadow: 0 0 0 4px rgba(248, 113, 113, 0.12); }
+  #status { color: var(--muted); font-variant-numeric: tabular-nums; }
+  .muted { color: var(--muted); }
+  button, .button-link {
+    font: inherit;
+    color: var(--text);
+    background: #1d222a;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    padding: 6px 12px;
+    cursor: pointer;
+    text-decoration: none;
+  }
+  button:hover, .button-link:hover { border-color: #3a414d; background: #222833; }
+  button:disabled { opacity: 0.5; cursor: not-allowed; }
+  main { padding: 22px 32px 48px; max-width: 1500px; margin: 0 auto; }
+  .banner {
+    display: flex;
+    gap: 10px;
+    align-items: baseline;
+    flex-wrap: wrap;
+    border: 1px solid #5b2a2a;
+    background: #241417;
+    color: #fecaca;
+    border-radius: 10px;
+    padding: 10px 14px;
+    margin-bottom: 18px;
+  }
+  .banner strong { color: #fca5a5; }
+  .banner span { color: #e5a3a3; font-size: 13px; }
+  .layout {
+    display: grid;
+    grid-template-columns: 300px minmax(0, 1fr);
+    gap: 20px;
+    align-items: start;
+  }
+  .sidebar {
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    padding: 14px;
+    position: sticky;
+    top: 16px;
+    max-height: calc(100vh - 110px);
+    overflow: auto;
+  }
+  .sidebar-head { display: flex; align-items: baseline; gap: 8px; margin-bottom: 10px; }
+  .sidebar-head h2 { margin: 0; font-size: 13px; letter-spacing: 0.06em; text-transform: uppercase; flex: 1; color: var(--muted); }
+  .list { display: flex; flex-direction: column; gap: 8px; }
+  .list-item {
+    width: 100%;
+    text-align: left;
+    padding: 10px;
+    background: var(--panel-2);
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    cursor: pointer;
+    color: var(--text);
+  }
+  .list-item:hover { border-color: #3a414d; }
+  .list-item.active { border-color: var(--accent); box-shadow: 0 0 0 1px rgba(122, 162, 247, 0.35); }
+  .list-top { display: flex; align-items: center; gap: 8px; }
+  .list-top strong { flex: 1; font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .list-meta { margin-top: 5px; color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+  .chip {
+    font-size: 10px;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    border-radius: 999px;
+    padding: 2px 7px;
+    border: 1px solid var(--line);
+    background: #1a1e25;
+    color: var(--muted);
+    white-space: nowrap;
+  }
+  .chip.pass { color: #a7f3d0; background: rgba(52, 211, 153, 0.12); border-color: rgba(52, 211, 153, 0.3); }
+  .chip.fail { color: #fecaca; background: rgba(248, 113, 113, 0.12); border-color: rgba(248, 113, 113, 0.35); }
+  .chip.review { color: #fde68a; background: rgba(251, 191, 36, 0.12); border-color: rgba(251, 191, 36, 0.35); }
+  .viewer { min-width: 0; }
+  .viewer-head { display: flex; align-items: flex-start; gap: 16px; flex-wrap: wrap; margin-bottom: 14px; }
+  .viewer-head h2 { margin: 0; font-size: 18px; overflow-wrap: anywhere; }
+  .viewer-head .sub { overflow-wrap: anywhere; }
+  .chips { margin-left: auto; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .toolbar { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; margin-bottom: 12px; }
+  .segmented { display: inline-flex; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+  .segmented button { border: 0; border-radius: 0; background: transparent; padding: 6px 12px; }
+  .segmented button.active { background: #222833; color: #fff; }
+  .slider-label { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 12px; }
+  .slider-label input { width: 160px; accent-color: var(--accent); }
+  .compare {
+    --split: 50%;
+    position: relative;
+    width: 100%;
+    aspect-ratio: 3 / 2;
+    background: #0b0d10;
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    overflow: hidden;
+  }
+  .compare img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
+  .compare .after { clip-path: inset(0 0 0 var(--split)); }
+  .split-line { position: absolute; top: 0; bottom: 0; left: var(--split); width: 1px; background: rgba(255, 255, 255, 0.8); }
+  .tag {
+    position: absolute;
+    top: 10px;
+    font-size: 10px;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: #e6e9ee;
+    background: rgba(15, 17, 21, 0.78);
+    border: 1px solid var(--line);
+    padding: 3px 8px;
+    border-radius: 999px;
+  }
+  .tag.left { left: 10px; }
+  .tag.right { right: 10px; }
+  .single {
+    display: block;
+    width: 100%;
+    background: #0b0d10;
+    border: 1px solid var(--line);
+    border-radius: 12px;
+  }
+  .cards { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-top: 16px; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 14px 16px; }
+  .card h3 { margin: 0 0 10px; font-size: 13px; letter-spacing: 0.04em; text-transform: uppercase; color: var(--muted); }
+  .checks { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+  .checks li { display: flex; gap: 8px; align-items: baseline; }
+  .check-tag {
+    flex: none;
+    font-size: 10px;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    border-radius: 4px;
+    padding: 1px 5px;
+    border: 1px solid var(--line);
+    color: var(--muted);
+  }
+  .check-tag.ok { color: #a7f3d0; border-color: rgba(52, 211, 153, 0.35); }
+  .check-tag.bad { color: #fecaca; border-color: rgba(248, 113, 113, 0.4); }
+  .check-name { font-size: 13px; }
+  .check-detail { color: var(--muted); font-size: 12px; }
+  .metrics { display: grid; grid-template-columns: auto 1fr; gap: 6px 14px; margin: 0; }
+  .metrics dt { color: var(--muted); font-size: 12px; }
+  .metrics dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; font-size: 13px; }
+  .judge { margin-top: 16px; }
+  .judge-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .judge-head h3 { flex: 1; margin: 0; }
+  .judge-controls { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  #judge-profile {
+    font: inherit;
+    color: var(--text);
+    background: #1d222a;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    padding: 6px 8px;
+  }
+  .judge-note { margin: 10px 0 0; color: var(--muted); font-size: 12px; }
+  .judge-table-wrap { margin-top: 12px; overflow-x: auto; }
+  .judge-table { width: 100%; border-collapse: collapse; font-size: 12px; }
+  .judge-table th, .judge-table td {
+    padding: 7px 8px;
+    text-align: left;
+    vertical-align: top;
+    border-top: 1px solid var(--line);
+  }
+  .judge-table th { color: var(--muted); font-weight: 500; white-space: nowrap; }
+  .judge-table .model-name { display: block; color: var(--muted); font-size: 11px; margin-top: 2px; }
+  .judge-table .evidence { color: var(--muted); max-width: 360px; }
+  .judge-table .evidence ul { margin: 0; padding-left: 16px; }
+  .judge-table .evidence li { margin-bottom: 2px; }
+  .judge-table .judge-error { color: #fecaca; }
+  .details { margin-top: 12px; color: var(--muted); font-size: 12px; }
+  .details summary { cursor: pointer; }
+  .details pre {
+    margin: 8px 0 0;
+    max-height: 320px;
+    overflow: auto;
+    padding: 10px;
+    background: var(--panel-2);
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    color: #cbd5e1;
+    font-size: 11px;
+    line-height: 1.45;
+  }
+  .empty {
+    color: var(--muted);
+    text-align: center;
+    padding: 64px 24px;
+    border: 1px dashed var(--line);
+    border-radius: 12px;
+  }
+  .empty code {
+    display: inline-block;
+    margin-top: 8px;
+    padding: 6px 10px;
+    background: var(--panel-2);
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    color: var(--text);
+    overflow-wrap: anywhere;
+  }
+  .empty-small { color: var(--muted); font-size: 12px; }
+  @media (max-width: 900px) {
+    body > header { padding: 18px 20px; flex-wrap: wrap; gap: 10px; }
+    main { padding: 16px 20px 40px; }
+    .layout { grid-template-columns: 1fr; }
+    .sidebar { position: static; max-height: none; }
+    .cards { grid-template-columns: 1fr; }
+    .chips { margin-left: 0; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <div>
+    <h1>Cleanup review</h1>
+    <p class="sub">Original, repaired, diff, and judge</p>
+  </div>
+  <div class="status">
+    <span id="dot" class="dot"></span>
+    <span id="status" aria-live="polite">Connecting</span>
+    <span id="llm-status" class="muted">LLM: checking</span>
+    <a class="button-link" href="/review-cockpit.html">Stage cockpit</a>
+    <a class="button-link" href="/">Batch page</a>
+    <button id="refresh" type="button">Refresh</button>
+  </div>
+</header>
+<main>
+  <div id="offline" class="banner" hidden>
+    <strong>Review unavailable.</strong>
+    <span id="offline-detail">The request failed.</span>
+    <span>Check the server, then refresh.</span>
+  </div>
+  <div class="layout">
+    <aside class="sidebar" aria-label="Cleanup runs">
+      <div class="sidebar-head">
+        <h2>Runs</h2>
+        <span id="count" class="muted">0</span>
+      </div>
+      <div id="list" class="list"></div>
+      <p id="list-empty" class="empty-small">No cleanup runs yet.</p>
+    </aside>
+    <section class="viewer">
+      <div id="viewer-empty" class="empty">
+        No cleanup runs yet. Run the batch tool with your photo folder, then refresh.
+        <br>
+        <code>python tools/batch_test.py --input &lt;photo folder&gt;</code>
+      </div>
+      <div id="viewer-body" hidden>
+        <div class="viewer-head">
+          <div>
+            <h2 id="item-title">-</h2>
+            <p id="item-sub" class="sub">-</p>
+          </div>
+          <div class="chips">
+            <span id="rule-chip" class="chip">-</span>
+            <span id="llm-chip" class="chip">-</span>
+            <a id="download" class="button-link" href="#" download>Download cleaned</a>
+          </div>
+        </div>
+        <div class="toolbar">
+          <div class="segmented" role="group" aria-label="View">
+            <button type="button" data-view="compare" class="active">Compare</button>
+            <button type="button" data-view="diff">Diff</button>
+            <button type="button" data-view="masks">Masks</button>
+          </div>
+          <label id="slider-label" class="slider-label">Split
+            <input id="split" type="range" min="0" max="100" value="50">
+          </label>
+        </div>
+        <div id="compare" class="compare">
+          <img id="before" alt="Original frame">
+          <img id="after" class="after" alt="Cleaned frame">
+          <div class="split-line"></div>
+          <span class="tag left">Original</span>
+          <span class="tag right">Cleaned</span>
+        </div>
+        <img id="single" class="single" alt="Diff view" hidden>
+        <div class="cards">
+          <section class="card">
+            <h3>Rule checks</h3>
+            <ul id="checks" class="checks"></ul>
+          </section>
+          <section class="card">
+            <h3>Metrics</h3>
+            <dl id="metrics" class="metrics"></dl>
+          </section>
+        </div>
+        <section class="card judge">
+          <div class="judge-head">
+            <h3>Model comparison</h3>
+            <div class="judge-controls">
+              <select id="judge-profile" aria-label="Judge profile"></select>
+              <button id="judge-button" type="button">Run selected</button>
+              <button id="judge-all-button" type="button">Run all</button>
+            </div>
+          </div>
+          <p id="judge-note" class="judge-note"></p>
+          <div id="judge-table-wrap" class="judge-table-wrap" hidden>
+            <table class="judge-table">
+              <thead>
+                <tr>
+                  <th>Model</th>
+                  <th>Verdict</th>
+                  <th>Object preserved</th>
+                  <th>Defects repaired</th>
+                  <th>New artifacts</th>
+                  <th>Evidence</th>
+                </tr>
+              </thead>
+              <tbody id="judge-table"></tbody>
+            </table>
+          </div>
+          <details class="details">
+            <summary>Run details</summary>
+            <pre id="run-json"></pre>
+          </details>
+        </section>
+      </div>
+    </section>
+  </div>
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+const state = {
+  items: [],
+  current: null,
+  config: null,
+  view: "compare",
+  timer: null,
+  elapsed: 0,
+  judgeId: null,
+  judgeLabel: ""
+};
+
+function setStatus(value, label) {
+  $("dot").dataset.state = value;
+  $("status").textContent = label;
+}
+
+function verdictLabel(value) {
+  if (value === "no_defects") return "No defects";
+  if (value === "pass") return "Pass";
+  if (value === "fail") return "Fail";
+  if (value === "review") return "Review";
+  if (value === "error") return "Error";
+  if (value === "not_configured") return "Not configured";
+  if (value === "not_run") return "Not run";
+  return value || "Not run";
+}
+
+function verdictClass(value) {
+  if (value === "pass" || value === "no_defects") return "pass";
+  if (value === "fail" || value === "error") return "fail";
+  if (value === "review") return "review";
+  return "";
+}
+
+function formatPercent(value) {
+  if (typeof value !== "number") return "-";
+  return (value * 100).toFixed(2) + "%";
+}
+
+function formatNumber(value, digits) {
+  if (typeof value !== "number") return "-";
+  return value.toFixed(digits === undefined ? 2 : digits);
+}
+
+function formatAlteration(metrics) {
+  if (typeof metrics.alteration_score !== "number") return "-";
+  const level = metrics.alteration_level ? " (" + metrics.alteration_level + ")" : "";
+  const share = typeof metrics.alteration_fraction === "number"
+    ? " " + (metrics.alteration_fraction * 100).toFixed(2) + "% of lasso"
+    : "";
+  return metrics.alteration_score.toFixed(2) + level + share;
+}
+
+function chipNode(value) {
+  const span = document.createElement("span");
+  span.className = "chip " + verdictClass(value);
+  span.textContent = verdictLabel(value);
+  return span;
+}
+
+function artifactUrl(id, name) {
+  const version = state.current && state.current.created ? state.current.created : "";
+  return "/cleanup/" + encodeURIComponent(id) + "/" + name + "?v=" + encodeURIComponent(version);
+}
+
+async function fetchJson(url, options) {
+  const response = await fetch(url, options);
+  const text = await response.text();
+  let body = null;
+  try {
+    body = text ? JSON.parse(text) : null;
+  } catch {
+    body = null;
+  }
+  if (!response.ok) {
+    const detail = body && body.error ? body.error : (body && body.reason ? body.reason : text);
+    throw new Error(detail || ("request returned " + response.status));
+  }
+  return body;
+}
+
+function showViewerMessage(message, showCommand) {
+  const host = $("viewer-empty");
+  host.replaceChildren();
+  const text = document.createElement("p");
+  text.textContent = message;
+  text.style.margin = "0";
+  host.appendChild(text);
+  if (showCommand) {
+    const code = document.createElement("code");
+    code.textContent = "python tools/batch_test.py --input <photo folder>";
+    host.appendChild(code);
+  }
+  host.hidden = false;
+  $("viewer-body").hidden = true;
+}
+
+function judgeEntries(current) {
+  const judges = { ...((current && current.llm_judges) || {}) };
+  if (current && current.llm_judge && Object.keys(judges).length === 0) {
+    judges[current.llm_judge.profile || "default"] = current.llm_judge;
+  }
+  return judges;
+}
+
+function visibleProfiles() {
+  const profiles = state.config && state.config.profiles ? state.config.profiles : [];
+  return profiles.filter(
+    (profile) => profile.name === "gemini" || profile.name === "deepseek" || profile.ready
+  );
+}
+
+function readyProfiles() {
+  return visibleProfiles().filter((profile) => profile.ready);
+}
+
+function selectedProfile() {
+  const profiles = state.config && state.config.profiles ? state.config.profiles : [];
+  const name = $("judge-profile").value;
+  return profiles.find((profile) => profile.name === name) || null;
+}
+
+function updateJudgeButtons() {
+  const profile = selectedProfile();
+  const busy = Boolean(state.timer);
+  $("judge-button").disabled = busy || !state.current || !profile || !profile.ready;
+  $("judge-all-button").disabled = busy || !state.current || readyProfiles().length === 0;
+}
+
+function renderList() {
+  const list = $("list");
+  list.replaceChildren();
+  $("count").textContent = String(state.items.length);
+  $("list-empty").hidden = state.items.length > 0;
+  state.items.forEach((item) => {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "list-item" + (state.current && state.current.id === item.id ? " active" : "");
+
+    const top = document.createElement("div");
+    top.className = "list-top";
+    const name = document.createElement("strong");
+    name.textContent = item.stem || item.id;
+    top.append(name, chipNode(item.error ? "error" : item.rule));
+
+    const meta = document.createElement("div");
+    meta.className = "list-meta";
+    if (item.error) {
+      meta.textContent = item.error;
+    } else {
+      const parts = item.product_coverage !== undefined
+        ? [
+            "product " + formatPercent(item.product_coverage),
+            "removed " + formatPercent(item.removed_fraction),
+            "bg std " + formatNumber(item.background_local_std),
+            item.mask_source || "mask"
+          ]
+        : [
+            "changed " + formatPercent(item.changed_fraction),
+            "defects " + (typeof item.defect_pixels === "number" ? item.defect_pixels : "-"),
+            item.mask_source || "mask"
+          ];
+      const judges = item.llm_judges || (item.llm ? { default: item.llm } : {});
+      const judgeText = Object.entries(judges)
+        .map(([name, value]) => name + " " + verdictLabel(value))
+        .join(", ");
+      if (judgeText) parts.push(judgeText);
+      meta.textContent = parts.join("  |  ");
+    }
+    button.append(top, meta);
+    button.addEventListener("click", () => selectItem(item.id));
+    list.appendChild(button);
+  });
+}
+
+function renderConfig() {
+  const config = state.config;
+  const select = $("judge-profile");
+  const previous = select.value;
+  select.replaceChildren();
+  if (!config) {
+    $("llm-status").textContent = "LLM: unknown";
+    updateJudgeButtons();
+    return;
+  }
+  const profiles = visibleProfiles();
+  profiles.forEach((profile) => {
+    const option = document.createElement("option");
+    option.value = profile.name;
+    option.textContent =
+      (profile.label || profile.name) +
+      " (" + (profile.model || "no model") + ")" +
+      (profile.ready ? "" : " - not configured");
+    option.disabled = !profile.ready;
+    select.appendChild(option);
+  });
+  const ready = profiles.filter((profile) => profile.ready);
+  const defaultProfile = profiles.find((profile) => profile.name === config.default);
+  const fallback = ready[0] || profiles[0];
+  const preferred = previous && profiles.some((profile) => profile.name === previous && profile.ready)
+    ? previous
+    : defaultProfile && defaultProfile.ready
+      ? defaultProfile.name
+      : fallback && fallback.name;
+  if (preferred) {
+    select.value = preferred;
+  }
+  $("llm-status").textContent = ready.length
+    ? "LLM: " + ready.length + " ready"
+    : "LLM: not configured";
+  updateJudgeButtons();
+}
+
+function renderChecks(rule) {
+  const list = $("checks");
+  list.replaceChildren();
+  const checks = (rule && rule.checks) || [];
+  if (checks.length === 0) {
+    const item = document.createElement("li");
+    item.textContent = "No checks recorded.";
+    list.appendChild(item);
+    return;
+  }
+  checks.forEach((check) => {
+    const item = document.createElement("li");
+    const tag = document.createElement("span");
+    tag.className = "check-tag " + (check.ok ? "ok" : "bad");
+    tag.textContent = check.ok ? "OK" : "Fail";
+    const body = document.createElement("span");
+    const name = document.createElement("span");
+    name.className = "check-name";
+    name.textContent = check.name;
+    const detail = document.createElement("span");
+    detail.className = "check-detail";
+    detail.textContent = " " + (check.detail || "");
+    body.append(name, detail);
+    item.append(tag, body);
+    list.appendChild(item);
+  });
+}
+
+function renderMetrics(metrics) {
+  const dl = $("metrics");
+  dl.replaceChildren();
+  const staged = metrics.product_coverage !== undefined;
+  const rows = staged
+    ? [
+        ["Product coverage", formatPercent(metrics.product_coverage)],
+        ["Removed area", formatPercent(metrics.removed_fraction)],
+        ["Alteration score", formatAlteration(metrics)],
+        ["Product delta", formatNumber(metrics.product_delta_mean)],
+        ["Background local std", formatNumber(metrics.background_local_std)],
+        ["Background range", formatNumber(metrics.background_range)],
+        [
+          "Dark pixels outside product",
+          formatPercent(metrics.background_dark_fraction)
+        ],
+        ["Seam delta", formatNumber(metrics.seam_delta)],
+        ["Size", metrics.width && metrics.height ? metrics.width + " x " + metrics.height : "-"]
+      ]
+    : [
+        ["Object coverage", formatPercent(metrics.object_mask_coverage)],
+        ["Defect coverage", formatPercent(metrics.defect_mask_coverage)],
+        ["Object delta", formatNumber(metrics.object_delta_mean)],
+        ["Defect delta", formatNumber(metrics.defect_delta_mean)],
+        ["Changed area", formatPercent(metrics.changed_fraction)],
+        ["Seam delta", formatNumber(metrics.seam_delta)],
+        ["Defect pixels", typeof metrics.defect_pixels === "number" ? String(metrics.defect_pixels) : "-"],
+        ["Size", metrics.width && metrics.height ? metrics.width + " x " + metrics.height : "-"]
+      ];
+  rows.forEach(([label, value]) => {
+    const dt = document.createElement("dt");
+    dt.textContent = label;
+    const dd = document.createElement("dd");
+    dd.textContent = value;
+    dl.append(dt, dd);
+  });
+}
+
+function renderJudge() {
+  const current = state.current;
+  const config = state.config;
+  const note = $("judge-note");
+  const wrap = $("judge-table-wrap");
+  const table = $("judge-table");
+  table.replaceChildren();
+  updateJudgeButtons();
+
+  if (!current) {
+    note.textContent = "Select a run to compare models.";
+    wrap.hidden = true;
+    return;
+  }
+
+  const profiles = visibleProfiles();
+  const ready = profiles.filter((profile) => profile.ready);
+  const judges = judgeEntries(current);
+  if (profiles.length === 0 && Object.keys(judges).length === 0) {
+    note.textContent = "Judge status unavailable. The server did not return the judge config.";
+    wrap.hidden = true;
+    return;
+  }
+  if (profiles.length === 0) {
+    note.textContent = "Judge config unavailable. Showing stored results.";
+  } else if (ready.length === 0) {
+    const reason = profiles.map((profile) => profile.reason).find(Boolean) ||
+      "Set PIPELINE_GEMINI_API_KEY or PIPELINE_DEEPSEEK_API_KEY.";
+    note.textContent = "No judge configured. " + reason;
+  } else {
+    note.textContent = "Ready: " +
+      ready.map((profile) => (profile.label || profile.name) + " " + (profile.model || "")).join(", ") +
+      ". Images are sent to the selected endpoint.";
+  }
+  if (state.timer && state.judgeId === current.id) {
+    note.textContent = state.judgeLabel + " Elapsed " + state.elapsed + "s.";
+  }
+
+  const names = new Set([...profiles.map((profile) => profile.name), ...Object.keys(judges)]);
+  if (names.size === 0) {
+    wrap.hidden = true;
+    return;
+  }
+  wrap.hidden = false;
+
+  names.forEach((name) => {
+    const profile = profiles.find((item) => item.name === name) ||
+      { name, label: name, model: "", ready: false };
+    const result = judges[name];
+    const tr = document.createElement("tr");
+
+    const modelCell = document.createElement("td");
+    const label = document.createElement("span");
+    label.textContent = profile.label || profile.name;
+    const model = document.createElement("span");
+    model.className = "model-name";
+    model.textContent = profile.model || "no model";
+    modelCell.append(label, model);
+    tr.appendChild(modelCell);
+
+    const verdictCell = document.createElement("td");
+    if (result) {
+      verdictCell.appendChild(chipNode(result.status === "ok" ? result.verdict : result.status));
+    } else if (!profile.ready) {
+      verdictCell.appendChild(chipNode("not_configured"));
+    } else {
+      verdictCell.appendChild(chipNode("not_run"));
+    }
+    tr.appendChild(verdictCell);
+
+    const facts = result && result.status === "ok" ? result : null;
+    const factValues = [
+      facts ? (facts.object_preserved ? "Yes" : "No") : "-",
+      facts ? (facts.defects_repaired ? "Yes" : "No") : "-",
+      facts ? (facts.new_artifacts ? "Yes" : "No") : "-"
+    ];
+    factValues.forEach((value) => {
+      const td = document.createElement("td");
+      td.textContent = value;
+      tr.appendChild(td);
+    });
+
+    const evidence = document.createElement("td");
+    evidence.className = "evidence";
+    if (!result) {
+      evidence.textContent = profile.ready ? "Not run." : (profile.reason || "Not configured.");
+    } else if (result.status === "ok") {
+      const reasons = result.reasons || [];
+      if (reasons.length) {
+        const list = document.createElement("ul");
+        reasons.forEach((reason) => {
+          const item = document.createElement("li");
+          item.textContent = reason;
+          list.appendChild(item);
+        });
+        evidence.appendChild(list);
+      } else {
+        evidence.textContent = "No reasons returned.";
+      }
+      if (result.latency_ms) {
+        const latency = document.createElement("span");
+        latency.className = "model-name";
+        latency.textContent = result.latency_ms + " ms";
+        evidence.appendChild(latency);
+      }
+    } else {
+      evidence.className = "evidence judge-error";
+      evidence.textContent = result.error || result.reason || result.status;
+    }
+    tr.appendChild(evidence);
+    table.appendChild(tr);
+  });
+}
+
+function setView(view) {
+  state.view = view;
+  document.querySelectorAll(".segmented button").forEach((button) => {
+    button.classList.toggle("active", button.dataset.view === view);
+  });
+  const compare = $("compare");
+  const single = $("single");
+  const slider = $("slider-label");
+  if (view === "compare") {
+    compare.hidden = false;
+    single.hidden = true;
+    slider.hidden = false;
+    return;
+  }
+  compare.hidden = true;
+  single.hidden = false;
+  slider.hidden = true;
+  const id = state.current ? state.current.id : "";
+  if (view === "diff") {
+    single.src = artifactUrl(id, "diff-preview.jpg");
+    single.alt = "Diff heatmap";
+  } else {
+    single.src = artifactUrl(id, "masks-preview.jpg");
+    single.alt = "Object and defect masks";
+  }
+}
+
+function renderItem() {
+  const current = state.current;
+  if (!current) {
+    showViewerMessage("No cleanup runs yet. Run the batch tool with your photo folder, then refresh.", true);
+    return;
+  }
+  if (current.error) {
+    showViewerMessage("This run failed: " + current.error, false);
+    return;
+  }
+
+  $("viewer-empty").hidden = true;
+  $("viewer-body").hidden = false;
+  $("item-title").textContent = current.stem || current.id;
+  const source = current.mask_source ? "mask: " + current.mask_source : "mask: -";
+  const defect = current.defect_info && current.defect_info.source ? "defects: " + current.defect_info.source : "defects: -";
+  const when = current.created ? new Date(current.created).toLocaleString() : "";
+  $("item-sub").textContent = [current.input, source, defect, when].filter(Boolean).join("  |  ");
+
+  const ruleChip = $("rule-chip");
+  ruleChip.className = "chip " + verdictClass(current.rule ? current.rule.verdict : "");
+  ruleChip.textContent = verdictLabel(current.rule ? current.rule.verdict : "");
+
+  const judges = judgeEntries(current);
+  const defaultName = state.config && state.config.default;
+  const primary = judges[defaultName] || Object.values(judges)[0];
+  const profiles = state.config && state.config.profiles ? state.config.profiles : [];
+  const primaryProfile = primary ? profiles.find((profile) => profile.name === primary.profile) : null;
+  const primaryLabel = primaryProfile ? primaryProfile.label : (primary && primary.profile);
+  const llmChip = $("llm-chip");
+  if (primary && primary.status === "ok") {
+    llmChip.className = "chip " + verdictClass(primary.verdict);
+    llmChip.textContent = "LLM " + (primaryLabel ? primaryLabel + " " : "") + verdictLabel(primary.verdict);
+  } else if (primary && primary.status) {
+    llmChip.className = "chip " + verdictClass(primary.status);
+    llmChip.textContent = "LLM " + (primaryLabel ? primaryLabel + " " : "") + verdictLabel(primary.status);
+  } else {
+    llmChip.className = "chip";
+    llmChip.textContent = "LLM not run";
+  }
+
+  const id = current.id;
+  const version = current.created ? "?v=" + encodeURIComponent(current.created) : "";
+  $("download").href = "/cleanup/" + encodeURIComponent(id) + "/cleaned.png" + version;
+  $("before").src = artifactUrl(id, "original-preview.jpg");
+  $("after").src = artifactUrl(id, "cleaned-preview.jpg");
+  $("compare").style.setProperty("--split", "50%");
+  $("split").value = "50";
+
+  renderChecks(current.rule || {});
+  renderMetrics(current.metrics || {});
+  renderJudge();
+  setView("compare");
+  $("run-json").textContent = JSON.stringify(current, null, 2);
+}
+
+async function selectItem(id) {
+  try {
+    const item = await fetchJson("/api/cleanup/" + encodeURIComponent(id), { cache: "no-store" });
+    state.current = item;
+    if (location.hash.slice(1) !== id) {
+      history.replaceState(null, "", "#" + id);
+    }
+    renderList();
+    renderItem();
+  } catch (error) {
+    showViewerMessage("Could not load this run: " + error.message, false);
+  }
+}
+
+async function load() {
+  try {
+    const [results, config] = await Promise.all([
+      fetchJson("/api/cleanup/results", { cache: "no-store" }),
+      fetchJson("/api/cleanup/config", { cache: "no-store" }).catch(() => null)
+    ]);
+    state.items = (results && results.items) || [];
+    state.config = config;
+    setStatus("ok", "Online");
+    $("offline").hidden = true;
+    renderConfig();
+    if (state.items.length === 0) {
+      state.current = null;
+      renderList();
+      renderJudge();
+      showViewerMessage("No cleanup runs yet. Run the batch tool with your photo folder, then refresh.", true);
+      return;
+    }
+    const hash = decodeURIComponent(location.hash.slice(1));
+    const preferred = state.items.find((item) => item.id === hash) || state.items[0];
+    await selectItem(preferred.id);
+  } catch (error) {
+    setStatus("down", "Offline");
+    $("offline").hidden = false;
+    $("offline-detail").textContent = "Last request failed: " + (error.message || "unknown error") + ".";
+  }
+}
+
+async function runJudge(profile) {
+  if (!state.current || state.timer) return;
+  const ready = readyProfiles();
+  if (ready.length === 0) return;
+  const isAll = profile === "all";
+  const target = isAll ? null : (state.config.profiles || []).find((item) => item.name === profile);
+  if (!isAll && (!target || !target.ready)) return;
+
+  const judgedId = state.current.id;
+  const note = $("judge-note");
+  state.elapsed = 0;
+  state.judgeId = judgedId;
+  state.judgeLabel = isAll
+    ? "Judging all ready models. This can take several minutes."
+    : "Judging " + ((target && (target.label || target.name)) || "the selected model") + ". This can take up to two minutes.";
+  note.textContent = state.judgeLabel + " Elapsed 0s.";
+  let failed = false;
+  state.timer = setInterval(() => {
+    state.elapsed += 1;
+    if (state.current && state.current.id === judgedId) {
+      note.textContent = state.judgeLabel + " Elapsed " + state.elapsed + "s.";
+    }
+  }, 1000);
+  updateJudgeButtons();
+
+  try {
+    const body = await fetchJson(
+      "/api/cleanup/" + encodeURIComponent(judgedId) + "/judge",
+      {
+        method: "POST",
+        headers: {
+          "X-Requested-With": "photopipeline",
+          "Content-Type": "application/json"
+        },
+        body: JSON.stringify({ profile: isAll ? "all" : profile })
+      }
+    );
+    if (state.current && state.current.id === judgedId) {
+      if (body && Array.isArray(body.results)) {
+        state.current.llm_judges = state.current.llm_judges || {};
+        body.results.forEach((result) => {
+          state.current.llm_judges[result.profile || "unknown"] = result;
+        });
+        if (body.results.length) {
+          state.current.llm_judge = body.results[body.results.length - 1];
+        }
+      } else if (body) {
+        state.current.llm_judges = state.current.llm_judges || {};
+        state.current.llm_judges[body.profile || profile] = body;
+        state.current.llm_judge = body;
+      }
+      $("run-json").textContent = JSON.stringify(state.current, null, 2);
+    }
+    const entry = state.items.find((item) => item.id === judgedId);
+    if (entry && state.current) {
+      const judges = judgeEntries(state.current);
+      const summary = {};
+      Object.entries(judges).forEach(([name, result]) => {
+        summary[name] = result.status === "ok" ? result.verdict : result.status;
+      });
+      entry.llm_judges = summary;
+      const defaultName = state.config && state.config.default;
+      entry.llm = summary[defaultName] || Object.values(summary)[0] || null;
+    }
+    renderList();
+    if (state.current && state.current.id === judgedId) {
+      renderJudge();
+    }
+  } catch (error) {
+    failed = true;
+    if (state.current && state.current.id === judgedId) {
+      note.textContent = "Judge request failed: " + error.message;
+    }
+  } finally {
+    clearInterval(state.timer);
+    state.timer = null;
+    state.judgeId = null;
+    state.judgeLabel = "";
+    updateJudgeButtons();
+    if (state.current && state.current.id === judgedId && !failed) {
+      renderJudge();
+    }
+  }
+}
+
+document.querySelectorAll(".segmented button").forEach((button) => {
+  button.addEventListener("click", () => setView(button.dataset.view));
+});
+
+$("split").addEventListener("input", (event) => {
+  $("compare").style.setProperty("--split", event.target.value + "%");
+});
+
+$("refresh").addEventListener("click", load);
+$("judge-button").addEventListener("click", () => runJudge($("judge-profile").value));
+$("judge-all-button").addEventListener("click", () => runJudge("all"));
+$("judge-profile").addEventListener("change", updateJudgeButtons);
+
+window.addEventListener("hashchange", () => {
+  const id = decodeURIComponent(location.hash.slice(1));
+  if (id && state.items.some((item) => item.id === id)) {
+    selectItem(id);
+  }
+});
+
+load();
+</script>
+</body>
+</html>

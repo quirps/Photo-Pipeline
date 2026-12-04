@@ -1,0 +1,49 @@
+# Runtime copies (the source lives in kit/)
+/server/
+/extension/
+/tools/
+/venv/
+/.venv/
+
+# Machine data, media, secrets
+/data/
+/storage/
+/cleanup/
+/chrome/
+/backups/
+/packages/
+/opencode/
+/fixtures/
+/lightness-app/incoming/
+/lightness-app/output/
+/lightness-app/logs/
+/lightness-app/state/
+
+# Logs and diagnostics
+*.log
+/diag/
+/server/diag/
+
+# Captured page HTML with embedded customer photos
+*.html.txt
+/snippets/examples/
+
+# Large binaries / installers (GitHub rejects files >100 MB)
+*.exe
+*.onnx
+/kit/models/
+/kit/python-3.11.9-amd64.exe
+
+# Secrets / certificates
+*.pem
+*.key
+.env
+*.env
+
+# Python / build caches
+__pycache__/
+*.pyc
+*.pyo
+
+# Installer state
+.installed

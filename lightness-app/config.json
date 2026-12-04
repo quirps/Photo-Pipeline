@@ -1,0 +1,22 @@
+{
+  "target_luma": 0.97,
+  "metric": "p90",
+  "mode": "absolute",
+  "max_lighten": 0.5,
+  "max_darken": 0.3,
+  "copy_originals": true,
+  "output_format": "same",
+  "jpeg_quality": 95,
+  "include_ext": [".jpg", ".jpeg", ".png", ".webp", ".tif", ".tiff", ".bmp"],
+  "removable_drive_types": [2],
+  "extra_drive_letters": [],
+  "source_subdir": "DCIM",
+  "process_existing": false,
+  "poll_seconds": 4,
+  "incoming_dir": "incoming",
+  "output_dir": "output",
+  "state_file": "state/processed.json",
+  "log_dir": "logs",
+  "skip_hidden": true,
+  "metric_maxdim": 1024
+}

@@ -1,0 +1,410 @@
+﻿(() => {
+  const PP_VERSION = "0.4.1";
+  if (window.__ppVersion === PP_VERSION) return;
+  window.__ppVersion = PP_VERSION;
+  window.__ppSelect = true;
+  // Replace UI left by a previously injected version (extension reload).
+  document.querySelectorAll("#pp-next-banner, #pp-select-style").forEach((node) => node.remove());
+  document.querySelectorAll("div").forEach((node) => {
+    if (node.style && node.style.zIndex === "2147483600") node.remove();
+  });
+  document.documentElement.setAttribute("data-pp-target", "1");
+  console.log("[PP] target script loaded:", PP_VERSION, location.href);
+
+  const POLL_MS = 400;
+  let active = "";
+  let lockedUntil = 0;
+  let counts = { frames: 0, approved: 0, staged: 0 };
+  let online = false;
+  let warnedOffline = false;
+  const sessionStart = new Date().toISOString();
+  const pushedFrames = new Set();
+  let lastPushCheck = 0;
+
+  // ---------------------------------------------------------------------
+  // Page-level CSS: subtle rotating gold ring on the target card.
+  // ---------------------------------------------------------------------
+  const PAGE_STYLE_ID = "pp-select-style";
+  if (!document.getElementById(PAGE_STYLE_ID)) {
+    const style = document.createElement("style");
+    style.id = PAGE_STYLE_ID;
+    style.textContent = `
+      .bi-card.pp-target {
+        position: relative !important;
+        border-radius: 14px;
+        z-index: 4;
+        box-shadow: 0 0 0 1px rgba(245,215,110,.30), 0 0 18px rgba(212,175,55,.18) !important;
+      }
+      .bi-card.pp-target::after {
+        content: "";
+        position: absolute;
+        inset: 0;
+        border-radius: inherit;
+        padding: 2px;
+        background: conic-gradient(
+          from var(--pp-gold-angle, 0deg),
+          rgba(212,175,55,0) 0deg,
+          rgba(245,215,110,.20) 45deg,
+          #f5d76e 120deg,
+          #fff6c2 150deg,
+          #f5d76e 180deg,
+          rgba(245,215,110,.20) 255deg,
+          rgba(212,175,55,0) 360deg
+        );
+        -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+        -webkit-mask-composite: xor;
+        mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+        mask-composite: exclude;
+        animation: pp-gold-rotate 3.2s linear infinite;
+        pointer-events: none;
+        z-index: 5;
+      }
+      @property --pp-gold-angle {
+        syntax: "<angle>";
+        inherits: false;
+        initial-value: 0deg;
+      }
+      @keyframes pp-gold-rotate {
+        to { --pp-gold-angle: 360deg; }
+      }
+    `;
+    (document.head || document.documentElement).appendChild(style);
+  }
+
+  function applyCardFallback(card, on) {
+    if (on) {
+      if (card.dataset.ppPrevShadow === undefined) {
+        card.dataset.ppPrevShadow = card.style.boxShadow || "";
+        card.dataset.ppPrevOutline = card.style.outline || "";
+        card.dataset.ppPrevOutlineOffset = card.style.outlineOffset || "";
+      }
+      card.style.outline = "";
+      card.style.outlineOffset = "";
+      card.style.boxShadow = "0 0 0 1px rgba(245,215,110,.45), 0 0 16px rgba(212,175,55,.22)";
+    } else if (card.dataset.ppPrevShadow !== undefined) {
+      card.style.outline = card.dataset.ppPrevOutline || "";
+      card.style.outlineOffset = card.dataset.ppPrevOutlineOffset || "";
+      card.style.boxShadow = card.dataset.ppPrevShadow || "";
+      delete card.dataset.ppPrevShadow;
+      delete card.dataset.ppPrevOutline;
+      delete card.dataset.ppPrevOutlineOffset;
+    }
+  }
+
+  // ---------------------------------------------------------------------
+  // Dock (shadow DOM so the site's CSS cannot touch it).
+  // ---------------------------------------------------------------------
+  const host = document.createElement("div");
+  host.style.cssText = "position:fixed;right:18px;bottom:18px;z-index:2147483600;";
+  const shadow = host.attachShadow({ mode: "open" });
+  shadow.innerHTML = `
+    <style>
+      :host { all: initial; }
+      .dock {
+        font: 13px/1.4 system-ui, -apple-system, Segoe UI, sans-serif;
+        color: #e8eaee;
+        background: #12151a;
+        border: 1px solid #333b47;
+        border-radius: 12px;
+        box-shadow: 0 16px 44px rgba(0,0,0,.5);
+        width: 252px;
+        overflow: hidden;
+      }
+      .head { display: flex; align-items: center; gap: 8px; padding: 10px 12px; cursor: pointer; }
+      .dot { width: 8px; height: 8px; border-radius: 50%; background: #6b7280; }
+      .dot.ok { background: #c4a6ff; box-shadow: 0 0 8px rgba(196,166,255,.8); }
+      .dot.bad { background: #f87171; }
+      .head strong { flex: 1; font-size: 12.5px; letter-spacing: .02em; }
+      .code { font-family: ui-monospace, Consolas, monospace; color: #c4a6ff; font-size: 12px; font-weight: 700; }
+      .body { padding: 0 12px 12px; display: none; }
+      .dock.open .body { display: block; }
+      .row { display: flex; justify-content: space-between; gap: 8px; color: #9aa2ad; font-size: 12px; padding: 2px 0; }
+      .row b { color: #e8eaee; font-weight: 600; }
+      .hint { color: #6b7280; font-size: 11px; margin-top: 6px; }
+      button {
+        width: 100%;
+        margin-top: 8px;
+        font: inherit;
+        font-weight: 600;
+        color: #f7ecff;
+        background: linear-gradient(115deg, #4c1d95, #7c3aed, #a855f7, #d946ef);
+        border: 1px solid #b58cff;
+        border-radius: 8px;
+        padding: 7px 10px;
+        cursor: pointer;
+      }
+      button.ghost {
+        color: #e9dcff;
+        background: #241b38;
+        border: 1px solid #6d4bb0;
+        margin-top: 6px;
+      }
+      button:disabled { opacity: .5; cursor: default; }
+      .message { margin-top: 8px; color: #9aa2ad; font-size: 11.5px; white-space: pre-wrap; }
+      .message.bad { color: #fca5a5; }
+      .message.ok { color: #86efac; }
+    </style>
+    <div class="dock" id="dock">
+      <div class="head" id="head">
+        <span class="dot" id="dot"></span>
+        <strong>Pipeline fill</strong>
+        <span class="code" id="code">-</span>
+      </div>
+      <div class="body">
+        <div class="row"><span>Target</span><b id="active">none</b></div>
+        <div class="row"><span>Frames</span><b id="frames">0</b></div>
+        <div class="row"><span>Approved</span><b id="approved">0</b></div>
+        <div class="row"><span>Staged</span><b id="staged">0</b></div>
+        <button id="fill" type="button">Fill this page</button>
+        <button id="push" class="ghost" type="button">Push staged now</button>
+        <button id="clear" class="ghost" type="button">Clear target</button>
+        <div class="hint">Click any part card on the page to make it the next-photo target.</div>
+        <div class="message" id="message"></div>
+      </div>
+    </div>
+  `;
+
+  const $ = (id) => shadow.getElementById(id);
+  $("head").addEventListener("click", () => $("dock").classList.toggle("open"));
+
+  function message(text, tone) {
+    $("message").textContent = text || "";
+    $("message").className = "message" + (tone ? " " + tone : "");
+  }
+
+  function send(payload) {
+    return new Promise((resolve) => {
+      try {
+        chrome.runtime.sendMessage(payload, (response) => {
+          if (chrome.runtime.lastError) {
+            resolve({ ok: false, error: chrome.runtime.lastError.message });
+            return;
+          }
+          resolve(response || { ok: false, error: "No response." });
+        });
+      } catch (error) {
+        resolve({ ok: false, error: String(error.message || error) });
+      }
+    });
+  }
+
+  // ---------------------------------------------------------------------
+  // Card mapping
+  // ---------------------------------------------------------------------
+  function partOf(card) {
+    const badge = card.querySelector(".part-number-badge");
+    if (badge && badge.textContent.trim()) return badge.textContent.trim();
+    const id = card.getAttribute("data-item-id") || "";
+    const dash = id.lastIndexOf("-");
+    return dash >= 0 ? id.slice(dash + 1) : id;
+  }
+
+  function cards() {
+    return Array.from(document.querySelectorAll("#itemsContainer .bi-card"));
+  }
+
+  function cardFor(part) {
+    if (!part) return null;
+    const key = part.toLowerCase();
+    return cards().find((card) => partOf(card).toLowerCase() === key) || null;
+  }
+
+  function paint() {
+    const target = cardFor(active);
+    for (const card of cards()) {
+      const part = partOf(card);
+      const on = Boolean(target) && card === target;
+      card.classList.toggle("pp-target", on);
+      applyCardFallback(card, on);
+      if (!part) continue;
+    }
+    if (active) {
+      $("code").textContent = active + (target ? "" : " (off page)");
+      $("active").textContent = active;
+    } else {
+      $("code").textContent = "-";
+      $("active").textContent = "none";
+    }
+  }
+
+  function renderCounts() {
+    $("frames").textContent = String(counts.frames || 0);
+    $("approved").textContent = String(counts.approved || 0);
+    $("staged").textContent = String(counts.staged || 0);
+  }
+
+  function setOnline(value) {
+    online = value;
+    $("dot").className = "dot " + (value ? "ok" : "bad");
+    if (!value) {
+      message("Cannot reach the local pipeline server.", "bad");
+    }
+  }
+
+  async function refresh() {
+    const response = await send({ type: "pipeline:status" });
+    if (!response.ok) {
+      setOnline(false);
+      if (!warnedOffline) {
+        warnedOffline = true;
+        console.warn("[PP] server unreachable:", response.error);
+      }
+      return;
+    }
+    warnedOffline = false;
+    setOnline(true);
+    const status = response.status || {};
+    if (Date.now() > lockedUntil) {
+      active = status.active || "";
+    }
+    const items = status.items || [];
+    const key = active.toLowerCase();
+    const item = items.find((entry) => String(entry.barcode || "").toLowerCase() === key) || null;
+    counts = {
+      frames: item ? item.frames || 0 : 0,
+      approved: item ? item.approved || 0 : 0,
+      staged: item ? item.staged || 0 : 0
+    };
+    paint();
+    renderCounts();
+    autoPushStaged();
+  }
+
+  async function autoPushStaged(force) {
+    if (!active) return;
+    if (!force && Date.now() - lastPushCheck < 500) return;
+    lastPushCheck = Date.now();
+    const pushStarted = performance.now();
+    const response = await send({
+      type: "pipeline:autopush",
+      barcode: active,
+      since: force ? "" : sessionStart,
+      pushed: Array.from(pushedFrames)
+    });
+    if (response.ok) {
+      console.log("[PP] autopush roundtrip_ms", Math.round(performance.now() - pushStarted), "pushed", (response.pushed || []).length);
+    }
+    if (!response.ok) {
+      console.warn("[PP] auto-push failed:", response.error);
+      if (force) message("Push failed: " + response.error, "bad");
+      return;
+    }
+    for (const id of response.pushed || []) pushedFrames.add(id);
+    if (response.result && response.result.added) {
+      console.log("[PP] auto-pushed", response.result.added, "photo(s) to", active, response.result);
+      message("Added " + response.result.added + " new photo" + (response.result.added === 1 ? "" : "s") + " to " + active + ".", "ok");
+    } else if (force) {
+      message(response.result && response.result.full ? "Card is full (7/7)." : "No new staged photos.", "");
+    }
+  }
+
+  async function select(part) {
+    const value = String(part || "").trim();
+    if (!value) return;
+    console.log("[PP] selecting target:", value);
+    active = value;
+    lockedUntil = Date.now() + 1500;
+    counts = { frames: 0, approved: 0, staged: 0 };
+    paint();
+    renderCounts();
+    const card = cardFor(value);
+    if (card) card.scrollIntoView({ behavior: "smooth", block: "center" });
+    const response = await send({ type: "pipeline:select", barcode: value });
+    console.log("[PP] select response:", response);
+    if (!response.ok) {
+      message("Could not set target: " + (response.error || "unknown"), "bad");
+      return;
+    }
+    if (response.active) active = response.active;
+    message("Target set to " + active + ".", "ok");
+    refresh();
+  }
+
+  // Click any part card (but not its buttons/fields) to target it.
+  document.addEventListener(
+    "click",
+    (event) => {
+      const target = event.target;
+      if (!(target instanceof Element)) return;
+      if (target.closest(".remove-item-btn, .reset-images-btn, .remove-btn, .preview-btn, .edit-btn, .ai-chip, input, textarea, select, [contenteditable='true']")) return;
+      const card = target.closest("#itemsContainer .bi-card") || target.closest(".bi-card");
+      if (!card) return;
+      const part = partOf(card);
+      if (part) {
+        console.log("[PP] card clicked:", part);
+        select(part);
+      }
+    },
+    true
+  );
+
+  // Keep gold state correct when the site re-renders the grid.
+  const grid = document.getElementById("itemsContainer");
+  if (grid && "MutationObserver" in window) {
+    let queued = false;
+    const observer = new MutationObserver(() => {
+      if (queued) return;
+      queued = true;
+      requestAnimationFrame(() => {
+        queued = false;
+        paint();
+      });
+    });
+    observer.observe(grid, { childList: true, subtree: true });
+  }
+
+  $("fill").addEventListener("click", async () => {
+    const button = $("fill");
+    button.disabled = true;
+    message("Fetching approved images...");
+    const response = await send({ type: "pipeline:fill" });
+    button.disabled = false;
+    if (!response.ok) {
+      message(response.error, "bad");
+      return;
+    }
+    const result = response.result || {};
+    if (!result.ok) {
+      message(result.error || "Fill cancelled.", result.cancelled ? "" : "bad");
+      return;
+    }
+    const verb = result.replaced ? "Replaced with" : "Added";
+    let text = verb + " " + result.added + " image" + (result.added === 1 ? "" : "s") + ". Now " + result.total + "/7.";
+    if (result.dropped) text += " " + result.dropped + " did not fit.";
+    message(text + " Review, then submit.", "ok");
+    refresh();
+  });
+
+  $("push").addEventListener("click", async () => {
+    if (!active) {
+      message("No target selected.", "bad");
+      return;
+    }
+    message("Pushing staged photos...");
+    await autoPushStaged(true);
+    refresh();
+  });
+
+  $("clear").addEventListener("click", async () => {
+    active = "";
+    lockedUntil = Date.now() + 1500;
+    counts = { frames: 0, approved: 0, staged: 0 };
+    paint();
+    renderCounts();
+    const response = await send({ type: "pipeline:clear" });
+    if (!response.ok) {
+      message("Could not clear target: " + (response.error || "unknown"), "bad");
+      return;
+    }
+    message("Target cleared.", "");
+    refresh();
+  });
+
+  document.documentElement.appendChild(host);
+  refresh();
+  setInterval(() => {
+    if (!document.hidden) refresh();
+  }, POLL_MS);
+})();
+
+

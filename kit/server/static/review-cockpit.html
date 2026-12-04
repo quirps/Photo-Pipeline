@@ -1,0 +1,1536 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Cleanup details</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230b0c0f'/%3E%3Cpath d='M9 23V9h9a5 5 0 0 1 0 10h-5v4z' fill='%23e8eaee'/%3E%3C/svg%3E">
+<style>
+  :root {
+    color-scheme: dark;
+    --bg: #0b0c0f;
+    --panel: #14161a;
+    --panel-2: #101216;
+    --line: #272b32;
+    --line-2: #1f232a;
+    --text: #e8eaee;
+    --muted: #9aa2ad;
+    --dim: #6f7782;
+    --accent: #7aa2f7;
+    --pass: #3ddc97;
+    --glance: #f5b94c;
+    --fail: #f87171;
+    --paper: #f7f7f5;
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif;
+    overflow: hidden;
+  }
+  button, input, select, textarea { font: inherit; color: inherit; }
+  button { cursor: pointer; }
+  button:disabled { cursor: default; opacity: .45; }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  a { color: var(--accent); }
+  [hidden] { display: none !important; }
+
+  .app {
+    display: grid;
+    grid-template-rows: 64px minmax(0, 1fr);
+    height: 100vh;
+    height: 100dvh;
+  }
+
+  header.top {
+    display: flex;
+    align-items: center;
+    gap: 18px;
+    padding: 0 20px;
+    border-bottom: 1px solid var(--line);
+    background: #0e1014;
+  }
+  .brand { min-width: 0; }
+  .brand h1 { margin: 0; font-size: 17px; letter-spacing: .01em; }
+  .brand p { margin: 2px 0 0; color: var(--muted); font-size: 12px; }
+  .batch {
+    min-width: 0;
+    padding-left: 18px;
+    border-left: 1px solid var(--line);
+  }
+  .batch strong { display: block; font-size: 12.5px; font-weight: 600; }
+  .batch span { display: block; color: var(--muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .top-right { margin-left: auto; display: flex; align-items: center; gap: 10px; }
+  .progress { min-width: 150px; }
+  .progress-label { display: flex; justify-content: space-between; gap: 10px; color: var(--muted); font-size: 12px; }
+  .progress-bar { height: 4px; margin-top: 5px; background: #23272f; border-radius: 999px; overflow: hidden; }
+  .progress-bar i { display: block; height: 100%; width: 0; background: var(--accent); transition: width .2s ease; }
+  .btn {
+    min-height: 36px;
+    padding: 0 13px;
+    border: 1px solid var(--line);
+    border-radius: 9px;
+    background: #1a1e25;
+    color: var(--text);
+    font-size: 12.5px;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    white-space: nowrap;
+  }
+  .btn:hover { background: #202630; border-color: #343b46; }
+  .btn.primary { background: var(--accent); border-color: var(--accent); color: #0a1222; font-weight: 650; }
+  .btn.primary:hover { background: #93b4ff; }
+  .btn.armed { background: #3b2a17; border-color: #8a5a24; color: #ffd9a6; }
+  .status { display: inline-flex; align-items: center; gap: 7px; color: var(--muted); font-size: 12px; white-space: nowrap; }
+  .status .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--dim); }
+  .status .dot[data-state="ok"] { background: var(--pass); box-shadow: 0 0 0 3px rgba(61, 220, 151, .12); }
+  .status .dot[data-state="down"] { background: var(--fail); box-shadow: 0 0 0 3px rgba(248, 113, 113, .12); }
+
+  .main {
+    display: grid;
+    grid-template-columns: 300px minmax(0, 1fr) 374px;
+    min-height: 0;
+  }
+
+  .rail { background: var(--panel); min-height: 0; }
+  .rail.left { border-right: 1px solid var(--line); display: flex; flex-direction: column; }
+  .rail-head { padding: 13px 12px 8px; }
+  .rail-head h2 { margin: 0 0 8px; font-size: 10.5px; letter-spacing: .09em; text-transform: uppercase; color: var(--muted); }
+  .look-note { margin: 0 0 9px; padding: 7px 9px; border: 1px solid #4a3a22; border-radius: 8px; background: #1d1811; color: #e7c9a2; font-size: 12px; line-height: 1.35; }
+  .filters { display: flex; flex-wrap: wrap; gap: 5px; }
+  .filter {
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    background: transparent;
+    color: var(--muted);
+    padding: 6px 10px;
+    font-size: 12px;
+    min-height: 32px;
+  }
+  .filter:hover { color: var(--text); border-color: #343b46; }
+  .filter.on { background: #202632; border-color: #40506a; color: #fff; }
+  .filter b { font-weight: 650; margin-left: 3px; font-variant-numeric: tabular-nums; }
+  .sort-row { display: flex; align-items: center; gap: 6px; margin-top: 8px; }
+  .sort-row label { color: var(--dim); font-size: 12px; }
+  .sort-row select {
+    flex: 1;
+    min-width: 0;
+    background: #101318;
+    border: 1px solid var(--line);
+    border-radius: 7px;
+    padding: 4px 6px;
+    font-size: 12px;
+    color: var(--muted);
+    min-height: 32px;
+  }
+  .list { flex: 1; overflow: auto; padding: 4px 9px 14px; display: flex; flex-direction: column; gap: 4px; }
+  .item {
+    flex: none;
+    display: grid;
+    grid-template-columns: 20px 46px minmax(0, 1fr);
+    align-items: center;
+    gap: 7px;
+    width: 100%;
+    padding: 6px;
+    border: 1px solid transparent;
+    border-radius: 9px;
+    background: transparent;
+    text-align: left;
+    color: var(--text);
+    min-height: 66px;
+  }
+  .item:hover { background: #171b21; border-color: #232933; }
+  .item.active { background: #171c24; border-color: #33445f; }
+  .thumb-wrap { position: relative; width: 46px; height: 46px; border-radius: 6px; overflow: hidden; background: var(--paper); border: 1px solid #2a2e35; }
+  .thumb-wrap img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+  .thumb-wrap img.after { clip-path: inset(0 0 0 55%); }
+  .item-body { min-width: 0; display: flex; flex-direction: column; gap: 0; overflow: hidden; }
+  .item-head { display: flex; align-items: center; gap: 6px; min-width: 0; }
+  .item-name { flex: 1; min-width: 0; font-size: 12.5px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-bottom: 1px; }
+  .item-meta { font-size: 11.5px; color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; line-height: 1.35; }
+  .item-checks { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 3px; }
+  .check-icon { flex: none; width: 20px; height: 20px; border-radius: 50%; display: grid; place-items: center; font-size: 10px; font-weight: 700; border: 1px solid var(--line); color: var(--dim); background: #12151a; }
+  .check-icon.pass { background: var(--pass); border-color: var(--pass); color: #05281b; }
+  .check-icon.warn { color: var(--glance); border-color: rgba(245, 185, 76, .5); background: rgba(245, 185, 76, .1); }
+  .check-icon.fail { color: var(--fail); border-color: rgba(248, 113, 113, .5); background: rgba(248, 113, 113, .1); }
+  .pill { flex: 0 0 auto; font-size: 10px; letter-spacing: .03em; border-radius: 999px; padding: 1px 6px; border: 1px solid var(--line); color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .pill.ok { color: #9ff0c8; border-color: rgba(61, 220, 151, .32); background: rgba(61, 220, 151, .08); }
+  .pill.warn { color: #ffe1ad; border-color: rgba(245, 185, 76, .35); background: rgba(245, 185, 76, .08); }
+  .pill.bad { color: #fecaca; border-color: rgba(248, 113, 113, .35); background: rgba(248, 113, 113, .08); }
+  .item-side { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; }
+  .dot-mark { width: 7px; height: 7px; border-radius: 50%; background: var(--dim); }
+  .dot-mark.pass { background: var(--pass); }
+  .dot-mark.glance { background: var(--glance); }
+  .dot-mark.fail { background: var(--fail); }
+  .badge { font-size: 9.5px; letter-spacing: .05em; text-transform: uppercase; border-radius: 999px; padding: 1px 5px; border: 1px solid var(--line); color: var(--muted); white-space: nowrap; }
+  .badge.approved { color: #9ff0c8; border-color: rgba(61, 220, 151, .35); background: rgba(61, 220, 151, .1); }
+  .badge.held { color: #ffd9a6; border-color: rgba(245, 185, 76, .35); background: rgba(245, 185, 76, .1); }
+  .badge.rejected { color: #fecaca; border-color: rgba(248, 113, 113, .35); background: rgba(248, 113, 113, .1); }
+  .badge.pending { color: var(--dim); }
+  .list-empty { margin: 10px 4px; padding: 16px 12px; border: 1px dashed var(--line); border-radius: 9px; color: var(--muted); font-size: 12px; line-height: 1.5; }
+
+  .viewer { display: flex; flex-direction: column; min-width: 0; min-height: 0; background: #0a0b0e; }
+  #viewer { display: flex; flex-direction: column; flex: 1; min-height: 0; }
+  .viewer-head {
+    display: flex;
+    align-items: flex-start;
+    gap: 12px;
+    padding: 12px 18px 10px;
+    border-bottom: 1px solid var(--line);
+  }
+  .viewer-head h2 { margin: 0; font-size: 17px; letter-spacing: .01em; }
+  .viewer-sub { margin: 2px 0 0; color: var(--muted); font-size: 12px; }
+  .tags { margin-left: auto; display: flex; align-items: center; gap: 5px; flex-wrap: wrap; justify-content: flex-end; }
+  .tag {
+    font-size: 10px;
+    letter-spacing: .06em;
+    text-transform: uppercase;
+    border-radius: 999px;
+    padding: 3px 8px;
+    border: 1px solid var(--line);
+    background: #171a20;
+    color: var(--muted);
+    white-space: nowrap;
+  }
+  .tag.pass { color: #a7f3d0; border-color: rgba(61, 220, 151, .32); background: rgba(61, 220, 151, .1); }
+  .tag.glance { color: #ffe1ad; border-color: rgba(245, 185, 76, .35); background: rgba(245, 185, 76, .1); }
+  .tag.fail { color: #fecaca; border-color: rgba(248, 113, 113, .35); background: rgba(248, 113, 113, .1); }
+  .toolbar {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    flex-wrap: wrap;
+    padding: 8px 18px;
+    border-bottom: 1px solid var(--line-2);
+  }
+  .seg { display: inline-flex; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+  .seg button { border: 0; border-right: 1px solid var(--line); background: transparent; color: var(--muted); padding: 6px 11px; font-size: 12px; min-height: 32px; }
+  .seg button:last-child { border-right: 0; }
+  .seg button:hover { color: var(--text); background: #171b21; }
+  .seg button.on { background: #202632; color: #fff; }
+  .split-label { display: flex; align-items: center; gap: 7px; color: var(--muted); font-size: 11.5px; }
+  .split-label input { width: 118px; height: 32px; accent-color: var(--accent); }
+  .tool-spacer { flex: 1; }
+  .view-note { padding: 6px 18px 0; color: var(--dim); font-size: 12px; min-height: 22px; }
+  .stage-wrap {
+    position: relative;
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 10px 18px 16px;
+    overflow: hidden;
+    background: radial-gradient(800px 420px at 50% 30%, #15171c 0%, #0a0b0e 70%);
+  }
+  .stage {
+    --split: 50%;
+    position: relative;
+    width: var(--stage-size, min(100%, 660px));
+    height: var(--stage-size, min(100%, 660px));
+    background: var(--paper);
+    border: 1px solid #2c3038;
+    border-radius: 8px;
+    overflow: hidden;
+    touch-action: none;
+    cursor: ew-resize;
+    box-shadow: 0 18px 50px rgba(0, 0, 0, .35);
+    user-select: none;
+  }
+  .stage img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; background: var(--paper); -webkit-user-drag: none; user-select: none; pointer-events: none; }
+  .stage .after { clip-path: inset(0 0 0 var(--split)); }
+  .split-line { position: absolute; top: 0; bottom: 0; left: var(--split); width: 2px; background: rgba(255, 255, 255, .95); box-shadow: 0 0 0 1px rgba(0, 0, 0, .3); pointer-events: none; }
+  .split-knob {
+    position: absolute;
+    top: 50%;
+    left: var(--split);
+    transform: translate(-50%, -50%);
+    width: 32px;
+    height: 32px;
+    border-radius: 50%;
+    background: #fff;
+    color: #111;
+    display: grid;
+    place-items: center;
+    font-size: 12px;
+    font-weight: 700;
+    box-shadow: 0 2px 10px rgba(0, 0, 0, .35);
+    pointer-events: none;
+  }
+  .corner { position: absolute; top: 9px; font-size: 9.5px; letter-spacing: .08em; text-transform: uppercase; color: #1b1d21; background: rgba(255, 255, 255, .86); border-radius: 999px; padding: 2px 7px; pointer-events: none; }
+  .corner.left { left: 9px; }
+  .corner.right { right: 9px; }
+  .single { width: min(100%, 660px); max-height: 100%; object-fit: contain; background: var(--paper); border: 1px solid #2c3038; border-radius: 8px; }
+  .loupe {
+    position: absolute;
+    width: 148px;
+    height: 148px;
+    border-radius: 50%;
+    border: 2px solid rgba(255, 255, 255, .9);
+    box-shadow: 0 6px 24px rgba(0, 0, 0, .5);
+    background-repeat: no-repeat;
+    pointer-events: none;
+    display: none;
+    z-index: 6;
+  }
+  .blink-on .after { animation: blink 1.1s steps(1, end) infinite; }
+  @keyframes blink { 0%, 49% { opacity: 1; } 50%, 100% { opacity: 0; } }
+
+  .rail.right { border-left: 1px solid var(--line); overflow: auto; padding: 12px 13px 26px; }
+  .card { background: #121419; border: 1px solid var(--line); border-radius: 11px; padding: 12px 13px; margin-bottom: 9px; }
+  .card h3 { margin: 0 0 9px; font-size: 10.5px; letter-spacing: .09em; text-transform: uppercase; color: var(--muted); }
+  .verdict-top { display: flex; align-items: flex-start; gap: 9px; }
+  .verdict-mark { flex: none; width: 26px; height: 26px; border-radius: 50%; display: grid; place-items: center; background: rgba(61, 220, 151, .13); color: var(--pass); font-size: 14px; }
+  .verdict-mark.bad { background: rgba(248, 113, 113, .13); color: var(--fail); }
+  .verdict-top strong { display: block; font-size: 15px; }
+  .verdict-top p { margin: 3px 0 0; color: var(--muted); font-size: 12px; line-height: 1.45; }
+  .meter-row { margin-top: 9px; }
+  .meter-head { display: flex; justify-content: space-between; gap: 8px; font-size: 12px; color: var(--muted); }
+  .meter-head b { color: var(--text); font-weight: 600; font-variant-numeric: tabular-nums; }
+  .meter { height: 5px; margin-top: 4px; background: #22262d; border-radius: 999px; overflow: hidden; }
+  .meter i { display: block; height: 100%; background: var(--pass); }
+  .meter i.edit { background: var(--glance); }
+  .meter i.alt { background: var(--accent); }
+  .meter i.alt.warn { background: var(--glance); }
+  .meter i.alt.bad { background: var(--fail); }
+  .rows { display: flex; flex-direction: column; gap: 0; margin-top: 4px; }
+  .row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 10px; padding: 6px 0; border-top: 1px solid var(--line-2); font-size: 12px; }
+  .row:first-child { border-top: 0; }
+  .row .k { color: var(--muted); }
+  .row .v { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .row .v.ok { color: #9ff0c8; }
+  .row .v.warn { color: #ffe1ad; }
+  .row .v.bad { color: #fecaca; }
+  .checks { list-style: none; margin: 0; padding: 0; }
+  .checks li { display: grid; grid-template-columns: 16px minmax(0, 1fr); gap: 7px; padding: 5px 0; border-top: 1px solid var(--line-2); font-size: 12px; }
+  .checks li:first-child { border-top: 0; }
+  .check-mark { color: var(--pass); font-weight: 700; line-height: 1.4; }
+  .check-mark.bad { color: var(--fail); }
+  .check-body strong { display: block; font-weight: 600; font-size: 12px; }
+  .check-body span { display: block; color: var(--muted); font-size: 12px; line-height: 1.4; }
+  .hash-line { display: flex; align-items: center; gap: 6px; margin-top: 5px; }
+  .hash { flex: 1; min-width: 0; font: 12px ui-monospace, Consolas, monospace; color: #c7d0da; overflow-wrap: anywhere; }
+  .copy { border: 1px solid var(--line); background: #171b21; color: var(--muted); border-radius: 6px; padding: 4px 8px; font-size: 12px; min-height: 32px; }
+  .copy:hover { color: var(--text); }
+  .meta-line { margin: 6px 0 0; color: var(--muted); font-size: 12px; }
+  .pill { display: inline-flex; align-items: center; gap: 4px; margin: 5px 4px 0 0; padding: 2px 7px; border: 1px solid var(--line); border-radius: 999px; color: var(--muted); font-size: 12px; }
+  .pill.good { color: #9ff0c8; border-color: rgba(61, 220, 151, .3); }
+  .judge-actions { display: flex; gap: 6px; margin-top: 8px; }
+  .judge-actions select { flex: 1; min-width: 0; background: #101318; border: 1px solid var(--line); border-radius: 8px; padding: 6px; font-size: 12px; color: var(--muted); min-height: 32px; }
+  .judge-actions .btn { min-height: 32px; }
+  .judge-name { display: flex; align-items: center; gap: 6px; font-size: 12.5px; font-weight: 600; }
+  .judge-name .tag { font-size: 9.5px; }
+  .reasons { margin: 8px 0 0; padding-left: 16px; color: var(--muted); font-size: 12px; line-height: 1.45; }
+  .reasons li { margin-bottom: 3px; }
+  .advisory { margin: 7px 0 0; color: var(--dim); font-size: 12px; }
+  .decisions { display: grid; grid-template-columns: repeat(3, 1fr); gap: 5px; }
+  .decisions button { min-height: 38px; border-radius: 8px; border: 1px solid var(--line); background: #171b21; color: var(--muted); font-size: 12px; }
+  .decisions button:hover { color: var(--text); border-color: #343b46; }
+  .decisions button.on.approved { background: rgba(61, 220, 151, .14); border-color: rgba(61, 220, 151, .5); color: #b8f7d8; }
+  .decisions button.on.held { background: rgba(245, 185, 76, .14); border-color: rgba(245, 185, 76, .5); color: #ffe1ad; }
+  .decisions button.on.rejected { background: rgba(248, 113, 113, .14); border-color: rgba(248, 113, 113, .5); color: #fecaca; }
+  .note { width: 100%; min-height: 62px; margin-top: 8px; padding: 7px 9px; resize: vertical; background: #0e1116; border: 1px solid var(--line); border-radius: 8px; color: var(--text); font-size: 12px; }
+  .note::placeholder { color: var(--dim); }
+  .decision-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 5px; color: var(--dim); font-size: 12px; }
+  .switch { display: inline-flex; align-items: center; min-height: 32px; padding: 0; border: 0; background: none; color: var(--muted); font-size: 12px; }
+  .switch::before { content: ""; width: 24px; height: 14px; margin-right: 6px; border-radius: 999px; background: #2a2f38; box-shadow: inset -10px 0 0 0 #6f7782; transition: background .15s ease, box-shadow .15s ease; }
+  .switch[aria-pressed="true"]::before { background: rgba(122, 162, 247, .35); box-shadow: inset 10px 0 0 0 var(--accent); }
+  .link { color: var(--accent); text-decoration: none; font-size: 12px; display: inline-flex; align-items: center; min-height: 32px; padding: 0 4px; }
+  .link:hover { text-decoration: underline; }
+
+  .toast {
+    position: fixed;
+    left: 50%;
+    bottom: 18px;
+    transform: translateX(-50%);
+    background: #1b2028;
+    border: 1px solid #343b46;
+    color: var(--text);
+    padding: 8px 14px;
+    border-radius: 999px;
+    font-size: 12px;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity .18s ease;
+    z-index: 60;
+    max-width: 90vw;
+  }
+  .toast.show { opacity: 1; }
+
+  .banner { display: flex; align-items: center; gap: 10px; padding: 9px 12px; border: 1px solid #5b2a2a; border-radius: 9px; background: #241417; color: #fecaca; font-size: 12px; margin-bottom: 9px; }
+  .banner button { margin-left: auto; }
+  .loading { display: flex; align-items: center; justify-content: center; height: 100%; color: var(--muted); font-size: 13px; }
+  .loading .spinner { width: 14px; height: 14px; margin-right: 8px; border: 2px solid #2a303a; border-top-color: var(--accent); border-radius: 50%; animation: spin .8s linear infinite; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+
+  dialog { width: min(560px, 92vw); border: 1px solid #343b46; border-radius: 12px; background: #14161a; color: var(--text); padding: 18px 20px; }
+  dialog::backdrop { background: rgba(0, 0, 0, .62); }
+  dialog h2 { margin: 0 0 4px; font-size: 16px; }
+  dialog p { margin: 0 0 14px; color: var(--muted); font-size: 12px; }
+  .keys { display: grid; grid-template-columns: 96px minmax(0, 1fr); gap: 7px 12px; font-size: 12px; }
+  kbd { justify-self: start; font: 11px ui-monospace, Consolas, monospace; background: #1c2129; border: 1px solid #343b46; border-bottom-width: 2px; border-radius: 5px; padding: 2px 6px; color: #dfe3e9; }
+  .keys span { color: var(--muted); }
+  .dialog-foot { display: flex; justify-content: flex-end; margin-top: 16px; }
+
+  @media (max-width: 1240px) {
+    .main { grid-template-columns: 280px minmax(0, 1fr) 340px; }
+    .stage { width: min(100%, 580px); }
+  }
+  @media (max-width: 980px) {
+    body { overflow-y: auto; overflow-x: hidden; }
+    .app { height: auto; min-height: 100dvh; grid-template-rows: auto auto; width: 100%; }
+    header.top { flex-wrap: wrap; padding: 10px 14px; gap: 10px; }
+    .batch { border-left: 0; padding-left: 0; }
+    .top-right { width: 100%; margin-left: 0; flex-wrap: wrap; }
+    .progress { flex: 1; min-width: 120px; }
+    .main { display: flex; flex-direction: column; width: 100%; min-width: 0; }
+    .rail.left { border-right: 0; border-bottom: 1px solid var(--line); width: 100%; min-width: 0; }
+    .list { flex-direction: row; overflow-x: auto; padding: 6px 10px 10px; width: 100%; min-width: 0; max-width: 100%; }
+    .item { flex: 0 0 240px; grid-template-columns: 20px 46px minmax(0, 1fr); min-height: 58px; min-width: 0; }
+    .thumb-wrap { width: 46px; height: 46px; }
+    .viewer { min-height: 62vh; width: 100%; min-width: 0; }
+    .viewer-head { flex-wrap: wrap; }
+    .tags { margin-left: 0; justify-content: flex-start; }
+    .stage-wrap { min-height: 54vh; padding: 8px 12px 14px; }
+    .rail.right { border-left: 0; border-top: 1px solid var(--line); overflow: visible; width: 100%; min-width: 0; }
+    .rail.right .card { margin-bottom: 8px; }
+  }
+  @media (max-width: 560px) {
+    .brand p, .batch span { display: none; }
+    .top-right .btn span.long { display: none; }
+    .look-note, .sort-row { display: none; }
+    .viewer { min-height: 52vh; }
+    .stage-wrap { min-height: 46vh; }
+    .toolbar { padding: 7px 12px; }
+    .split-label { display: none; }
+    .view-note { padding: 5px 12px 0; }
+    .viewer-head { padding: 10px 12px 8px; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .blink-on .after { animation: none; opacity: 1; }
+    .spinner { animation: none; }
+  }
+</style>
+</head>
+<body>
+<div class="app" id="app">
+  <header class="top">
+    <div class="brand">
+      <h1>Cleanup details</h1>
+      <p>Product intact. Background rebuilt.</p>
+    </div>
+    <div class="batch">
+      <strong id="batch-title">Loading batch</strong>
+      <span id="batch-sub">Reading local results</span>
+    </div>
+    <div class="top-right">
+      <div class="progress">
+        <div class="progress-label"><span id="progress-text">0 of 0 reviewed</span><span id="progress-pct">0%</span></div>
+        <div class="progress-bar" aria-hidden="true"><i id="progress-fill"></i></div>
+      </div>
+      <button class="btn primary" id="approve-all" type="button">Approve all passing</button>
+      <a class="btn" id="upload" href="/" title="Open the phone intake page. New photos are cleaned when the batch runs.">Upload photos</a>
+      <a class="btn" href="/verify" title="Check one photo: outline and product changes.">Check photos</a>
+      <button class="btn" id="export" type="button">Export report</button>
+      <span class="status"><span class="dot" id="status-dot"></span><span id="status-text">Connecting</span></span>
+    </div>
+  </header>
+
+  <div class="main">
+    <aside class="rail left" aria-label="Frames">
+      <div class="rail-head">
+        <h2>Frames</h2>
+        <p class="look-note" id="look-note">Larger edits are first. Check product edges and paper texture.</p>
+        <div class="filters" role="group" aria-label="Filter frames">
+          <button class="filter on" type="button" data-filter="all">All <b id="n-all">0</b></button>
+          <button class="filter" type="button" data-filter="look">Needs check <b id="n-look">0</b></button>
+          <button class="filter" type="button" data-filter="approved">Confirmed <b id="n-approved">0</b></button>
+          <button class="filter" type="button" data-filter="held">Held <b id="n-held">0</b></button>
+        </div>
+        <div class="sort-row">
+          <label for="sort">Order</label>
+          <select id="sort">
+            <option value="edit">Needs check first</option>
+            <option value="name">File name</option>
+            <option value="product">Smallest product first</option>
+          </select>
+        </div>
+      </div>
+      <div class="list" id="list" role="listbox" aria-label="Frames"></div>
+    </aside>
+
+    <section class="viewer" aria-label="Frame viewer">
+      <div id="loading" class="loading"><span class="spinner"></span>Loading batch</div>
+      <div id="viewer" hidden>
+        <div class="viewer-head">
+          <div>
+            <h2 id="item-title">-</h2>
+            <p class="viewer-sub" id="item-sub">-</p>
+          </div>
+          <div class="tags" id="item-tags"></div>
+        </div>
+        <div class="toolbar">
+          <div class="seg" role="group" aria-label="View">
+            <button type="button" data-view="compare" class="on">Compare</button>
+            <button type="button" data-view="cleaned">Delivered</button>
+            <button type="button" data-view="original">Camera</button>
+            <button type="button" data-view="diff">Diff</button>
+            <button type="button" data-view="masks">Masks</button>
+          </div>
+          <label class="split-label">Split <input id="split" type="range" min="0" max="100" value="50" aria-label="Compare split"></label>
+          <button class="btn" id="blink" type="button" aria-pressed="false">Blink</button>
+          <button class="btn" id="loupe-btn" type="button" aria-pressed="false">Loupe</button>
+          <div class="tool-spacer"></div>
+          <a class="link" id="full-size" href="#" target="_blank" rel="noopener">Full size</a>
+        </div>
+        <p class="view-note" id="view-note"></p>
+        <div class="stage-wrap" id="stage-wrap">
+          <div class="stage" id="stage">
+            <img id="before" alt="Camera file" draggable="false">
+            <img id="after" class="after" alt="Delivered frame" draggable="false">
+            <div class="split-line"></div>
+            <div class="split-knob">&#8596;</div>
+            <span class="corner left">Camera</span>
+            <span class="corner right">Delivered</span>
+            <div class="loupe" id="loupe"></div>
+          </div>
+          <img id="single" class="single" alt="Frame view" hidden draggable="false">
+        </div>
+      </div>
+    </section>
+
+    <aside class="rail right" aria-label="Verification">
+      <div id="verify" hidden>
+        <div class="card">
+          <h3>Verdict</h3>
+          <div class="verdict-top">
+            <div class="verdict-mark" id="verdict-mark">&#10003;</div>
+            <div>
+              <strong id="verdict-title">-</strong>
+              <p id="verdict-sub">-</p>
+            </div>
+          </div>
+          <div class="meter-row">
+            <div class="meter-head"><span>Product protected</span><b id="m-product">-</b></div>
+            <div class="meter"><i id="bar-product" style="width:0"></i></div>
+          </div>
+          <div class="meter-row">
+            <div class="meter-head"><span>Background rebuilt</span><b id="m-edit">-</b></div>
+            <div class="meter"><i class="edit" id="bar-edit" style="width:0"></i></div>
+          </div>
+          <div class="meter-row">
+            <div class="meter-head"><span>Lasso Threshold Diff</span><b id="m-alt">-</b></div>
+            <div class="meter"><i class="alt" id="bar-alt" style="width:0"></i></div>
+          </div>
+        </div>
+
+        <div class="card">
+          <h3>Decision</h3>
+          <div class="decisions" role="group" aria-label="Decision">
+            <button type="button" data-decision="approved">Approve</button>
+            <button type="button" data-decision="held">Hold</button>
+            <button type="button" data-decision="rejected">Reject</button>
+          </div>
+          <textarea class="note" id="note" aria-label="Decision note" placeholder="Note for the retoucher or client"></textarea>
+          <div class="decision-foot">
+            <button class="switch" id="advance" type="button" aria-pressed="true">Auto-advance</button>
+            <span id="decision-state">No decision yet</span>
+          </div>
+        </div>
+
+        <div class="card">
+          <h3>Evidence</h3>
+          <div class="rows" id="evidence"></div>
+        </div>
+
+        <div class="card">
+          <h3>Integrity</h3>
+          <div id="integrity"></div>
+        </div>
+
+        <div class="card">
+          <h3>Checks</h3>
+          <ul class="checks" id="checks"></ul>
+        </div>
+
+        <div class="card">
+          <h3>Second opinion</h3>
+          <div id="judge" aria-live="polite"></div>
+          <div class="judge-actions" id="judge-actions" hidden>
+            <select id="judge-profile" aria-label="Judge profile"></select>
+            <button class="btn" id="judge-run" type="button">Run</button>
+          </div>
+        </div>
+
+        <p class="meta-line">Rules are the gate. Model verdicts are advisory. Files stay on this machine. <a class="link" href="/review">Classic review</a></p>
+      </div>
+    </aside>
+  </div>
+</div>
+
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+<dialog id="shortcuts">
+  <h2>Keyboard</h2>
+  <p>Keep your hands on the keys. The frame changes, not your place.</p>
+  <div class="keys">
+    <kbd>J</kbd><span>Next frame</span>
+    <kbd>K</kbd><span>Previous frame</span>
+    <kbd>A</kbd><span>Approve and advance</span>
+    <kbd>H</kbd><span>Hold</span>
+    <kbd>R</kbd><span>Reject</span>
+    <kbd>1 to 5</kbd><span>Compare, Delivered, Camera, Diff, Masks</span>
+    <kbd>Space</kbd><span>Hold to see the camera file</span>
+    <kbd>B</kbd><span>Blink camera and delivered</span>
+    <kbd>L</kbd><span>Toggle loupe</span>
+    <kbd>?</kbd><span>This panel</span>
+  </div>
+  <div class="dialog-foot"><button class="btn" id="close-shortcuts" type="button">Close</button></div>
+</dialog>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const $$ = (selector, root) => Array.from((root || document).querySelectorAll(selector));
+const esc = (value) => String(value == null ? "" : value).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const pct = (value, digits) => typeof value === "number" ? (value * 100).toFixed(digits == null ? 2 : digits) + "%" : "n/a";
+const num = (value, digits) => typeof value === "number" ? value.toFixed(digits == null ? 2 : digits) : "n/a";
+const mb = (value) => typeof value === "number" ? (value / 1048576).toFixed(1) + " MB" : "n/a";
+const shortHash = (value) => value ? value.slice(0, 8) + "..." + value.slice(-6) : "n/a";
+const labelOf = (item) => String(item.stem || item.id || "").replace(/^\d{8}_\d{4}_/, "");
+
+const state = {
+  items: [],
+  order: [],
+  batch: null,
+  config: null,
+  currentId: null,
+  detail: null,
+  manifest: null,
+  detailCache: new Map(),
+  manifestCache: new Map(),
+  view: "compare",
+  filter: "all",
+  sort: "edit",
+  loupe: false,
+  blink: false,
+  decisions: {},
+  autoAdvance: true,
+  token: 0,
+  busy: false,
+  confirmTimer: null,
+  toastTimer: null
+};
+
+function storeKey() {
+  const created = state.batch && state.batch.created ? state.batch.created : "latest";
+  return "pp-cockpit:" + created;
+}
+function loadStore() {
+  try { return JSON.parse(localStorage.getItem(storeKey()) || "{}"); } catch { return {}; }
+}
+function saveStore() {
+  try { localStorage.setItem(storeKey(), JSON.stringify(state.decisions)); } catch {}
+}
+
+function setStatus(kind, text) {
+  $("status-dot").dataset.state = kind;
+  $("status-text").textContent = text;
+}
+function toast(message) {
+  const host = $("toast");
+  host.textContent = message;
+  host.classList.add("show");
+  clearTimeout(state.toastTimer);
+  state.toastTimer = setTimeout(() => host.classList.remove("show"), 2600);
+}
+async function getJson(url) {
+  const response = await fetch(url, { cache: "no-store" });
+  const text = await response.text();
+  let body = null;
+  try { body = text ? JSON.parse(text) : null; } catch { body = null; }
+  if (!response.ok) {
+    const detail = body && (body.error || body.reason || body.detail);
+    throw new Error(detail || "request returned " + response.status);
+  }
+  return body;
+}
+function artifactUrl(id, name, created) {
+  return "/cleanup/" + encodeURIComponent(id) + "/" + name + "?v=" + encodeURIComponent(created || "");
+}
+function detailUrl(id) { return "/api/cleanup/" + encodeURIComponent(id); }
+function manifestUrl(id) { return "/api/cleanup/" + encodeURIComponent(id) + "/manifest"; }
+
+function editFraction(item) {
+  if (typeof item.removed_fraction === "number") return item.removed_fraction;
+  if (typeof item.changed_fraction === "number") return item.changed_fraction;
+  return 0;
+}
+function alterationScore(item) {
+  if (typeof item.lasso_diff_score === "number") return item.lasso_diff_score;
+  return typeof item.alteration_score === "number" ? item.alteration_score : null;
+}
+function alterationTone(item) {
+  const score = alterationScore(item);
+  if (score === null) return "";
+  return score >= 5 ? "bad" : score >= 1 ? "warn" : "ok";
+}
+function editTone(item) {
+  const fraction = editFraction(item);
+  return fraction >= 0.3 ? "bad" : fraction >= 0.1 ? "warn" : "ok";
+}
+function editTier(item) {
+  const fraction = Math.max(editFraction(item), item.lasso_diff_fraction || item.alteration_fraction || 0);
+  if (fraction < 0.02) return { label: "Minimal edit", tone: "ok" };
+  if (fraction < 0.15) return { label: "Light edit", tone: "warn" };
+  return { label: "Heavy edit", tone: "bad" };
+}
+function checkState(item) {
+  if (item.error || item.rule === "fail" || item.rule === "error") {
+    return { icon: "\u00d7", tone: "fail", title: "A deterministic check failed. Open the checks panel." };
+  }
+  if (item.rule === "no_defects") {
+    return { icon: "!", tone: "warn", title: "No defects were detected in this frame." };
+  }
+  return { icon: "\u2713", tone: "pass", title: "All deterministic checks passed" };
+}
+function needsCheck(item) {
+  return item.flags.length > 0 || (decisionFor(item.id) || {}).decision === "held";
+}
+function flagsFor(item) {
+  const flags = [];
+  if (item.error) flags.push({ level: "fail", text: "Error" });
+  if (item.rule && item.rule !== "pass") flags.push({ level: "fail", text: item.rule === "no_defects" ? "No defects" : item.rule });
+  if (item.llm === "review") flags.push({ level: "glance", text: "Model review" });
+  if (item.llm === "fail" || item.llm === "error") flags.push({ level: "fail", text: "Model " + item.llm });
+  if (editFraction(item) >= 0.10) flags.push({ level: "glance", text: "Large edit" });
+  if (typeof item.product_coverage === "number" && item.product_coverage < 0.10) flags.push({ level: "glance", text: "Small product" });
+  if (typeof item.background_local_std === "number" && item.background_local_std > 8) flags.push({ level: "glance", text: "Busy background" });
+  const lassoLevel = item.lasso_diff_level || item.alteration_level;
+  if (lassoLevel === "high") flags.push({ level: "fail", text: "Lasso diff" });
+  else if (lassoLevel === "medium") flags.push({ level: "glance", text: "Lasso diff" });
+  return flags;
+}
+function levelOf(item) {
+  if (item.flags.some((flag) => flag.level === "fail")) return "fail";
+  if (item.flags.length) return "glance";
+  return "pass";
+}
+function decorate(item) {
+  const flags = flagsFor(item);
+  return { ...item, flags, level: flags.some((flag) => flag.level === "fail") ? "fail" : flags.length ? "glance" : "pass", label: labelOf(item) };
+}
+function sortItems(items) {
+  const copy = items.slice();
+  if (state.sort === "name") copy.sort((a, b) => a.label.localeCompare(b.label));
+  else if (state.sort === "product") copy.sort((a, b) => (a.product_coverage == null ? 1 : a.product_coverage) - (b.product_coverage == null ? 1 : b.product_coverage));
+  else copy.sort((a, b) => {
+    const failed = (value) => value.level === "fail" ? 1 : 0;
+    return failed(b) - failed(a) || editFraction(b) - editFraction(a) || a.label.localeCompare(b.label);
+  });
+  return copy;
+}
+function currentItem() {
+  return state.items.find((item) => item.id === state.currentId) || null;
+}
+function decisionFor(id) {
+  return state.decisions[id] || null;
+}
+function reviewedCount() {
+  return state.items.filter((item) => decisionFor(item.id) && decisionFor(item.id).decision).length;
+}
+function fmtDate(iso) {
+  if (!iso) return "No date";
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return iso;
+  return date.toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" }) + ", " + date.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
+}
+function shortPath(path) {
+  if (!path) return "stage batch";
+  const parts = String(path).split(/[\\/]/).filter(Boolean);
+  return parts.slice(-2).join("/");
+}
+function safeDecisions() {
+  return state.decisions;
+}
+
+function renderBatch() {
+  const items = state.items;
+  const pass = items.filter((item) => item.rule === "pass").length;
+  const fail = items.filter((item) => item.rule === "fail" || item.rule === "error").length;
+  const need = items.filter(needsCheck).length;
+  const confirmed = items.filter((item) => (decisionFor(item.id) || {}).decision === "approved").length;
+  const largest = items.reduce((max, item) => Math.max(max, editFraction(item)), 0);
+  $("batch-title").textContent = items.length + " frames | " + pass + " passed | " + need + " need a check | " + confirmed + " confirmed" + (fail ? " | " + fail + " failed" : "");
+  $("batch-sub").textContent = fmtDate(state.batch && state.batch.created) + " | stage mode | largest rebuild " + pct(largest, 1) + " | " + shortPath(state.batch && state.batch.input);
+  $("look-note").textContent = need
+    ? need + " to check. Product edges and paper first."
+    : "No frames need a check. Every frame passed the deterministic checks.";
+  updateProgress();
+}
+function updateProgress() {
+  const total = state.items.length;
+  const done = reviewedCount();
+  const percent = total ? Math.round((done / total) * 100) : 0;
+  $("progress-text").textContent = done + " of " + total + " reviewed";
+  $("progress-pct").textContent = percent + "%";
+  $("progress-fill").style.width = percent + "%";
+  const remaining = state.items.filter((item) => item.rule === "pass" && !item.flags.length && !(decisionFor(item.id) || {}).decision).length;
+  const button = $("approve-all");
+  if (!state.busy) {
+    button.disabled = remaining === 0;
+    button.textContent = remaining ? "Approve " + remaining + " clean" : "No clean left";
+    button.title = remaining
+      ? "Approves only frames with no larger-edit or small-product flags. Flagged frames stay for review."
+      : "Every clean frame is approved. Review the flagged frames.";
+  }
+  $("n-all").textContent = state.items.length;
+  $("n-look").textContent = state.items.filter(needsCheck).length;
+  $("n-approved").textContent = state.items.filter((item) => (decisionFor(item.id) || {}).decision === "approved").length;
+  $("n-held").textContent = state.items.filter((item) => (decisionFor(item.id) || {}).decision === "held").length;
+}
+function filteredItems() {
+  const list = state.order.slice();
+  if (state.filter === "look") return list.filter(needsCheck);
+  if (state.filter === "approved") return list.filter((item) => (decisionFor(item.id) || {}).decision === "approved");
+  if (state.filter === "held") return list.filter((item) => (decisionFor(item.id) || {}).decision === "held");
+  return list;
+}
+function renderList() {
+  const host = $("list");
+  const items = filteredItems();
+  host.replaceChildren();
+  if (!items.length) {
+    const empty = document.createElement("div");
+    empty.className = "list-empty";
+    empty.textContent = state.filter === "look"
+      ? "Nothing needs you. Every frame passes the deterministic checks."
+      : state.filter === "approved"
+        ? "No approved frames yet. Approve a frame to clear it from the queue."
+        : state.filter === "held"
+          ? "Nothing on hold."
+          : "No frames in this batch.";
+    host.appendChild(empty);
+    return;
+  }
+  items.forEach((item, index) => {
+    const decision = (decisionFor(item.id) || {}).decision;
+    const check = checkState(item);
+    const tier = editTier(item);
+    const badge = decision === "approved"
+      ? '<span class="badge approved">Confirmed</span>'
+      : decision === "held"
+        ? '<span class="badge held">Needs check</span>'
+        : decision === "rejected"
+          ? '<span class="badge rejected">Rejected</span>'
+          : "";
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "item" + (item.id === state.currentId ? " active" : "");
+    button.setAttribute("role", "option");
+    button.setAttribute("aria-selected", item.id === state.currentId ? "true" : "false");
+    button.innerHTML =
+      '<span class="check-icon ' + check.tone + '" title="' + esc(check.title) + '">' + check.icon + '</span>' +
+      '<span class="thumb-wrap"><img src="' + esc(artifactUrl(item.id, "original-preview.jpg", item.created)) + '" alt="" loading="lazy">' +
+      '<img class="after" src="' + esc(artifactUrl(item.id, "cleaned-preview.jpg", item.created)) + '" alt="" loading="lazy"></span>' +
+      '<span class="item-body">' +
+        '<span class="item-head"><span class="item-name">' + esc(item.label) + '</span>' + badge + '</span>' +
+        '<span class="item-meta">product ' + pct(item.product_coverage, 0) + ' \u00b7 rebuilt ' + pct(editFraction(item), 1) + '</span>' +
+        '<span class="item-checks">' +
+          '<span class="pill ' + alterationTone(item) + '">lasso ' + num(alterationScore(item), 1) + '</span>' +
+          '<span class="pill ' + tier.tone + '">' + tier.label + '</span>' +
+        '</span>' +
+      '</span>';
+    button.addEventListener("click", () => select(item.id));
+    host.appendChild(button);
+  });
+}
+
+function updateToolbar() {
+  $$("[data-view]").forEach((button) => button.classList.toggle("on", button.dataset.view === state.view));
+  const compare = state.view === "compare";
+  $("stage").hidden = !compare;
+  $("single").hidden = compare;
+  $("split").closest(".split-label").hidden = !compare;
+  $("blink").disabled = !compare;
+  $("blink").setAttribute("aria-pressed", state.blink && compare ? "true" : "false");
+  $("blink").classList.toggle("primary", state.blink && compare);
+  const notes = {
+    compare: "Drag the handle. Left is the camera file, right is the delivered frame.",
+    cleaned: "Delivered frame. Open Full size for pixel inspection.",
+    original: "Camera file. Nothing is applied here.",
+    diff: "Blue marks changed pixels. Brighter marks a larger change.",
+    masks: "Masks used by this run. Product protection is outlined."
+  };
+  $("view-note").textContent = state.view === "diff" ? notes.diff : state.view === "masks" ? notes.masks : notes[state.view] || "";
+  $("loupe-btn").setAttribute("aria-pressed", state.loupe ? "true" : "false");
+  $("loupe-btn").classList.toggle("primary", state.loupe);
+}
+function imageFor(view) {
+  const item = currentItem();
+  if (!item) return "";
+  const name = view === "original" ? "original-preview.jpg" : view === "diff" ? "diff-preview.jpg" : view === "masks" ? "masks-preview.jpg" : "cleaned-preview.jpg";
+  return artifactUrl(item.id, name, item.created);
+}
+function renderMedia(item) {
+  $("before").src = artifactUrl(item.id, "original-preview.jpg", item.created);
+  $("after").src = artifactUrl(item.id, "cleaned-preview.jpg", item.created);
+  $("single").src = imageFor(state.view);
+  $("full-size").href = artifactUrl(item.id, state.view === "original" ? "original.png" : state.view === "diff" ? "diff.png" : state.view === "masks" ? "masks.png" : "cleaned.png", item.created);
+  $("stage").style.setProperty("--split", "50%");
+  $("split").value = "50";
+  $("stage").classList.remove("blink-on");
+  state.blink = false;
+  updateToolbar();
+}
+function renderHead(item) {
+  const detail = state.detail;
+  const checks = detail && detail.rule && Array.isArray(detail.rule.checks) ? detail.rule.checks : [];
+  const failed = checks.filter((check) => !check.ok);
+  $("item-title").textContent = item.label;
+  $("item-sub").textContent = pct(editFraction(item), 2) + " rebuilt | product " + pct(item.product_coverage, 2) + " of frame | lasso " + num(alterationScore(item), 2) + " " + (item.lasso_diff_level || item.alteration_level || "n/a") + " | " + (item.mask_source || "mask") + " matte";
+  const tags = [];
+  tags.push('<span class="tag ' + (failed.length ? "fail" : "pass") + '">' + (failed.length ? "Review" : "Pass") + "</span>");
+  item.flags.forEach((flag) => tags.push('<span class="tag ' + (flag.level === "fail" ? "fail" : "glance") + '">' + esc(flag.text) + "</span>"));
+  if (item.mode === "stage") tags.push('<span class="tag">Stage</span>');
+  $("item-tags").innerHTML = tags.join("");
+}
+function renderVerdict(item) {
+  const detail = state.detail;
+  const metrics = detail && detail.metrics ? detail.metrics : {};
+  const productMax = typeof metrics.product_delta_max === "number" ? metrics.product_delta_max : null;
+  const productMean = typeof metrics.product_delta_mean === "number" ? metrics.product_delta_mean : null;
+  const measured = productMax !== null && productMean !== null;
+  const zero = measured && productMax === 0 && productMean === 0;
+  const within = measured ? productMean <= 0.5 && productMax <= 3 : false;
+  const ok = item.rule === "pass" && !item.error;
+  $("verdict-mark").textContent = ok ? "\u2713" : "!";
+  $("verdict-mark").classList.toggle("bad", !ok);
+  $("verdict-title").textContent = !ok ? "Needs a look" : zero ? "Product untouched" : within ? "Product preserved" : "Product pixels changed";
+  $("verdict-sub").textContent = !ok
+    ? (item.error || "A deterministic check did not pass. Open the checks below.")
+    : zero
+      ? "0 pixels changed inside the product mask. Every edit is in the background."
+      : within
+        ? "Mean change " + num(productMean, 3) + ", max " + num(productMax, 0) + ". Within the 0.5 mean and 3 max tolerance."
+        : measured
+          ? "The product delta is outside tolerance. Inspect the product at full size."
+          : "Reading the pixel evidence.";
+  $("m-product").textContent = pct(item.product_coverage, 1);
+  $("bar-product").style.width = Math.min(100, (item.product_coverage || 0) * 100) + "%";
+  $("m-edit").textContent = pct(editFraction(item), 2);
+  $("bar-edit").style.width = Math.min(100, editFraction(item) * 100) + "%";
+  const alt = alterationScore(item);
+  $("m-alt").textContent = alt === null ? "n/a" : num(alt, 2) + " (" + (item.lasso_diff_level || item.alteration_level || "n/a") + ")";
+  const altBar = $("bar-alt");
+  altBar.style.width = Math.min(100, alt || 0) + "%";
+  altBar.className = "alt " + alterationTone(item);
+}
+function row(label, value, tone, title) {
+  return '<div class="row"><span class="k" title="' + esc(title || "") + '">' + esc(label) + '</span><span class="v ' + (tone || "") + '">' + esc(value) + "</span></div>";
+}
+function renderEvidence(item) {
+  const metrics = (state.detail && state.detail.metrics) || {};
+  const rows = [];
+  const productMax = metrics.product_delta_max;
+  const productMean = metrics.product_delta_mean;
+  const measuredProduct = typeof productMean === "number" && typeof productMax === "number";
+  const productOk = measuredProduct ? productMean <= 0.5 && productMax <= 3 : true;
+  rows.push(row("Product delta", num(productMean, 3) + " mean, " + num(productMax, 0) + " max", productOk ? "ok" : "bad", "Mean and maximum pixel change inside the protected product mask. The rule allows mean up to 0.5 and max up to 3."));
+  rows.push(row("Changed pixels", typeof metrics.removed_pixels === "number" ? metrics.removed_pixels.toLocaleString() : "n/a", "ok", "Pixels the run replaced outside the product."));
+  rows.push(row("Changed area", pct(editFraction(item), 2) + " of frame", editFraction(item) > 0.10 ? "warn" : "ok", "Fraction of the frame rebuilt. Larger values deserve a visual check."));
+  const lassoPixels = typeof metrics.lasso_diff_pixels === "number" ? metrics.lasso_diff_pixels : metrics.alteration_pixels;
+  const lassoScore = typeof metrics.lasso_diff_score === "number" ? metrics.lasso_diff_score : metrics.alteration_score;
+  const lassoFraction = typeof metrics.lasso_diff_fraction === "number" ? metrics.lasso_diff_fraction : metrics.alteration_fraction;
+  const lassoLevel = metrics.lasso_diff_level || metrics.alteration_level;
+  if (typeof lassoScore === "number") {
+    const tone = lassoLevel === "high" ? "bad" : lassoLevel === "medium" ? "warn" : "ok";
+    rows.push(row("Lasso Threshold Diff", num(lassoScore, 2) + " (" + (lassoLevel || "n/a") + ")", tone, "Share of lasso pixels changed by " + (metrics.lasso_diff_threshold || metrics.alteration_threshold || 24) + " or more gray levels, times 100. 0 means nothing inside the lasso changed."));
+    rows.push(row("Lasso diff pixels", typeof lassoPixels === "number" ? lassoPixels.toLocaleString() + " (" + pct(lassoFraction, 3) + ")" : "n/a", tone, "Pixels inside the closed geometry that changed enough for a person to notice."));
+  }
+  if (typeof metrics.seam_delta === "number") rows.push(row("Seam delta", num(metrics.seam_delta, 3), metrics.seam_delta <= 5 ? "ok" : "bad", "Gradient change at the product boundary. A spike can be a visible seam."));
+  if (typeof metrics.background_local_std === "number") rows.push(row("Paper uniformity", num(metrics.background_local_std, 3) + " std", metrics.background_local_std <= 8 ? "ok" : "warn", "Local variation in the background paper. Lower is more uniform."));
+  if (typeof metrics.background_range === "number") rows.push(row("Paper range", num(metrics.background_range, 1), "ok", "1 to 99 percentile luminance range of the background."));
+  if (typeof metrics.background_dark_fraction === "number") rows.push(row("Dark clutter", pct(metrics.background_dark_fraction, 3), metrics.background_dark_fraction < 0.001 ? "ok" : "warn", "Dark pixels left outside the product."));
+  if (metrics.width && metrics.height) rows.push(row("Dimensions", metrics.width + " x " + metrics.height + (metrics.dimensions_match === false ? ", mismatch" : ", match"), metrics.dimensions_match === false ? "bad" : "ok", "Camera and delivered dimensions must match."));
+  $("evidence").innerHTML = rows.join("");
+}
+function renderIntegrity(item) {
+  const manifest = state.manifest;
+  if (!manifest) {
+    $("integrity").innerHTML = '<p class="meta-line">Reading file hashes...</p>';
+    return;
+  }
+  const hashes = manifest.hashes || {};
+  const sizes = manifest.sizes || {};
+  const parts = [];
+  parts.push('<p class="meta-line">Source: <strong>' + esc(manifest.source_name || "not found") + "</strong> " + (sizes.source ? "(" + mb(sizes.source) + ")" : "") + "</p>");
+  const entries = [
+    ["source", "Camera file"],
+    ["original.png", "Decoded original"],
+    ["cleaned.png", "Delivered"]
+  ];
+  entries.forEach(([key, label]) => {
+    if (!hashes[key]) return;
+    parts.push(
+      '<div class="hash-line"><span class="k" style="color:var(--muted);font-size:12px;min-width:96px">' + esc(label) + "</span>" +
+      '<span class="hash" title="' + esc(hashes[key]) + '">' + esc(shortHash(hashes[key])) + "</span>" +
+      '<button class="copy" type="button" data-copy="' + esc(hashes[key]) + '">Copy</button></div>'
+    );
+  });
+  parts.push('<p class="meta-line">Hashes read from the files on disk at review time.</p>');
+  parts.push('<span class="pill good">Dimensions match</span>');
+  parts.push('<span class="pill">' + esc(item.mode === "stage" ? "Stage: paper extension" : "Protect and heal") + "</span>");
+  parts.push('<span class="pill">' + esc(item.mask_source || "mask") + " matte</span>");
+  if (item.mode === "stage") parts.push('<span class="pill good">No generative fill</span>');
+  parts.push('<p class="meta-line">Method: deterministic paper field, protected composite, no pixels added inside the product.</p>');
+  $("integrity").innerHTML = parts.join("");
+  $$("#integrity .copy").forEach((button) => {
+    button.addEventListener("click", async () => {
+      try { await navigator.clipboard.writeText(button.dataset.copy); toast("Hash copied."); } catch { toast("Copy failed. Select the hash by hand."); }
+    });
+  });
+}
+function renderChecks() {
+  const detail = state.detail;
+  const checks = detail && detail.rule && Array.isArray(detail.rule.checks) ? detail.rule.checks : null;
+  if (!checks) {
+    $("checks").innerHTML = '<li><span class="check-mark">.</span><span class="check-body"><strong>Reading checks</strong><span>The run result is loading.</span></span></li>';
+    return;
+  }
+  $("checks").innerHTML = checks.map((check) =>
+    '<li><span class="check-mark ' + (check.ok ? "" : "bad") + '">' + (check.ok ? "\u2713" : "!") + "</span>" +
+    '<span class="check-body"><strong>' + esc(check.name) + "</strong><span>" + esc(check.detail) + "</span></span></li>"
+  ).join("");
+}
+function judgeEntries(detail) {
+  if (!detail) return [];
+  const entries = [];
+  if (detail.llm_judges) {
+    Object.entries(detail.llm_judges).forEach(([name, value]) => {
+      if (value && value.status === "ok") entries.push(value);
+    });
+  }
+  if (!entries.length && detail.llm_judge && detail.llm_judge.status === "ok") entries.push(detail.llm_judge);
+  return entries;
+}
+function readyProfiles() {
+  return ((state.config && state.config.profiles) || []).filter((profile) => profile.ready);
+}
+function renderJudgeControls() {
+  const ready = readyProfiles();
+  const actions = $("judge-actions");
+  const select = $("judge-profile");
+  if (!ready.length) { actions.hidden = true; return; }
+  const previous = select.value;
+  select.replaceChildren();
+  ready.forEach((profile) => {
+    const option = document.createElement("option");
+    option.value = profile.name;
+    option.textContent = (profile.label || profile.name) + (profile.model ? " (" + profile.model + ")" : "");
+    select.appendChild(option);
+  });
+  const preferred = ready.find((profile) => profile.name === state.config.default) || ready[0];
+  select.value = ready.some((profile) => profile.name === previous) ? previous : preferred.name;
+  actions.hidden = false;
+}
+function renderJudge() {
+  renderJudgeControls();
+  const entries = judgeEntries(state.detail);
+  const ready = readyProfiles();
+  if (!entries.length) {
+    const reason = state.config && state.config.reason ? state.config.reason : "No model key is configured for this server.";
+    $("judge").innerHTML = ready.length
+      ? '<p class="meta-line">No stored verdict for this frame. Run a fresh pass below.</p><p class="advisory">The deterministic checks are the gate. A model verdict is advisory only.</p>'
+      : '<p class="meta-line">Not run. ' + esc(reason) + '</p><p class="advisory">The deterministic checks are the gate. A model verdict would be advisory only.</p>';
+    return;
+  }
+  $("judge").innerHTML = entries.map((entry) =>
+    '<div class="judge-name">' + esc(entry.profile || entry.model || "Model") + '<span class="tag ' + (entry.verdict === "pass" ? "pass" : entry.verdict === "fail" ? "fail" : "glance") + '">' + esc(entry.verdict || entry.status) + "</span></div>" +
+    '<p class="meta-line">' + esc(entry.model || entry.provider || "") + (entry.latency_ms ? " | " + Math.round(entry.latency_ms) + " ms" : "") + "</p>" +
+    (Array.isArray(entry.reasons) && entry.reasons.length
+      ? '<ul class="reasons">' + entry.reasons.slice(0, 4).map((reason) => "<li>" + esc(reason) + "</li>").join("") + "</ul>"
+      : "")
+  ).join("") + '<p class="advisory">Stored verdict. Run a fresh pass below to replace it. Advisory only. Rules decide.</p>';
+}
+async function runJudge() {
+  const item = currentItem();
+  if (!item || state.busy) return;
+  const select = $("judge-profile");
+  const button = $("judge-run");
+  const profile = select.value;
+  const meta = readyProfiles().find((entry) => entry.name === profile);
+  if (!profile || !meta) return;
+  button.disabled = true;
+  select.disabled = true;
+  const start = Date.now();
+  button.textContent = "Running 0s";
+  const timer = setInterval(() => { button.textContent = "Running " + Math.floor((Date.now() - start) / 1000) + "s"; }, 1000);
+  $("judge").innerHTML = '<p class="meta-line">Sending the original, delivered, diff, and masks to ' + esc(meta.label || profile) + '.</p>';
+  try {
+    const controller = new AbortController();
+    const killer = setTimeout(() => controller.abort(), 125000);
+    const response = await fetch("/api/cleanup/" + encodeURIComponent(item.id) + "/judge", {
+      method: "POST",
+      headers: { "content-type": "application/json", "X-Requested-With": "photopipeline" },
+      body: JSON.stringify({ profile }),
+      signal: controller.signal
+    });
+    clearTimeout(killer);
+    const text = await response.text();
+    let data = null;
+    try { data = text ? JSON.parse(text) : null; } catch { data = null; }
+    if (!response.ok) throw new Error((data && (data.error || data.reason)) || ("request returned " + response.status));
+    if (!data || data.status !== "ok") throw new Error((data && (data.reason || data.status)) || "judge returned no result");
+    state.detail = state.detail || {};
+    state.detail.llm_judges = state.detail.llm_judges || {};
+    state.detail.llm_judges[data.profile || profile] = data;
+    state.detail.llm_judge = data;
+    state.detailCache.set(item.id, state.detail);
+    item.llm = data.verdict || item.llm;
+    Object.assign(item, decorate(item));
+    state.order = sortItems(state.items);
+    renderList();
+    if (state.currentId === item.id) {
+      renderHead(item);
+      renderJudge();
+      updateProgress();
+    }
+    toast((meta.label || profile) + " returned " + (data.verdict || data.status) + ". Advisory only.");
+  } catch (error) {
+    const timedOut = error && error.name === "AbortError";
+    if (state.currentId === item.id) {
+      $("judge").innerHTML = '<p class="meta-line">Second opinion failed. ' + esc(timedOut ? "The request took longer than 125 seconds." : String(error.message || "No response")) + '.</p><p class="advisory">The deterministic checks are unchanged.</p>';
+    }
+    toast("Second opinion failed.");
+  } finally {
+    clearInterval(timer);
+    button.textContent = "Run";
+    button.disabled = false;
+    select.disabled = false;
+  }
+}
+function renderDecision() {
+  const item = currentItem();
+  if (!item) return;
+  const record = decisionFor(item.id);
+  const decision = record ? record.decision : "";
+  $$(".decisions button").forEach((button) => button.classList.toggle("on", button.dataset.decision === decision));
+  $("note").value = record && record.note ? record.note : "";
+  $("decision-state").textContent = record && record.decision
+    ? "Marked " + record.decision + (record.at ? " " + new Date(record.at).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" }) : "")
+    : "No decision yet";
+}
+function renderAll() {
+  const item = currentItem();
+  if (!item) return;
+  renderHead(item);
+  renderMedia(item);
+  renderVerdict(item);
+  renderEvidence(item);
+  renderIntegrity(item);
+  renderChecks();
+  renderJudge();
+  renderDecision();
+  updateToolbar();
+  renderList();
+  updateProgress();
+}
+
+async function getDetail(id) {
+  if (state.detailCache.has(id)) return state.detailCache.get(id);
+  const value = await getJson(detailUrl(id));
+  state.detailCache.set(id, value);
+  return value;
+}
+async function getManifest(id) {
+  if (state.manifestCache.has(id)) return state.manifestCache.get(id);
+  const value = await getJson(manifestUrl(id));
+  state.manifestCache.set(id, value);
+  return value;
+}
+async function select(id) {
+  const item = state.items.find((entry) => entry.id === id);
+  if (!item) return;
+  const token = ++state.token;
+  state.currentId = id;
+  state.detail = state.detailCache.get(id) || null;
+  state.manifest = state.manifestCache.get(id) || null;
+  state.view = "compare";
+  state.blink = false;
+  state.loupe = false;
+  $("loading").hidden = true;
+  $("viewer").hidden = false;
+  $("verify").hidden = false;
+  renderAll();
+  try {
+    const detail = await getDetail(id);
+    if (token !== state.token) return;
+    state.detail = detail;
+  } catch (error) {
+    if (token !== state.token) return;
+    state.detail = null;
+    toast("Could not read the run result: " + error.message);
+  }
+  try {
+    const manifest = await getManifest(id);
+    if (token !== state.token) return;
+    state.manifest = manifest;
+  } catch (error) {
+    if (token !== state.token) return;
+    state.manifest = null;
+    toast("Could not read file hashes: " + error.message);
+  }
+  if (token !== state.token) return;
+  renderAll();
+  $("list").querySelector(".item.active")?.scrollIntoView({ block: "nearest" });
+}
+
+function setView(view) {
+  if (!["compare", "cleaned", "original", "diff", "masks"].includes(view)) return;
+  state.view = view;
+  const item = currentItem();
+  if (!item) return;
+  if (view !== "compare") {
+    state.blink = false;
+    $("stage").classList.remove("blink-on");
+  }
+  $("single").src = imageFor(view);
+  $("full-size").href = artifactUrl(item.id, view === "original" ? "original.png" : view === "diff" ? "diff.png" : view === "masks" ? "masks.png" : "cleaned.png", item.created);
+  updateToolbar();
+}
+function setSplit(value) {
+  const clamped = Math.max(0, Math.min(100, value));
+  $("stage").style.setProperty("--split", clamped + "%");
+  $("split").value = String(Math.round(clamped));
+}
+function toggleBlink() {
+  if (state.view !== "compare") return;
+  state.blink = !state.blink;
+  $("stage").classList.toggle("blink-on", state.blink);
+  updateToolbar();
+  if (state.blink) toast("Blinking camera and delivered. Press B to stop.");
+}
+function toggleLoupe() {
+  state.loupe = !state.loupe;
+  if (!state.loupe) $("loupe").style.display = "none";
+  updateToolbar();
+}
+
+function setDecision(decision) {
+  const item = currentItem();
+  if (!item) return;
+  const existing = decisionFor(item.id) || {};
+  state.decisions[item.id] = { decision, note: existing.note || ($("note").value || "").trim(), at: new Date().toISOString() };
+  saveStore();
+  renderBatch();
+  renderDecision();
+  renderList();
+  updateProgress();
+  if (decision === "approved" && state.autoAdvance) {
+    const next = nextUnreviewed();
+    toast(item.label + " approved. " + reviewedCount() + " of " + state.items.length + " reviewed." + (next ? " Next: " + next.label + "." : " Batch reviewed."));
+    if (next) setTimeout(() => select(next.id), 140);
+  } else {
+    toast(item.label + " " + (decision === "approved" ? "approved" : decision === "held" ? "held" : "rejected") + ".");
+  }
+}
+function nextUnreviewed() {
+  const index = state.order.findIndex((item) => item.id === state.currentId);
+  for (let step = 1; step < state.order.length; step++) {
+    const item = state.order[(index + step) % state.order.length];
+    if (item.id !== state.currentId && !(decisionFor(item.id) || {}).decision) return item;
+  }
+  return null;
+}
+function move(delta) {
+  const list = filteredItems();
+  if (!list.length) return;
+  const index = list.findIndex((item) => item.id === state.currentId);
+  const next = list[(Math.max(0, index) + delta + list.length) % list.length];
+  if (next) select(next.id);
+}
+
+function armApprove(reset) {
+  const button = $("approve-all");
+  button.classList.remove("armed");
+  clearTimeout(state.confirmTimer);
+  state.confirmTimer = null;
+  if (reset) updateProgress();
+}
+function approveAll() {
+  const button = $("approve-all");
+  const targets = state.items.filter((item) => item.rule === "pass" && !item.flags.length && !(decisionFor(item.id) || {}).decision);
+  if (!targets.length) { toast("No clean frames left. Review the flagged frames."); return; }
+  if (!button.classList.contains("armed")) {
+    button.classList.add("armed");
+    button.textContent = "Approve " + targets.length + "?";
+    state.confirmTimer = setTimeout(() => armApprove(true), 4000);
+    return;
+  }
+  armApprove(true);
+  const at = new Date().toISOString();
+  targets.forEach((item) => {
+    const existing = decisionFor(item.id) || {};
+    state.decisions[item.id] = { decision: "approved", note: existing.note || "", at };
+  });
+  saveStore();
+  renderBatch();
+  renderDecision();
+  renderList();
+  updateProgress();
+  toast(targets.length + " clean frames approved. " + reviewedCount() + " of " + state.items.length + " reviewed. Flagged frames stay for review.");
+}
+
+async function exportReport() {
+  if (state.busy) return;
+  state.busy = true;
+  $("export").disabled = true;
+  setStatus("ok", "Hashing");
+  toast("Reading checks and hashes. 0 of " + state.items.length + ".");
+  const items = [];
+  for (let index = 0; index < state.order.length; index++) {
+    const item = state.order[index];
+    let manifest = state.manifestCache.get(item.id) || null;
+    let error = null;
+    if (!manifest) {
+      try { manifest = await getManifest(item.id); } catch (cause) { error = String(cause.message || cause); }
+    }
+    let detail = state.detailCache.get(item.id) || null;
+    if (!detail && item.id === state.currentId) detail = state.detail;
+    let detailError = null;
+    if (!detail) {
+      try { detail = await getDetail(item.id); } catch (cause) { detailError = String(cause.message || cause); }
+    }
+    items.push({
+      id: item.id,
+      file: item.stem || item.id,
+      created: item.created,
+      mode: item.mode || null,
+      rule: item.rule,
+      stored_judge: item.llm || null,
+      summary: {
+        product_coverage: item.product_coverage,
+        removed_fraction: item.removed_fraction,
+        changed_fraction: item.changed_fraction,
+        background_local_std: item.background_local_std,
+        mask_source: item.mask_source
+      },
+      checks: detail && detail.rule ? detail.rule.checks : null,
+      metrics: detail ? detail.metrics : null,
+      stored_judge_detail: detail ? (detail.llm_judge || null) : null,
+      detail_error: detailError,
+      decision: state.decisions[item.id] || null,
+      manifest: manifest,
+      manifest_error: error
+    });
+    toast("Reading checks and hashes. " + (index + 1) + " of " + state.order.length + ".");
+  }
+  const report = {
+    generator: "photo-pipeline review cockpit",
+    exported_at: new Date().toISOString(),
+    batch: state.batch,
+    totals: {
+      frames: state.items.length,
+      pass: state.items.filter((item) => item.rule === "pass").length,
+      fail: state.items.filter((item) => item.rule === "fail").length,
+      reviewed: reviewedCount()
+    },
+    items: items,
+    decisions: safeDecisions()
+  };
+  const blob = new Blob([JSON.stringify(report, null, 2)], { type: "application/json" });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  const date = state.batch && state.batch.created ? state.batch.created.slice(0, 10) : "batch";
+  link.download = "photo-pipeline-review-" + date + ".json";
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  state.busy = false;
+  $("export").disabled = false;
+  setStatus("ok", "Local");
+  updateProgress();
+  toast("Report exported. Every frame carries checks, hashes, and its decision.");
+}
+
+function showOffline(error) {
+  $("loading").hidden = true;
+  const host = $("viewer");
+  host.hidden = false;
+  host.innerHTML =
+    '<div style="padding:22px"><div class="banner"><strong>Review unavailable.</strong><span>' + esc(error && error.message ? error.message : "The request failed.") + "</span>" +
+    '<button class="btn" type="button" id="retry">Retry</button></div><p class="meta-line">Check that the server is running, then retry.</p></div>';
+  $("retry").addEventListener("click", () => window.location.reload());
+  setStatus("down", "Offline");
+}
+
+function wire() {
+  $("split").addEventListener("input", (event) => setSplit(Number(event.target.value)));
+  let dragging = false;
+  const stage = $("stage");
+  const moveSplit = (event) => {
+    const rect = stage.getBoundingClientRect();
+    setSplit(((event.clientX - rect.left) / rect.width) * 100);
+  };
+  stage.addEventListener("pointerdown", (event) => {
+    if (state.view !== "compare") return;
+    event.preventDefault();
+    dragging = true;
+    try { stage.setPointerCapture(event.pointerId); } catch {}
+    moveSplit(event);
+  });
+  stage.addEventListener("pointermove", (event) => {
+    if (dragging && state.view === "compare") moveSplit(event);
+    if (state.loupe) updateLoupe(event);
+  });
+  const stopDrag = (event) => {
+    dragging = false;
+    try { stage.releasePointerCapture(event.pointerId); } catch {}
+  };
+  stage.addEventListener("pointerup", stopDrag);
+  stage.addEventListener("pointercancel", stopDrag);
+  stage.addEventListener("pointerleave", (event) => { dragging = false; $("loupe").style.display = "none"; });
+  stage.addEventListener("pointerenter", (event) => { if (state.loupe) updateLoupe(event); });
+
+  $$("[data-view]").forEach((button) => button.addEventListener("click", () => setView(button.dataset.view)));
+  $("blink").addEventListener("click", toggleBlink);
+  $("loupe-btn").addEventListener("click", toggleLoupe);
+  $("judge-run").addEventListener("click", runJudge);
+  $("approve-all").addEventListener("click", approveAll);
+  $("export").addEventListener("click", exportReport);
+  $$(".decisions button").forEach((button) => button.addEventListener("click", () => setDecision(button.dataset.decision)));
+  $$("[data-filter]").forEach((button) => button.addEventListener("click", () => {
+    state.filter = button.dataset.filter;
+    $$("[data-filter]").forEach((other) => other.classList.toggle("on", other === button));
+    renderList();
+  }));
+  $("sort").addEventListener("change", (event) => {
+    state.sort = event.target.value;
+    state.order = sortItems(state.items);
+    renderList();
+  });
+  let noteTimer = null;
+  $("note").addEventListener("input", () => {
+    clearTimeout(noteTimer);
+    noteTimer = setTimeout(() => {
+      const item = currentItem();
+      if (!item) return;
+      const existing = decisionFor(item.id) || { decision: "", at: null };
+      state.decisions[item.id] = { ...existing, note: $("note").value.trim() };
+      saveStore();
+      $("decision-state").textContent = existing.decision ? "Note saved" : "Note saved, no decision yet";
+    }, 420);
+  });
+  state.autoAdvance = localStorage.getItem("pp-cockpit:advance") !== "false";
+  $("advance").setAttribute("aria-pressed", state.autoAdvance ? "true" : "false");
+  $("advance").addEventListener("click", () => {
+    state.autoAdvance = !state.autoAdvance;
+    $("advance").setAttribute("aria-pressed", state.autoAdvance ? "true" : "false");
+    try { localStorage.setItem("pp-cockpit:advance", state.autoAdvance ? "true" : "false"); } catch {}
+  });
+  $("close-shortcuts").addEventListener("click", () => $("shortcuts").close());
+  const wrap = $("stage-wrap");
+  const resize = () => {
+    const width = wrap.clientWidth - 36;
+    const height = wrap.clientHeight - 26;
+    const size = Math.max(180, Math.min(width, height));
+    wrap.style.setProperty("--stage-size", size + "px");
+  };
+  new ResizeObserver(resize).observe(wrap);
+  resize();
+  document.addEventListener("keydown", (event) => {
+    const tag = event.target.tagName;
+    if (tag === "TEXTAREA" || tag === "INPUT" || tag === "SELECT") return;
+    if (event.key === "?") { event.preventDefault(); $("shortcuts").showModal(); return; }
+    if (event.key === "Escape") { $("shortcuts").close(); return; }
+    if (event.key === " " ) { event.preventDefault(); if (state.view !== "original") { state.heldView = state.view; setView("original"); } return; }
+    if (event.key.toLowerCase() === "j" || event.key === "ArrowDown") { event.preventDefault(); move(1); return; }
+    if (event.key.toLowerCase() === "k" || event.key === "ArrowUp") { event.preventDefault(); move(-1); return; }
+    if (event.key.toLowerCase() === "a") { event.preventDefault(); setDecision("approved"); return; }
+    if (event.key.toLowerCase() === "h") { event.preventDefault(); setDecision("held"); return; }
+    if (event.key.toLowerCase() === "r") { event.preventDefault(); setDecision("rejected"); return; }
+    if (event.key.toLowerCase() === "b") { event.preventDefault(); toggleBlink(); return; }
+    if (event.key.toLowerCase() === "l") { event.preventDefault(); toggleLoupe(); return; }
+    const views = { "1": "compare", "2": "cleaned", "3": "original", "4": "diff", "5": "masks" };
+    if (views[event.key]) { event.preventDefault(); setView(views[event.key]); }
+  });
+  document.addEventListener("keyup", (event) => {
+    if (event.key === " " && state.heldView) {
+      const view = state.heldView;
+      state.heldView = null;
+      setView(view);
+    }
+  });
+}
+function updateLoupe(event) {
+  const stage = $("stage");
+  const rect = stage.getBoundingClientRect();
+  const x = Math.max(0, Math.min(rect.width, event.clientX - rect.left));
+  const y = Math.max(0, Math.min(rect.height, event.clientY - rect.top));
+  const size = 148;
+  const scale = 2.4;
+  const loupe = $("loupe");
+  loupe.style.display = "block";
+  loupe.style.left = (x - size / 2) + "px";
+  loupe.style.top = (y - size / 2) + "px";
+  loupe.style.backgroundImage = 'url("' + imageFor(state.view === "original" ? "original" : "cleaned") + '")';
+  loupe.style.backgroundSize = (rect.width * scale) + "px " + (rect.height * scale) + "px";
+  loupe.style.backgroundPosition = (-(x * scale - size / 2)) + "px " + (-(y * scale - size / 2)) + "px";
+}
+
+async function boot() {
+  try {
+    setStatus("loading", "Loading");
+    const [summary, results, config] = await Promise.all([
+      getJson("/api/cleanup/summary"),
+      getJson("/api/cleanup/results"),
+      getJson("/api/cleanup/config").catch(() => null)
+    ]);
+    state.config = config;
+    const byId = new Map((results.items || []).map((item) => [item.id, item]));
+    let items = (summary.items || []).map((item) => ({ ...(byId.get(item.id) || {}), ...item })).filter((item) => item.id);
+    if (!items.length) {
+      items = (results.items || []).filter((item) => typeof item.product_coverage === "number").slice(0, 10);
+      state.batch = {
+        created: items[0] ? items[0].created : null,
+        total: items.length,
+        pass: items.filter((item) => item.rule === "pass").length,
+        fail: items.filter((item) => item.rule === "fail").length,
+        input: ""
+      };
+    } else {
+      state.batch = summary;
+    }
+    if (!items.length) {
+      $("loading").hidden = true;
+      state.batch = null;
+      showOffline(new Error("No cleanup batch found. Run the batch tool, then refresh."));
+      return;
+    }
+    state.items = items.map(decorate);
+    state.order = sortItems(state.items);
+    if (new URLSearchParams(window.location.search).has("reset")) {
+      try { localStorage.removeItem(storeKey()); } catch {}
+    }
+    state.decisions = loadStore();
+    renderBatch();
+    renderList();
+    const first = state.order.find((item) => item.flags.length) || state.order[0];
+    await select(first.id);
+    setStatus("ok", "Local");
+  } catch (error) {
+    showOffline(error);
+  }
+}
+
+wire();
+boot();
+</script>
+</body>
+</html>

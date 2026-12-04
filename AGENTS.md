@@ -1,0 +1,252 @@
+# Photo Pipeline — session map (AGENTS.md)
+
+Last mapped: 2026-11-23 (consolidated off the USB drive)
+Canonical source/kit: `%LOCALAPPDATA%\PhotoPipeline\kit`
+Installed copy: `%LOCALAPPDATA%\PhotoPipeline`
+USB backup (no longer required): `I:\`
+Not a git repo (no tree is under version control).
+
+## Read this first
+
+- Edit the **source** at `%LOCALAPPDATA%\PhotoPipeline\kit`. The install root `%LOCALAPPDATA%\PhotoPipeline` is the runtime copy produced by `kit\deploy\update.ps1`; direct edits to the installed `server`/`extension`/`tools` are overwritten on the next update.
+- The Android relay is only a **compiled APK** (`kit\pipeline-relay.apk`, also `kit\server\static\pipeline-relay.apk`). Its Java source (`CanonPtp.java`, `CanonCamera.java`, `UploadService.java`, `MainActivity.java`, `UsbDiagnostics.java`) is **not in the kit or on this machine**. Any fix requires finding or rebuilding that source.
+- Opencode is installed locally at `%LOCALAPPDATA%\PhotoPipeline\opencode\opencode.exe` (added to user PATH). Auth lives at `%USERPROFILE%\.local\share\opencode\auth.json`; config at `%USERPROFILE%\.config\opencode\opencode.jsonc`. An older auth copy remains at `I:\opencode\auth.json` as a USB backup. Never print, copy, or commit these keys.
+- `pipeline-relay.apk` is byte-identical in `kit\`, `kit\server\static\`, and `server\static\` (current 0.2.2 build SHA-256 `DC4AECDC…CBA045C`).
+- `packages\PhotoPipeline-0.2.2.zip` is the downloaded kit archive; `backups\pp-backup-20261123-131059` is the pre-update source/storage backup.
+
+## What it is
+
+Camera → phone → local FastAPI server → automatic cleanup/stage → review → Chrome extension fills the company bulk-imaging page.
+
+- Target camera: Canon EOS Rebel T7 (per README), USB PTP.
+- Phone: Samsung Galaxy S21; PWA intake at `/mobile`, optional Android app "Pipeline Relay".
+- Server: FastAPI on port **8787**, bound to `0.0.0.0`.
+- Review/verification is local. Only the optional LLM judge sends images off-machine.
+
+## Layout (`%LOCALAPPDATA%\PhotoPipeline`)
+
+```
+kit\               SOURCE KIT — edit here
+  server\          FastAPI app + image processing + static pages
+    app.py         routes, upload/storage, page serving (~620 lines, includes /diag)
+    batch.py       BatchStore (items.json) + StageQueue worker
+    stage.py       product/background staging rules and image edits
+    cleanup.py     object masks, defect detection, inpainting, metrics
+    focus.py       subject-aware focus assessment
+    blur.py        Laplacian sharpness score (fast pre-check)
+    judge.py       optional Gemini/DeepSeek/OpenRouter/Ollama/OpenAI judge
+    static\        index.html (Batch Imaging), mobile.html, review.html,
+                   review-cockpit.html, verify.html, sw.js, manifest, icons, APK
+    data\items.json checked-in demo data (stale paths — see Gotchas)
+  deploy\          install.ps1, update.ps1, start-server.ps1, hotkey.ps1, uninstall.ps1
+  extension\       optional Chrome MV3 "Photo Pipeline Filler"
+  tools\           setup, batch runner, synthetic/API/judge tests, audit helpers
+  models\u2net\    offline copy of the rembg U2Net model (~176 MB)
+  python-3.11.9-amd64.exe, RUN-INSTALL.cmd, RUN-UPDATE.cmd, INSTALL.txt, README.md
+  pipeline-relay.apk
+server\            INSTALLED runtime (copied from kit\server)
+extension\         INSTALLED extension (copied from kit\extension)
+tools\             INSTALLED tools (copied from kit\tools)
+venv\              installed Python env (source/dev uses kit\.venv)
+storage\ data\ cleanup\ chrome\   live frames, items, staged artifacts, Chrome profile
+opencode\          local opencode.exe + opencode.json (auth/config stay under %USERPROFILE%)
+packages\          PhotoPipeline-0.2.2.zip
+backups\           pp-backup-20261123-131059 (pre-update source + installed data)
+start-server.ps1, server-start.bat, hotkey.ps1, uninstall.ps1
+AGENTS.md
+```
+
+`kit\README.md` mentions `android/` and `docs/`, but neither directory exists. README's "phone relay documented, not yet packaged" is stale: an APK now exists, but its source was never added.
+
+## Run / install / update
+
+**Install on Windows (source kit):**
+
+```
+%LOCALAPPDATA%\PhotoPipeline\kit\RUN-INSTALL.cmd
+# or: powershell -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\PhotoPipeline\kit\deploy\install.ps1"
+```
+
+`install.ps1` run from `kit\deploy` targets the parent `%LOCALAPPDATA%\PhotoPipeline`. It refuses to overwrite existing photos/data unless `-Force`. After the first install, use `update.ps1`.
+
+Installer behavior (`kit\deploy\install.ps1`):
+- Installs to `%LOCALAPPDATA%\PhotoPipeline`.
+- Creates `venv\` (installed) and installs `kit\server\requirements.txt` + optional cleanup deps.
+- Copies `kit\server`, `kit\extension`, `kit\tools`; copies `start-server.ps1`, `uninstall.ps1`, `hotkey.ps1`.
+- Removes `server\storage` from the copy, creates/keeps `%LOCALAPPDATA%\PhotoPipeline\storage`.
+- Copies `kit\models\u2net\u2net.onnx` to `%USERPROFILE%\.rembg\models\u2net\`.
+- Adds desktop shortcut "Batch Imaging", startup VBS entries, and private-network firewall rule for TCP 8787.
+- Writes `.installed` (currently version `0.2.2`).
+
+**Update (preserves storage/cleanup/data/chrome profile):**
+
+```
+%LOCALAPPDATA%\PhotoPipeline\kit\RUN-UPDATE.cmd
+# or: powershell -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\PhotoPipeline\kit\deploy\update.ps1"
+```
+
+Use the kit copy, not `%LOCALAPPDATA%\PhotoPipeline\update.ps1`: the install-root copy computes its repo from the wrong parent.
+
+**Start the installed server:**
+
+```
+%LOCALAPPDATA%\PhotoPipeline\server-start.bat
+# or: powershell -ExecutionPolicy Bypass -File %LOCALAPPDATA%\PhotoPipeline\start-server.ps1
+```
+
+Both set `PIPELINE_STORAGE=%LOCALAPPDATA%\PhotoPipeline\storage`, `PIPELINE_CLEANUP_ROOT=...\cleanup`, `PORT=8787`, then run uvicorn from `...\server`. The installer's login VBS runs `start-server.ps1`; the uninstall hotkey is **Ctrl+Alt+Shift+X** (`hotkey.ps1`).
+
+**Opencode (local):** `%LOCALAPPDATA%\PhotoPipeline\opencode\opencode.exe`. The folder was added to the user PATH, so a new terminal can run `opencode`. Auth/config live at `%USERPROFILE%\.local\share\opencode\auth.json` and `%USERPROFILE%\.config\opencode\opencode.jsonc`. If the current session was launched from `I:\opencode`, it ends when the USB is removed; relaunch the local exe first.
+
+**Run from source (dev):** from `%LOCALAPPDATA%\PhotoPipeline\kit`:
+
+```
+python -m venv .venv
+.venv\Scripts\python -m pip install -r server\requirements.txt
+.venv\Scripts\python -m uvicorn app:app --app-dir server --host 0.0.0.0 --port 8787
+```
+
+Note the naming mismatch: source/dev uses `.venv`; the installed tree uses `venv`. `tools\play.ps1` and `tools\setup-windows.ps1` assume `.venv` and hard-code a `C:\Users\Joe\...` launcher/auth path — do not trust those paths here.
+
+**Tests:** `tools\smoke_test.py`, `tools\test_api.py`, `tools\test_judge.py` (run with the venv Python).
+
+**URLs:** `/` = Batch Imaging, `/mobile` = phone intake PWA, `/review` = cockpit, `/review-classic`, `/verify`, `/app` = APK download, `/health`, `/api/info`.
+
+## Configuration (env vars)
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `PORT` | 8787 | HTTP port |
+| `PIPELINE_STORAGE` | `server\storage` | uploaded frames |
+| `PIPELINE_DATA_ROOT` | `STORAGE.parent\data` | `items.json` |
+| `PIPELINE_CLEANUP_ROOT` | `server\..\cleanup` | staged artifacts |
+| `PIPELINE_BLUR_THRESHOLD` | 100 | retake cutoff |
+| `PIPELINE_TOKEN` | empty | if set, `/upload` requires `X-Pipeline-Token` |
+| `PIPELINE_JUDGE_PROFILE` / `_PROVIDER` | first ready profile | default judge |
+| `PIPELINE_GEMINI_*`, `PIPELINE_DEEPSEEK_*`, `PIPELINE_OPENROUTER_*`, `PIPELINE_OLLAMA_*`, `PIPELINE_OPENAI_*` | — | judge models/URLs/keys |
+
+Important: `server\app.py:21-29` computes storage/data/cleanup defaults from its own directory. The installed launchers override them to the **install root** via env. If you start uvicorn manually from `...\PhotoPipeline\server` without those env vars, it uses `server\storage` and `server\data` instead — that is how the stray files in the installed `server\storage` / `server\data` likely appeared.
+
+## Data flow
+
+1. `POST /upload` (`app.py:137`) writes a timestamped file into `STORAGE` (UTC stamp), computes sharpness (`blur.py`) and focus (`focus.py`), caches the record, then, if an active barcode exists, adds a frame to `BatchStore` and submits a stage job.
+2. `BatchStore` (`batch.py:52`) persists `items.json` atomically. Frame IDs are `0001`-style; decisions are `approved|rejected|held|""`. Approval is refused unless stage status is `done`, the rule verdict is `pass`, and the hard gate did not fail.
+3. `StageQueue` (`batch.py:264`) is a daemon thread. `_stage` runs `stage.py:stage_image` (`stage.py:553`), writes artifacts and `result.json` to `CLEANUP_ROOT\<stage_id>`, then updates the frame stage. Jobs whose frames were still queued are resumed at startup (`QUEUE.resume()` in `app.py:37`).
+4. Review pages read `result.json` + artifacts; `/verify` and the cockpit show hashes/metrics/checks; decisions are written back through the item endpoints.
+5. The Chrome extension (`extension\background.js`) reads `/api/items` + `/api/items/{barcode}/manifest`, fetches image bytes, and injects approved staged images into `https://np.swedemom.com/hub/Account/BulkImagingPage*`. It never submits.
+
+## HTTP surface (`server\app.py`)
+
+- `GET /health`, `GET /api/info`
+- `POST /upload` — multipart `file`, optional form `barcode`; also `X-Pipeline-Token`, `X-Pipeline-Barcode`
+- `GET /api/photos` — raw uploads with sharpness/focus
+- `GET /api/items`, `GET /api/items/{barcode}`
+- `POST /api/items/active` (`{"barcode": ...}`), `POST /api/items/active/clear`
+- `POST /api/items/{barcode}/frames/{frame_id}/decision` (`{"decision":"approved|rejected|held","note":...}`)
+- `POST /api/items/{barcode}/frames/{frame_id}/restage`
+- `GET /api/items/{barcode}/manifest`
+- `GET /photos/{name}`
+- `GET /api/cleanup/config|summary|results`, `GET /api/cleanup/{id}`, `GET /api/cleanup/{id}/manifest`, `POST /api/cleanup/{id}/judge` (requires header `X-Requested-With: photopipeline`)
+- `GET /cleanup/{id}/{artifact}`
+- Pages: `/review`, `/review-classic`, `/verify`, `/mobile`, `/sw.js`, `/mobile.webmanifest`, `/app`, then static mount at `/`.
+
+There is no auth on reads or decisions. Only `/upload` honors `PIPELINE_TOKEN`; the judge endpoint trusts a custom header. Keep it on LAN/Tailscale.
+
+## Android relay ("Pipeline Relay")
+
+Decoded from the APK (binary only):
+
+- Package `com.photopipeline.relay`; current kit APK versionName `0.2.2` (versionCode 4); minSdk 26, targetSdk/compileSdk 35; `usesCleartextTraffic=true`. The earlier 0.2.0 (code 2) APK had the bad USB filter.
+- Classes: `MainActivity`, `CanonCamera`, `CanonPtp`, `UploadService`, `BootReceiver`, `UsbDiagnostics`.
+- 0.2.2 adds USB diagnostics UI: "USB diagnostics (list all devices)", "Share USB diagnostics", "Send USB diagnostics to PC". The last one POSTs text to `/diag` with header `X-Diag-Name`; the server writes it to `server\diag\<UTC-stamp>_<name>`. Same signing cert as 0.2.0 (SHA-1 thumbprint `74ABC1CC…854E`), so it installs over the old app.
+- Permissions: INTERNET, READ_MEDIA_IMAGES, READ_MEDIA_VISUAL_USER_SELECTED, READ_EXTERNAL_STORAGE (≤32), WRITE_EXTERNAL_STORAGE (≤28), POST_NOTIFICATIONS, FOREGROUND_SERVICE(+DATA_SYNC), RECEIVE_BOOT_COMPLETED.
+- `uses-feature android.hardware.usb.host` with `required="false"` (so it also installs on non-OTG phones).
+- `UploadService.DEFAULT_SERVER = "http://100.67.69.72:8787"` (hard-coded; looks like a Tailscale address). The UI also has a server field and active-barcode override.
+- `CanonPtp.CANON_VENDOR = 1193` = **0x04A9 (Canon)**. Supported PTP ops: OpenSession 0x1002, CloseSession, GetDeviceInfo 0x1001, GetStorageIDs 0x1004, GetObjectHandles 0x1007, GetObjectInfo 0x1008, GetObject 0x1009; max object 120 MiB.
+- Flow: `CanonCamera.findCanon` enumerates `UsbManager.getDeviceList()`, opens the Canon device, requests USB permission (`com.photopipeline.relay.USB_PERMISSION`), `CanonPtp` opens a session, lists storage/object handles, downloads newest JPEGs to `DCIM/PipelineCamera`, tracks imported keys in SharedPreferences (`cam_imported`, `cam_baseline`, `cam_force`), then `UploadService` POSTs multipart to `/upload` with optional barcode, retrying; it also watches the phone library and handles `SEND`/`SEND_MULTIPLE` shares.
+- Fallbacks in the UI: phone camera, gallery picker, Wi-Fi Canon Camera Connect, qDslrDashboard. The APK is served at `/app`.
+
+## Current issue: camera → phone USB import
+
+**Symptom:** phone→server uploads work; Canon camera→phone does not. Cable and camera are reported good.
+
+**Status (2026-11-23 13:12):** the kit now contains the 0.2.2 (versionCode 4) APK, which **fixes the USB attach filter** (`vendor-id="1193"`) and adds USB diagnostics. The server is running that code and `/app` serves the new APK. The phone must actually install 0.2.2 code 4; an old installed app keeps the old behavior.
+
+**Original 0.2.0 defect (now fixed):** `res/xml/device_filter.xml` was `<usb-device vendor-id="1129">` = **0x0469** while `CanonPtp.CANON_VENDOR` is **1193 = 0x04A9**. That filter could never auto-launch the app for a Canon. Verify every rebuilt APK, not just the source file.
+
+**Use the new diagnostics first if import still fails on 0.2.2:**
+
+1. Plug in the camera, open Pipeline Relay, tap "USB diagnostics (list all devices)".
+2. Tap "Send USB diagnostics to PC" (or Share). The server writes the text to `%LOCALAPPDATA%\PhotoPipeline\server\diag\<UTC>_<name>`.
+3. Read the summary keys: `canon_present`, `expected_canon_vendor`, `interfaces`, `endpoints`, `hasPermission`, and the list of devices/vendor IDs.
+   - "No USB devices enumerated at all" → phone is not acting as host, or the cable is charge-only.
+   - Devices present but no 0x04A9 → camera is not in PTP mode, is behind a hub, or the cable carries power only.
+   - Canon 0x04A9 present but import fails → USB permission, interface/endpoint selection, or PTP session conflict.
+
+**Ranked hypotheses if diagnostics still point at the app/phone:**
+
+1. **Old APK still installed.** Check Android Settings → Apps → Pipeline Relay: versionName `0.2.2`, versionCode `4`. Reinstall from `/app` if it is still 0.2.0/2.
+2. **Camera not in PTP / Wi-Fi blocking USB.** Canon T7: turn Wi-Fi/Canon Camera Connect off, set the camera's PC/communication mode to PTP (not print/upload), power-cycle, then replug. Canon bodies commonly disable or change USB behavior while Wi-Fi is active.
+3. **Phone is not acting as USB host / cable is charge-only.** S21 supports OTG, but a USB-C→Mini-B cable may be power-only or the phone may not enter host mode. Try a known-good USB-C OTG adapter + the camera's own Mini-B cable, or another OTG phone. The app itself says "USB-C to Mini-B".
+4. **USB permission denied or stale.** Check Android app settings for Pipeline Relay → USB permissions; deny/reset, replug, tap Import Canon, allow. Error strings: "USB access denied. Tap Import Canon and allow it.", "Could not open the camera…".
+5. **Another app owns the PTP session.** Close Canon Camera Connect, qDslrDashboard, EOS Utility-style apps; force-stop them, replug.
+6. **Device enumerates but PTP session fails / no images.** Confirm camera storage has JPEGs (RAW-only will not import), use "Upload recent", "Reset upload history"; check `DCIM/PipelineCamera`. Errors: "No Canon camera on USB. Check PTP mode and the cable.", "bad PTP length", "USB read timeout".
+
+**Diagnostics to run on the phone (USB debugging):**
+
+```
+adb shell dumpsys usb            # look for VID 04a9 / Canon PTP interface
+adb logcat | findstr /i "PipelineRelay Canon PTP usb"
+```
+
+`adb` is **not installed/on PATH** on this PC as of mapping. A USB device-info app also works: with the camera attached you should see vendor ID `04a9`, interface class 6 (Still Image/PTP).
+
+**Fix path:** the filter fix is already in 0.2.2 code 4; replace both `%LOCALAPPDATA%\PhotoPipeline\kit\pipeline-relay.apk` and `%LOCALAPPDATA%\PhotoPipeline\kit\server\static\pipeline-relay.apk` (and installed `server\static`) whenever a new APK is produced. The Java source is still absent, so any further change to `CanonCamera`/`CanonPtp`/`UsbDiagnostics` requires locating or rebuilding the source project. Do not hex-edit the signed APK. The manual import path scans all USB devices with `getDeviceList()`, so a wrong filter alone would not explain a failed manual import; use the diagnostics above to separate host/cable/PTP-mode issues from app issues.
+
+## Gotchas / traps
+
+- **No VCS.** Nothing is tracked. Take copies before destructive changes. `install.ps1 -Force` wipes the installed tree including photos; `uninstall.ps1` (and the hotkey) deletes photos unless run with `-KeepPhotos`.
+- **USB no longer required.** The kit, models, Python installer, APK, opencode, package archive, and backups are all under `%LOCALAPPDATA%\PhotoPipeline`. `I:\` is only a backup now. Before wiping/disposing of the USB, verify `kit\server\app.py` matches the installed copy and `/app` still serves SHA-256 `DC4AECDC…CBA045C`; then wipe the USB, which still contains `opencode\auth.json`.
+- **Two storage/data roots.** Installed launchers use `%LOCALAPPDATA%\PhotoPipeline\storage|cleanup|data`; a manual uvicorn started inside `...\PhotoPipeline\server` uses `server\storage|data`. Check `/api/photos` and the upload timestamp file location before debugging "missing" photos. As mapped after the 0.2.2 update: root `storage` has two phone uploads from 13:12; root `data|cleanup` are empty; installed `server\data\items.json` still exists (copied demo data, unused by the installed launcher); the old `server\storage` stray JPEG was backed up and removed by `update.ps1`.
+- **Stale absolute paths in `items.json`.** `%LOCALAPPDATA%\PhotoPipeline\kit\server\data\items.json` (and the installed copy) references `C:\Users\Joe\Documents\Playground\photo-pipeline\server\storage\...`. Restaging those frames will fail ("source frame missing"). Safe demo data, but do not assume frames resolve.
+- **`server\data\items.json` ships with demo items.** It is copied by install/update. Live installed server uses root `data`; the server-side copy is usually irrelevant unless launched manually.
+- **Log noise.** `start-server.ps1` redirects stderr with `*>>`, so uvicorn INFO lines appear as PowerShell `NativeCommandError` blocks. Harmless.
+- **Stray photo / manual server.** The old installed `server\storage` JPEG (2026-11-23 10:30) was backed up to `%LOCALAPPDATA%\PhotoPipeline\backups\pp-backup-20261123-131059\installed-server-storage` before the 0.2.2 update removed it. A manual server started from `...\PhotoPipeline\server` writes there again and is **not** stopped by `update.ps1` (its command line does not contain the install path). The installed server was running on the new code as of 13:12 (uvicorn PID 3404, launched via `server-start.bat`); it uses root `storage|data`.
+- **USB diagnostics endpoint.** `POST /diag` (new in app.py, ~line 201) requires no auth and writes the body to `server\diag\<UTC>_<X-Diag-Name>`; the 0.2.2 app's "Send USB diagnostics to PC" uses it. Check that folder first for camera/USB evidence. Confirm the route exists with `/openapi.json`; a stale manual server from the old code will not have it.
+- **Service worker.** `server\static\sw.js` caches the `/mobile` shell. If the phone shows stale UI, bump cache name or clear site data.
+- **RAW is rejected.** Only JPEG/PNG/WebP decode; `focus.py`/`blur.py` return "Upload JPEG, not RAW."
+- **Phone intake is not camera intake.** `/mobile` only uploads phone gallery/camera images. The camera bridge is the APK. The `/app` download and PWA install are separate paths.
+- **Hard-coded relay server.** If the PC/Tailscale address changes, the APK default `http://100.67.69.72:8787` must be changed in the app's UI or the APK rebuilt.
+- **Tools scripts are stale.** `tools\setup-windows.ps1`/`play.ps1` reference `.venv`, `C:\Users\Joe\...`, and say "Phone intake: $base/" (actually `/mobile`). `tools\play.ps1` also expects `photos/` and a Joe-specific service launcher.
+- **Port/firewall.** Phone must reach `http://<PC-LAN-IP>:8787/health`; firewall rule is private-profile only. The relay can use a Tailscale URL instead.
+
+## Useful commands
+
+```powershell
+# Is the server up and which storage is live?
+Invoke-RestMethod http://127.0.0.1:8787/health
+Invoke-RestMethod http://127.0.0.1:8787/api/info
+Invoke-RestMethod http://127.0.0.1:8787/api/photos
+
+# Confirm source vs installed drift
+Get-FileHash "$env:LOCALAPPDATA\PhotoPipeline\kit\server\app.py", "$env:LOCALAPPDATA\PhotoPipeline\server\app.py"
+
+# Find the server process / port owner
+Get-NetTCPConnection -LocalPort 8787 -State Listen
+Get-CimInstance Win32_Process -Filter "Name='python.exe'" | Select ProcessId,CommandLine
+
+# Inspect the APK (binary Android XML; use apktool/jadx if available)
+$tmp = "$env:TEMP\apk"; Expand-Archive "$env:LOCALAPPDATA\PhotoPipeline\kit\pipeline-relay.apk" -DestinationPath $tmp -Force
+# Manifest: package com.photopipeline.relay, targetSdk 35, versionCode 4, versionName 0.2.2
+# Filter:   res\xml\device_filter.xml -> vendor-id 1193 (Canon 0x04A9)
+
+# New USB diagnostics from the 0.2.2 app ("Send USB diagnostics to PC")
+Get-ChildItem "$env:LOCALAPPDATA\PhotoPipeline\server\diag"
+Invoke-RestMethod http://127.0.0.1:8787/openapi.json | Select-Object -ExpandProperty paths | ConvertTo-Json -Depth 2
+
+# Confirm /app serves the current APK
+(Get-FileHash "$env:LOCALAPPDATA\PhotoPipeline\server\static\pipeline-relay.apk" -Algorithm SHA256).Hash
+
+# Start fresh dev server from source
+.venv\Scripts\python -m uvicorn app:app --app-dir server --host 0.0.0.0 --port 8787
+```

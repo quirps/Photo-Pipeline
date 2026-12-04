@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Photo Pipeline</title>
+<style>
+  :root { color-scheme: dark; }
+  body {
+    width: 330px;
+    margin: 0;
+    padding: 14px;
+    background: #0f1216;
+    color: #e8eaee;
+    font: 13px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif;
+  }
+  h1 { margin: 0 0 2px; font-size: 15px; }
+  .sub { margin: 0 0 12px; color: #9aa2ad; font-size: 12px; }
+  .card {
+    border: 1px solid #262b33;
+    background: #171a1f;
+    border-radius: 10px;
+    padding: 10px 12px;
+    margin-bottom: 10px;
+  }
+  .row { display: flex; align-items: center; gap: 8px; }
+  .row + .row { margin-top: 6px; }
+  .muted { color: #9aa2ad; }
+  .code { font-family: ui-monospace, Consolas, monospace; color: #c4a6ff; }
+  .grow { flex: 1; }
+  input {
+    width: 100%;
+    box-sizing: border-box;
+    font: 13px ui-monospace, Consolas, monospace;
+    color: #e8eaee;
+    background: #0f1216;
+    border: 1px solid #2c333d;
+    border-radius: 7px;
+    padding: 7px 9px;
+  }
+  input:focus { outline: 2px solid #3f5580; outline-offset: 1px; }
+  button {
+    width: 100%;
+    font: inherit;
+    font-weight: 600;
+    color: #f7ecff;
+    background: linear-gradient(115deg, #4c1d95, #7c3aed, #a855f7, #d946ef);
+    background-size: 200% 200%;
+    border: 1px solid #b58cff;
+    border-radius: 8px;
+    padding: 9px 12px;
+    cursor: pointer;
+  }
+  button.ghost {
+    margin-top: 8px;
+    color: #e9dcff;
+    background: #241b38;
+    border: 1px solid #6d4bb0;
+  }
+  button:disabled { opacity: .5; cursor: default; }
+  #message { margin-top: 8px; font-size: 12px; color: #9aa2ad; white-space: pre-wrap; }
+  #message.bad { color: #fca5a5; }
+  #message.ok { color: #86efac; }
+  a { color: #7aa2f7; font-size: 12px; }
+</style>
+</head>
+<body>
+  <h1>Photo Pipeline</h1>
+  <p class="sub">Approved shots to the company page</p>
+
+  <div class="card">
+    <div class="row"><span class="muted">Active item</span><span class="code grow" id="active">-</span></div>
+    <div class="row"><span class="muted">Approved</span><span class="grow" id="approved">0</span><span class="muted" id="staged">0 staged</span></div>
+  </div>
+
+  <div class="card">
+    <label class="muted" for="barcode">Part number</label>
+    <input id="barcode" type="text" autocomplete="off" spellcheck="false" placeholder="Use the active item">
+  </div>
+
+  <button id="fill" type="button">Fill the company page</button>
+  <button id="inject" class="ghost" type="button">Activate targeting on this page</button>
+  <p id="message"></p>
+  <a id="intake" href="http://127.0.0.1:8787/" target="_blank" rel="noreferrer">Open pipeline intake</a>
+
+  <script src="popup.js"></script>
+</body>
+</html>

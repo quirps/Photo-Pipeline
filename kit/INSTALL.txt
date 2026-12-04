@@ -1,0 +1,98 @@
+﻿Photo Pipeline install
+======================
+
+Fast path
+---------
+1. Copy this whole folder to the Windows PC (or run it from the flash drive).
+2. Double-click RUN-INSTALL.cmd.
+   - If %LOCALAPPDATA%\PhotoPipeline is already installed, it updates the code and
+     packages. Storage, cleanup, data, and the Chrome profile stay.
+   - If it is not installed, it installs Python 3.11 from the bundled installer if
+     needed, creates the server install, copies the offline segmentation model, and
+     starts it.
+   - If an install is present but its venv is broken, it does a clean reinstall and
+     warns that existing photos/data will be removed.
+3. If Windows asks, allow Python on private networks. If the phone cannot connect,
+   run PowerShell as Administrator once:
+   New-NetFirewallRule -DisplayName "Photo Pipeline 8787" -Direction Inbound -Action Allow -Protocol TCP -LocalPort 8787 -Profile Private
+4. The installer opens the extension folder and chrome://extensions.
+   Turn on Developer mode, choose Load unpacked, and select:
+   %LOCALAPPDATA%\PhotoPipeline\extension
+   This is one-time per Chrome profile. Chrome no longer auto-loads extensions.
+5. Part titles and reference photos come from the Tessalator station. Sign in once
+   with the Tessalator headless session so this file exists:
+   %USERPROFILE%\.crate_fit\headless-auth-cookies.json
+   Or point the server at another cookie with PIPELINE_STATION_COOKIE_FILE or a raw
+   PIPELINE_STATION_COOKIE. Without it, the board still works; rows say
+   "Station login needed" and offer Retry.
+6. Use the "Batch Imaging" desktop shortcut for the pipeline.
+7. On the phone, same Wi-Fi, open:
+   http://<PC-LAN-IP>:8787/mobile
+   Use the browser menu and "Add to Home screen". The intake page shows the exact URL.
+
+Daily flow
+----------
+1. Scan a part number anywhere on the intake page. The scan jumps to the scan bar;
+   Enter focuses that part. Blocks stay in scan order; a new scan scrolls into view.
+2. The ordered board shows the part number, station title, reference photo, then
+   the current photos. Use Regular view, Needs reshoot (red), and Manual check
+   (amber) to see what needs work. Drag a photo onto another part to fix a mis-scan.
+3. On the phone, install the relay app once: open http://<PC-IP>:8787/app in Chrome,
+   allow "install unknown apps" for Chrome, install Pipeline Relay, and grant photo
+   and notification access. The APK is also at the root of this kit.
+4. Take the shots. Get them onto the phone with qDslrDashboard (USB OTG) or Canon
+   Camera Connect (Wi-Fi), or with the phone camera. Pipeline Relay watches the
+   phone photo library and uploads every new JPEG to the PC automatically, retrying
+   on network loss. Point it at http://<PC-IP>:8787 (or the Tailscale URL).
+5. Verify on the PC: /verify shows the active item. A approves, R sends back.
+6. On https://np.swedemom.com/hub/Account/BulkImagingPage, scan the part number.
+   Use the Pipeline fill button. If adding would pass 7 images, a warning lists the
+   part number and highlights the existing and pipeline images; replace-all clears
+   the existing images before filling. The extension never submits.
+7. Review on the company page, then submit manually.
+
+Phone extraction options
+------------------------
+- USB PTP built in: camera USB mode PTP, USB-C to Mini-B cable, open Pipeline Relay,
+  tap "Import Canon over USB" and allow USB access. The app opens a PTP session,
+  lists JPEGs, saves the newest ones to DCIM/PipelineCamera, and keeps watching for
+  new shots while connected.
+- Wi-Fi: Canon Camera Connect, download shots, then rejoin the normal Wi-Fi.
+- Phone camera: use the app's "Open the phone camera" button.
+- Fallback: qDslrDashboard or Canon Camera Connect; the app also uploads anything
+  those save to the phone library.
+- Manual: choose photos in the app, use the mobile page, or Share to Pipeline Relay.
+
+Update
+------
+1. Replace the contents of this folder with the new version.
+2. Double-click RUN-INSTALL.cmd. It updates when PhotoPipeline is already installed
+   and installs fresh when it is not. RUN-UPDATE.cmd is the update-only path.
+   Storage, cleanup, data, and the Chrome profile are preserved.
+3. In chrome://extensions, click Reload on Photo Pipeline Filler.
+4. Refresh the company page.
+
+Data and recovery
+-----------------
+- Photos: %LOCALAPPDATA%\PhotoPipeline\storage
+- Staged artifacts: %LOCALAPPDATA%\PhotoPipeline\cleanup
+- Item and approval index: %LOCALAPPDATA%\PhotoPipeline\data\items.json
+- Part title/reference cache: %LOCALAPPDATA%\PhotoPipeline\data\part_meta
+- Server log: %LOCALAPPDATA%\PhotoPipeline\server.log
+Never delete storage, cleanup, or data to "fix" an update. RUN-INSTALL.cmd and
+RUN-UPDATE.cmd keep them.
+
+Troubleshooting
+---------------
+- Phone cannot reach the PC: same Wi-Fi, firewall rule above, and open
+  http://<PC-LAN-IP>:8787/health in the phone browser.
+- Extension missing: chrome://extensions, Developer mode on, Load unpacked from
+  %LOCALAPPDATA%\PhotoPipeline\extension.
+- Server offline: read server.log, then relaunch the Batch Imaging shortcut.
+- Title/reference says Station login needed: refresh the Tessalator headless
+  session (or set PIPELINE_STATION_COOKIE_FILE / PIPELINE_STATION_COOKIE), then
+  click Retry. Capture, cleanup, and approvals still work without it.
+- Part not on the company page: scan it there first, then press fill again.
+- No approved images: verify the item and press A; only approved, passing frames fill.
+
+

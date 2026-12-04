@@ -1,0 +1,475 @@
+﻿<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0f1216">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<link rel="manifest" href="/mobile.webmanifest">
+<link rel="icon" href="/icon-192.png">
+<link rel="apple-touch-icon" href="/icon-192.png">
+<title>Quick Capture</title>
+<style>
+  :root {
+    color-scheme: dark;
+    --bg: #0b0d10;
+    --panel: rgba(14, 16, 22, .82);
+    --line: #4c1d95;
+    --text: #f5f2ff;
+    --muted: #b6a8d6;
+    --purple: #a855f7;
+    --purple2: #d946ef;
+    --ok: #34d399;
+    --bad: #f87171;
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  [hidden] { display: none !important; }
+  html, body { margin: 0; height: 100%; overflow: hidden; background: var(--bg); overscroll-behavior: none; touch-action: none; }
+  body {
+    color: var(--text);
+    font: 16px/1.35 system-ui, -apple-system, "Segoe UI", sans-serif;
+    -webkit-user-select: none; user-select: none;
+  }
+
+  #video {
+    position: fixed; inset: 0;
+    width: 100%; height: 100%;
+    object-fit: cover;
+    background: #000;
+    z-index: 0;
+  }
+  .shade {
+    position: fixed; inset: 0; z-index: 1; pointer-events: none;
+    background:
+      linear-gradient(180deg, rgba(6,8,12,.72) 0%, rgba(6,8,12,0) 26%, rgba(6,8,12,0) 62%, rgba(6,8,12,.78) 100%);
+  }
+
+  .hud {
+    position: fixed; top: calc(10px + env(safe-area-inset-top)); left: calc(10px + env(safe-area-inset-left)); right: auto;
+    z-index: 3; display: flex; flex-direction: column; align-items: flex-start; gap: 8px;
+    max-width: min(82vw, 360px);
+  }
+  .target {
+    width: 100%;
+    background: var(--panel);
+    border: 2px solid rgba(168,85,247,.7);
+    border-radius: 16px;
+    padding: 10px 14px;
+    box-shadow: 0 0 0 3px rgba(168,85,247,.14), 0 10px 34px rgba(0,0,0,.45);
+    backdrop-filter: blur(8px);
+  }
+  .target .top { display: flex; align-items: center; gap: 8px; }
+  .target .label {
+    font-size: 11px; letter-spacing: .14em; text-transform: uppercase; color: var(--muted);
+  }
+  .target .live {
+    margin-left: auto; display: inline-flex; align-items: center; gap: 6px;
+    font-size: 11px; font-weight: 700; letter-spacing: .08em; color: #e9d5ff;
+  }
+  .target .live::before {
+    content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--purple2);
+    box-shadow: 0 0 8px var(--purple2); animation: pulse 1s infinite;
+  }
+  .target .code {
+    font: 800 30px/1.1 ui-monospace, Consolas, monospace;
+    color: #f3e8ff;
+    margin-top: 2px;
+    overflow-wrap: anywhere;
+    text-shadow: 0 0 26px rgba(168,85,247,.55);
+  }
+  .target .meta { color: var(--muted); font-size: 12px; margin-top: 4px; }
+  .target .meta b { color: #e9d5ff; font-weight: 650; }
+  .target.empty { border-color: #3a3f4a; box-shadow: none; }
+  .target.empty .code { color: var(--muted); font-size: 26px; text-shadow: none; }
+
+  .status {
+    align-self: flex-start;
+    display: inline-flex; align-items: center; gap: 8px;
+    background: var(--panel); border: 1px solid #2a2f3a;
+    border-radius: 999px; padding: 6px 12px; font-size: 12px; color: var(--muted);
+  }
+  .status .dot { width: 8px; height: 8px; border-radius: 50%; background: #6b7280; }
+  .status .dot.ok { background: var(--ok); }
+  .status .dot.bad { background: var(--bad); }
+
+  .capturebar {
+    position: fixed; left: 0; right: 0; bottom: calc(18px + env(safe-area-inset-bottom));
+    z-index: 3; display: flex; align-items: center; justify-content: center;
+    pointer-events: none;
+  }
+  .shutter {
+    pointer-events: auto;
+    width: 96px; height: 96px; border-radius: 50%;
+    border: 5px solid #f3e8ff;
+    background: radial-gradient(circle at 50% 35%, #d946ef 0%, #7c3aed 62%, #4c1d95 100%);
+    box-shadow: 0 0 0 4px rgba(168,85,247,.35), 0 14px 40px rgba(76,29,149,.75);
+    cursor: pointer;
+    touch-action: none;
+    transition: transform .08s ease, opacity .15s ease;
+  }
+  .shutter:active { transform: scale(.94); }
+  .shutter.busy { opacity: .55; pointer-events: none; }
+  .shutter[disabled] { opacity: .35; pointer-events: none; }
+
+  .fallback {
+    position: fixed; inset: 0; z-index: 2;
+    display: flex; align-items: flex-end; justify-content: center;
+    padding: 0 22px calc(140px + env(safe-area-inset-bottom));
+    background: radial-gradient(900px 600px at 50% 10%, #22173a 0%, #0b0d10 70%);
+  }
+  .fallback .note {
+    background: var(--panel); border: 1px solid #3a2a5c; border-radius: 14px;
+    padding: 14px 16px; color: var(--muted); font-size: 13px; max-width: 460px;
+  }
+  .fallback .note b { color: var(--text); }
+  .fallback label.big {
+    position: fixed; left: 22px; right: 22px; bottom: calc(30px + env(safe-area-inset-bottom));
+    display: flex; align-items: center; justify-content: center;
+    min-height: 74px; border-radius: 18px;
+    background: linear-gradient(115deg, #4c1d95, #7c3aed, #a855f7, #d946ef);
+    color: #fff; font-weight: 750; font-size: 18px; cursor: pointer;
+  }
+  input[type=file] { display: none; }
+
+  .flash {
+    position: fixed; inset: 0; z-index: 5; background: #fff; opacity: 0;
+    pointer-events: none; transition: opacity .08s ease;
+  }
+  .flash.on { opacity: .85; }
+
+  .sent {
+    position: fixed; left: 50%; top: 42%; transform: translate(-50%, -50%);
+    z-index: 6; pointer-events: none;
+    padding: 14px 22px; border-radius: 16px;
+    background: rgba(18, 48, 31, .92); border: 1px solid #2f7a55; color: #c9f7e1;
+    font-weight: 700; font-size: 18px; text-align: center;
+    box-shadow: 0 16px 50px rgba(0,0,0,.5);
+  }
+  .sent small { display: block; font-size: 12px; font-weight: 500; color: #9fe6c4; margin-top: 4px; }
+
+  .toast {
+    position: fixed; left: 14px; right: 14px; bottom: calc(130px + env(safe-area-inset-bottom));
+    z-index: 7;
+    background: #241417; border: 1px solid #5b2a2a; color: #fecaca;
+    border-radius: 12px; padding: 12px 14px; font-size: 14px;
+  }
+  .toast.ok { background: #12301f; border-color: #2f7a55; color: #c9f7e1; }
+
+  @keyframes pulse {
+    0%, 100% { opacity: 1; transform: scale(1); }
+    50% { opacity: .35; transform: scale(.7); }
+  }
+</style>
+</head>
+<body>
+<video id="video" autoplay playsinline muted></video>
+<div class="shade"></div>
+
+<div class="hud">
+  <section class="target empty" id="target">
+    <div class="top">
+      <span class="label">Next photo goes to</span>
+      <span class="live" id="live" hidden>LIVE</span>
+    </div>
+    <div class="code" id="part">No part selected</div>
+    <div class="meta" id="part-meta">Click a part on the PC</div>
+  </section>
+  <div class="status"><span class="dot" id="dot"></span><span id="status">Connecting</span></div>
+  <div class="status"><span id="counts">Sent 0 &bull; Queued 0 &bull; Failed 0</span><span id="burstTag" hidden> &bull; BURST</span></div>
+</div>
+
+<div class="fallback" id="fallback" hidden>
+  <label class="big" for="filecam" id="filecam-label">Tap to take a photo</label>
+  <input id="filecam" type="file" accept="image/*" capture="environment">
+  <input id="filegallery" type="file" accept="image/jpeg,image/png,image/webp">
+  <div class="note" id="fallback-note">
+    Live camera needs a secure (HTTPS) page. Open the <b>https</b> URL to get an always-on viewfinder.
+  </div>
+</div>
+
+<div class="capturebar">
+  <button class="shutter" id="shutter" type="button" aria-label="Take photo"></button>
+</div>
+
+<div class="flash" id="flash"></div>
+<div class="sent" id="sent" hidden></div>
+<div class="toast" id="toast" hidden></div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const video = $("video");
+let active = "";
+let activeAt = "";
+let frameCount = 0;
+let live = false;
+let toastTimer = 0;
+let stream = null;
+let sentCount = 0;
+let failCount = 0;
+let uploading = 0;
+const uploadQueue = [];
+const MAX_CONCURRENT = 2;
+let burstTimer = null;
+let lastMs = 0;
+let lastServerMs = 0;
+
+function fmtAgo(iso) {
+  if (!iso) return "changed time unknown";
+  const then = new Date(iso).getTime();
+  if (!Number.isFinite(then)) return "changed time unknown";
+  const secs = Math.max(0, Math.round((Date.now() - then) / 1000));
+  if (secs < 2) return "changed just now";
+  if (secs < 60) return "changed " + secs + "s ago";
+  const mins = Math.floor(secs / 60);
+  if (mins < 60) return "changed " + mins + "m ago";
+  const hours = Math.floor(mins / 60);
+  if (hours < 24) return "changed " + hours + "h ago";
+  return "changed " + Math.floor(hours / 24) + "d ago";
+}
+
+function toast(text, ok) {
+  const el = $("toast");
+  el.textContent = text;
+  el.className = "toast" + (ok ? " ok" : "");
+  el.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { el.hidden = true; }, 5000);
+}
+
+function setStatus(state, text) {
+  $("dot").className = "dot " + state;
+  $("status").textContent = text;
+}
+
+function fmtClock(iso) {
+  const then = new Date(iso).getTime();
+  if (!Number.isFinite(then)) return "";
+  return new Date(then).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+}
+
+function renderTarget() {
+  const has = Boolean(active);
+  $("target").classList.toggle("empty", !has);
+  $("part").textContent = has ? active : "No part selected";
+  const clock = fmtClock(activeAt);
+  $("part-meta").textContent = has
+    ? (frameCount + " photo" + (frameCount === 1 ? "" : "s") + " \u2022 " + fmtAgo(activeAt) + (clock ? " (" + clock + ")" : ""))
+    : "Click a part on the Bulk Imaging page";
+  $("shutter").disabled = !has;
+}
+
+async function refreshTarget() {
+  try {
+    const [sel, items] = await Promise.all([
+      fetch("/api/selection", { cache: "no-store" }).then((r) => r.json()),
+      fetch("/api/items", { cache: "no-store" }).then((r) => r.json())
+    ]);
+    active = sel.active || items.active || "";
+    activeAt = sel.activeAt || items.activeAt || "";
+    const item = (items.items || []).find((entry) => entry.barcode === active) || null;
+    frameCount = item ? (item.frames || []).length : 0;
+    renderTarget();
+    setStatus("ok", "Online");
+  } catch (error) {
+    setStatus("bad", "Offline");
+  }
+}
+setInterval(() => { renderTarget(); }, 1000);
+
+async function startCamera() {
+  const secure = window.isSecureContext;
+  if (!secure || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    useFallback();
+    return;
+  }
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({
+      audio: false,
+      video: {
+        facingMode: { ideal: "environment" },
+        width: { ideal: 1920 },
+        height: { ideal: 1080 }
+      }
+    });
+    video.srcObject = stream;
+    await video.play();
+    live = true;
+    $("live").hidden = false;
+    $("fallback").hidden = true;
+    $("shutter").style.display = "";
+    video.addEventListener("loadedmetadata", renderTarget);
+  } catch (error) {
+    console.warn("camera failed", error);
+    useFallback();
+  }
+}
+
+function useFallback() {
+  live = false;
+  $("live").hidden = true;
+  $("fallback").hidden = false;
+  $("shutter").style.display = "none";
+  $("video").style.display = "none";
+}
+
+function captureFrame() {
+  const width = video.videoWidth;
+  const height = video.videoHeight;
+  if (!width || !height) throw new Error("Camera is not ready yet.");
+  const canvas = document.createElement("canvas");
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext("2d");
+  ctx.drawImage(video, 0, 0, width, height);
+  return new Promise((resolve, reject) => {
+    canvas.toBlob((blob) => {
+      if (!blob) { reject(new Error("Could not encode the photo.")); return; }
+      resolve(new File([blob], "capture-" + Date.now() + ".jpg", { type: "image/jpeg" }));
+    }, "image/jpeg", 0.9);
+  });
+}
+
+function renderCounts() {
+  $("counts").textContent =
+    "Sent " + sentCount + " \u2022 Queued " + (uploadQueue.length + uploading) + " \u2022 Failed " + failCount + (lastMs ? " \u2022 Last " + lastMs + "ms (srv " + lastServerMs + "ms)" : "");
+}
+
+function flash() {
+  $("flash").classList.add("on");
+  setTimeout(() => $("flash").classList.remove("on"), 70);
+}
+
+async function uploadOne(job) {
+  const started = performance.now();
+  try {
+    const form = new FormData();
+    form.append("file", job.file, job.file.name || "capture.jpg");
+    form.append("barcode", job.barcode);
+    form.append("fast", "1");
+    const response = await fetch("/upload", { method: "POST", body: form });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(data.error || ("upload returned " + response.status));
+    sentCount += 1;
+    lastMs = Math.round(performance.now() - started);
+    lastServerMs = data.timings && data.timings.totalMs ? Math.round(data.timings.totalMs) : 0;
+    renderCounts();
+    console.log(
+      "[capture] sent", job.barcode, data.frameId,
+      "total_ms", Math.round(performance.now() - started),
+      "server", data.timings
+    );
+  } catch (error) {
+    failCount += 1;
+    console.warn("[capture] upload failed", error);
+    toast("Upload failed: " + (error.message || error));
+  } finally {
+    renderCounts();
+  }
+}
+
+function pump() {
+  while (uploading < MAX_CONCURRENT && uploadQueue.length) {
+    const job = uploadQueue.shift();
+    uploading += 1;
+    uploadOne(job).finally(() => {
+      uploading -= 1;
+      renderCounts();
+      pump();
+    });
+  }
+  renderCounts();
+}
+
+function enqueue(file, target) {
+  if (!file) return;
+  const barcode = String(target || active || "").trim();
+  if (!barcode) {
+    toast("No part selected. Click a part on the PC first.");
+    return;
+  }
+  uploadQueue.push({ file, barcode });
+  renderCounts();
+  pump();
+}
+
+function captureOne() {
+  if (!live) {
+    $("filecam").click();
+    return;
+  }
+  if (!active) {
+    toast("No part selected. Click a part on the PC first.");
+    return;
+  }
+  const target = active;
+  const started = performance.now();
+  captureFrame()
+    .then((file) => {
+      console.log("[capture] frame_ms", Math.round(performance.now() - started));
+      flash();
+      if (navigator.vibrate) navigator.vibrate(25);
+      enqueue(file, target);
+    })
+    .catch((error) => toast(error.message || String(error)));
+}
+
+const shutter = $("shutter");
+
+function startBurst() {
+  if (burstTimer) return;
+  captureOne();
+  if (live) {
+    $("burstTag").hidden = false;
+    burstTimer = setInterval(captureOne, 450);
+  }
+}
+
+function stopBurst() {
+  if (burstTimer) {
+    clearInterval(burstTimer);
+    burstTimer = null;
+  }
+  $("burstTag").hidden = true;
+}
+
+shutter.addEventListener("pointerdown", (event) => {
+  event.preventDefault();
+  startBurst();
+});
+shutter.addEventListener("pointerup", stopBurst);
+shutter.addEventListener("pointercancel", stopBurst);
+shutter.addEventListener("pointerleave", stopBurst);
+shutter.addEventListener("contextmenu", (event) => event.preventDefault());
+
+$("filecam").addEventListener("change", (event) => {
+  const file = event.target.files && event.target.files[0];
+  event.target.value = "";
+  enqueue(file, active);
+});
+$("filegallery").addEventListener("change", (event) => {
+  const file = event.target.files && event.target.files[0];
+  event.target.value = "";
+  enqueue(file, active);
+});
+
+if (navigator.wakeLock) {
+  navigator.wakeLock.request("screen").catch(() => {});
+}
+
+startCamera();
+refreshTarget();
+setInterval(() => { if (!document.hidden) refreshTarget(); }, 1200);
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) return;
+  refreshTarget();
+  if (live && stream) {
+    const track = stream.getVideoTracks()[0];
+    if (!track || track.readyState === "ended") startCamera();
+    else video.play().catch(() => {});
+  }
+});
+</script>
+</body>
+</html>
+
+

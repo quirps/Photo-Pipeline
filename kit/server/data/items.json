@@ -1,0 +1,346 @@
+{
+  "version": 1,
+  "active": "",
+  "items": {
+    "TEST-OPENCODE": {
+      "barcode": "TEST-OPENCODE",
+      "partNumber": "TEST-OPENCODE",
+      "created": "2026-11-23T05:11:41.193999+00:00",
+      "updated": "2026-11-23T05:12:13.707348+00:00",
+      "frames": [
+        {
+          "name": "20261123T051141306211.png",
+          "path": "C:\\Users\\Joe\\Documents\\Playground\\photo-pipeline\\server\\storage\\20261123T051141306211.png",
+          "url": "/photos/20261123T051141306211.png",
+          "focus": {
+            "verdict": "check",
+            "acutance": 4.243,
+            "subject_coverage": 0.1129,
+            "subject_source": "rembg",
+            "focus_on_subject": false,
+            "focus_share": 0.023,
+            "sharp_edge_pixels": 610,
+            "tile_peak": 18.539,
+            "reasons": [
+              "Sharpness is not concentrated on the subject."
+            ]
+          },
+          "verdict": "check",
+          "size": 836468,
+          "received": "2026-11-23T05:11:41.308211+00:00",
+          "frameId": "0001",
+          "order": 1,
+          "created": "2026-11-23T05:11:42.490510+00:00",
+          "decision": "approved",
+          "stage": {
+            "status": "done",
+            "id": "TEST-OPENCODE-1cfb98a8-0001",
+            "rule": {
+              "ok": true,
+              "verdict": "pass",
+              "checks": [
+                {
+                  "name": "dimensions",
+                  "ok": true,
+                  "detail": "Original and cleaned sizes match."
+                },
+                {
+                  "name": "product mask",
+                  "ok": true,
+                  "detail": "Product covers 91.76% of the frame."
+                },
+                {
+                  "name": "product pixels",
+                  "ok": true,
+                  "detail": "Mean change inside the product is 0.002, max 1."
+                },
+                {
+                  "name": "lasso diff",
+                  "ok": true,
+                  "detail": "Lasso diff level is none (0 px, score 0.0)."
+                },
+                {
+                  "name": "background uniformity",
+                  "ok": true,
+                  "detail": "Background local variation is 2.64."
+                },
+                {
+                  "name": "background range",
+                  "ok": true,
+                  "detail": "Background 1-99% luminance range is 9.0."
+                },
+                {
+                  "name": "no dark clutter",
+                  "ok": true,
+                  "detail": "Dark pixels outside the product are 0.000%."
+                },
+                {
+                  "name": "seam",
+                  "ok": true,
+                  "detail": "Boundary gradient delta is 0.068."
+                }
+              ]
+            },
+            "metrics": {
+              "width": 900,
+              "height": 600,
+              "dimensions_match": true,
+              "product_coverage": 0.917631,
+              "product_delta_mean": 0.002,
+              "product_delta_max": 1,
+              "removed_pixels": 236,
+              "removed_fraction": 0.000437,
+              "lasso_diff_pixels": 0,
+              "lasso_diff_fraction": 0.0,
+              "lasso_diff_score": 0.0,
+              "lasso_diff_level": "none",
+              "lasso_diff_threshold": 24,
+              "lasso_diff_spots": [],
+              "background_local_std": 2.64,
+              "background_range": 9.0,
+              "background_paper_median": 100.0,
+              "background_dark_fraction": 0.0,
+              "seam_delta": 0.068
+            },
+            "hardGate": {
+              "fail": false,
+              "violations": []
+            },
+            "hard_gate": {
+              "fail": false,
+              "violations": []
+            },
+            "updated": "2026-11-23T05:12:09.692947+00:00"
+          },
+          "updated": "2026-11-23T05:12:09.692947+00:00",
+          "decidedAt": "2026-11-23T05:12:13.707348+00:00",
+          "note": ""
+        }
+      ]
+    },
+    "E2E-0001": {
+      "barcode": "E2E-0001",
+      "partNumber": "E2E-0001",
+      "created": "2026-11-23T05:15:48.992330+00:00",
+      "updated": "2026-11-23T05:15:57.439666+00:00",
+      "frames": [
+        {
+          "name": "20261123T051549161579.png",
+          "path": "C:\\Users\\Joe\\Documents\\Playground\\photo-pipeline\\server\\storage\\20261123T051549161579.png",
+          "url": "/photos/20261123T051549161579.png",
+          "focus": {
+            "verdict": "check",
+            "acutance": 4.243,
+            "subject_coverage": 0.1129,
+            "subject_source": "rembg",
+            "focus_on_subject": false,
+            "focus_share": 0.023,
+            "sharp_edge_pixels": 610,
+            "tile_peak": 18.539,
+            "reasons": [
+              "Sharpness is not concentrated on the subject."
+            ]
+          },
+          "verdict": "check",
+          "size": 836468,
+          "received": "2026-11-23T05:15:49.165581+00:00",
+          "frameId": "0001",
+          "order": 1,
+          "created": "2026-11-23T05:15:50.357546+00:00",
+          "decision": "approved",
+          "stage": {
+            "status": "done",
+            "id": "E2E-0001-855aa60c-0001",
+            "rule": {
+              "ok": true,
+              "verdict": "pass",
+              "checks": [
+                {
+                  "name": "dimensions",
+                  "ok": true,
+                  "detail": "Original and cleaned sizes match."
+                },
+                {
+                  "name": "product mask",
+                  "ok": true,
+                  "detail": "Product covers 91.76% of the frame."
+                },
+                {
+                  "name": "product pixels",
+                  "ok": true,
+                  "detail": "Mean change inside the product is 0.002, max 1."
+                },
+                {
+                  "name": "lasso diff",
+                  "ok": true,
+                  "detail": "Lasso diff level is none (0 px, score 0.0)."
+                },
+                {
+                  "name": "background uniformity",
+                  "ok": true,
+                  "detail": "Background local variation is 2.64."
+                },
+                {
+                  "name": "background range",
+                  "ok": true,
+                  "detail": "Background 1-99% luminance range is 9.0."
+                },
+                {
+                  "name": "no dark clutter",
+                  "ok": true,
+                  "detail": "Dark pixels outside the product are 0.000%."
+                },
+                {
+                  "name": "seam",
+                  "ok": true,
+                  "detail": "Boundary gradient delta is 0.068."
+                }
+              ]
+            },
+            "metrics": {
+              "width": 900,
+              "height": 600,
+              "dimensions_match": true,
+              "product_coverage": 0.917631,
+              "product_delta_mean": 0.002,
+              "product_delta_max": 1,
+              "removed_pixels": 236,
+              "removed_fraction": 0.000437,
+              "lasso_diff_pixels": 0,
+              "lasso_diff_fraction": 0.0,
+              "lasso_diff_score": 0.0,
+              "lasso_diff_level": "none",
+              "lasso_diff_threshold": 24,
+              "lasso_diff_spots": [],
+              "background_local_std": 2.64,
+              "background_range": 9.0,
+              "background_paper_median": 100.0,
+              "background_dark_fraction": 0.0,
+              "seam_delta": 0.068
+            },
+            "hardGate": {
+              "fail": false,
+              "violations": []
+            },
+            "hard_gate": {
+              "fail": false,
+              "violations": []
+            },
+            "updated": "2026-11-23T05:15:53.658051+00:00"
+          },
+          "updated": "2026-11-23T05:15:53.658051+00:00",
+          "decidedAt": "2026-11-23T05:15:57.421809+00:00",
+          "note": ""
+        },
+        {
+          "name": "20261123T051550451118.png",
+          "path": "C:\\Users\\Joe\\Documents\\Playground\\photo-pipeline\\server\\storage\\20261123T051550451118.png",
+          "url": "/photos/20261123T051550451118.png",
+          "focus": {
+            "verdict": "check",
+            "acutance": 4.243,
+            "subject_coverage": 0.1129,
+            "subject_source": "rembg",
+            "focus_on_subject": false,
+            "focus_share": 0.023,
+            "sharp_edge_pixels": 610,
+            "tile_peak": 18.539,
+            "reasons": [
+              "Sharpness is not concentrated on the subject."
+            ]
+          },
+          "verdict": "check",
+          "size": 836468,
+          "received": "2026-11-23T05:15:50.454121+00:00",
+          "frameId": "0002",
+          "order": 2,
+          "created": "2026-11-23T05:15:52.576823+00:00",
+          "decision": "approved",
+          "stage": {
+            "status": "done",
+            "id": "E2E-0001-855aa60c-0002",
+            "rule": {
+              "ok": true,
+              "verdict": "pass",
+              "checks": [
+                {
+                  "name": "dimensions",
+                  "ok": true,
+                  "detail": "Original and cleaned sizes match."
+                },
+                {
+                  "name": "product mask",
+                  "ok": true,
+                  "detail": "Product covers 91.76% of the frame."
+                },
+                {
+                  "name": "product pixels",
+                  "ok": true,
+                  "detail": "Mean change inside the product is 0.002, max 1."
+                },
+                {
+                  "name": "lasso diff",
+                  "ok": true,
+                  "detail": "Lasso diff level is none (0 px, score 0.0)."
+                },
+                {
+                  "name": "background uniformity",
+                  "ok": true,
+                  "detail": "Background local variation is 2.64."
+                },
+                {
+                  "name": "background range",
+                  "ok": true,
+                  "detail": "Background 1-99% luminance range is 9.0."
+                },
+                {
+                  "name": "no dark clutter",
+                  "ok": true,
+                  "detail": "Dark pixels outside the product are 0.000%."
+                },
+                {
+                  "name": "seam",
+                  "ok": true,
+                  "detail": "Boundary gradient delta is 0.068."
+                }
+              ]
+            },
+            "metrics": {
+              "width": 900,
+              "height": 600,
+              "dimensions_match": true,
+              "product_coverage": 0.917631,
+              "product_delta_mean": 0.002,
+              "product_delta_max": 1,
+              "removed_pixels": 236,
+              "removed_fraction": 0.000437,
+              "lasso_diff_pixels": 0,
+              "lasso_diff_fraction": 0.0,
+              "lasso_diff_score": 0.0,
+              "lasso_diff_level": "none",
+              "lasso_diff_threshold": 24,
+              "lasso_diff_spots": [],
+              "background_local_std": 2.64,
+              "background_range": 9.0,
+              "background_paper_median": 100.0,
+              "background_dark_fraction": 0.0,
+              "seam_delta": 0.068
+            },
+            "hardGate": {
+              "fail": false,
+              "violations": []
+            },
+            "hard_gate": {
+              "fail": false,
+              "violations": []
+            },
+            "updated": "2026-11-23T05:15:56.213444+00:00"
+          },
+          "updated": "2026-11-23T05:15:56.213444+00:00",
+          "decidedAt": "2026-11-23T05:15:57.438674+00:00",
+          "note": ""
+        }
+      ]
+    }
+  }
+}
