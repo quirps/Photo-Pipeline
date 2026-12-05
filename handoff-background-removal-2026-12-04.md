@@ -60,3 +60,43 @@ the tag. This is unacceptable: product pixels must never be removed.
 - Uncertain regions remain unchanged.
 - Re-stage and inspect `cleanup/<stageId>/cleaned-preview.jpg`, especially the
   tag/clothing tough samples.
+
+## 2026-12-04 session: fail-safe wash guard implemented
+
+`wash_stage` now runs a backdrop/product guard before it rebuilds the paper
+field. Outside the u2net mask it rescues a region only when all of these hold:
+
+- it deviates from the estimated paper field in chroma, texture, or brightness;
+- it is at least `WASH_GUARD_MIN_AREA` (0.4% of frame);
+- it touches the product mask (a missed garment is contiguous with the found
+  part), is not border-connected, and is not in the prop-removal region;
+- it has a thick core (thin hairs/creases/soft shadow strips stay washable) and
+  is coloured/textured/brighter than paper (a neutral darker region is treated
+  as cast shadow and washed).
+
+The guard only runs when the background reads as a uniform paper field
+(`_background_summary(...).uniform`). On a non-paper scene the old wash is
+unchanged, so the guard cannot start protecting a wall.
+
+New: `bgremover/tests/test_wash_guard.py` (synthetic missed-garment case) and
+`bgremover/tools/wash_guard_audit.py` (guard off vs on, saves overlays + CSV).
+Env: `PIPELINE_WASH_GUARD` (default 1), `PIPELINE_WASH_GUARD_TONE` (18),
+`_CHROMA` (12), `_TEXTURE` (6), `_MIN_AREA` (0.004).
+
+Evidence (`u2net`, 10-image `larger-batxh`): only `IMG_7778` changes; it keeps
+75524 px of the pillow's striped underside that the mask missed. The other 6
+studio shots are byte-identical to the old wash. The 3 non-paper hoodie shots
+report `uniform=False`, so the guard is disabled and they are unchanged.
+
+Still open: the original tag-in-shirt frame is not in the repo. Drop it in
+`photos/12-1-Test/incoming` (or pass it to `wash_guard_audit.py --input`) and
+check the `__guard.png` overlay before calling the acceptance criteria met.
+The installed `server/stage.py` is a copy; run `kit\deploy\update.ps1` (or copy
+the source) and restart before testing in the live app.
+
+Note: the bgremover merge (`02762c0`) changed the default rembg model in
+`kit/server/cleanup.py` from `u2net` to `birefnet-general-lite`. On this box the
+evolve3 birefnet run OOM'd (82 MB allocation failure) when several models were
+resident; confirm it loads alone at 1600 before relying on it in production, or
+set `BGR_MODEL=u2net`. All evidence above was produced with `u2net`.
+

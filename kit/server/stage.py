@@ -40,6 +40,18 @@ WASH_GLASS_MARGIN_PCT = float(
 WASH_GLASS_FEATHER = float(os.environ.get("PIPELINE_WASH_GLASS_FEATHER", "6.0"))
 WASH_PROP_MIN_INK = float(os.environ.get("PIPELINE_WASH_PROP_MIN_INK", "0.02"))
 WASH_PROPS_ENABLED = os.environ.get("PIPELINE_WASH_PROPS", "1") != "0"
+# Fail-safe backdrop guard. The wash replaces everything outside the u2net mask
+# with paper; if u2net labels part of the product as background (a tag lying on
+# a garment, a low-contrast pale object) that product gets erased. This guard
+# rescues large, non-paper regions just outside the mask so they are kept
+# instead of rebuilt. Small/skinny deviations (dust, hairs, creases, thin cast
+# shadow) stay washable, so blemish cleaning is preserved. Set
+# PIPELINE_WASH_GUARD=0 to restore the old unconditional wash.
+WASH_GUARD = os.environ.get("PIPELINE_WASH_GUARD", "1") != "0"
+WASH_GUARD_TONE = float(os.environ.get("PIPELINE_WASH_GUARD_TONE", "18"))
+WASH_GUARD_CHROMA = float(os.environ.get("PIPELINE_WASH_GUARD_CHROMA", "12"))
+WASH_GUARD_TEXTURE = float(os.environ.get("PIPELINE_WASH_GUARD_TEXTURE", "6"))
+WASH_GUARD_MIN_AREA = float(os.environ.get("PIPELINE_WASH_GUARD_MIN_AREA", "0.004"))
 
 SPEC = """Product photo staging rules.
 
@@ -1498,6 +1510,120 @@ def _wash_prop_region(
     return product, remove
 
 
+def _wash_backdrop_guard(
+    image: np.ndarray,
+    keep: np.ndarray,
+    field: np.ndarray,
+    remove: np.ndarray,
+) -> tuple[np.ndarray, dict[str, Any]]:
+    """Rescue product-like pixels just outside the mask before the wash.
+
+    The wash replaces every pixel outside ``keep`` with the paper field. When the
+    segmenter misses part of the product, that part is erased. This finds
+    coherent, non-paper regions that are attached to the mask and keeps them:
+
+    * tone, chroma and texture are compared against the estimated paper field;
+    * only connected regions above a minimum area that touch the mask survive,
+      so a far table edge or backdrop band is not protected;
+    * border-connected regions are background and are left to the wash;
+    * a neutral region darker than paper is treated as cast shadow and washed;
+      product that is coloured, textured, or brighter than paper is kept;
+    * thin strips (hairs, creases, the soft shadow ring) stay washable;
+    * pixels inside the prop-removal region are never rescued.
+
+    The result is a binary mask to OR into ``keep``. It never grows into the
+    trusted mask, only protects what the wash would otherwise delete.
+    """
+    height, width = image.shape[:2]
+    frame = height * width
+    empty = np.zeros_like(keep)
+    info: dict[str, Any] = {"rescued_pixels": 0, "rescued_fraction": 0.0, "components": 0}
+
+    lab_image = cv2.cvtColor(image, cv2.COLOR_BGR2LAB)
+    lab_field = cv2.cvtColor(
+        np.clip(field, 0, 255).astype(np.uint8), cv2.COLOR_BGR2LAB
+    )
+    luminance = lab_image[:, :, 0].astype(np.float32)
+    field_l = lab_field[:, :, 0].astype(np.float32)
+    da = lab_image[:, :, 1].astype(np.float32) - lab_field[:, :, 1].astype(np.float32)
+    db = lab_image[:, :, 2].astype(np.float32) - lab_field[:, :, 2].astype(np.float32)
+    chroma = np.sqrt(da * da + db * db)
+    # Shadows are neutral and darker than paper; product is usually coloured,
+    # textured, or brighter. Keep the signed tone so a soft darker cast shadow
+    # is washed, not frozen into the output.
+    signed_tone = luminance - field_l
+    saturation = cv2.cvtColor(image, cv2.COLOR_BGR2HSV)[:, :, 1].astype(np.float32)
+
+    gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY).astype(np.float32)
+    k = max(5, (min(height, width) // 180) | 1)
+    mean = cv2.blur(gray, (k, k))
+    square = cv2.blur(gray * gray, (k, k))
+    texture = np.sqrt(np.clip(square - mean * mean, 0, None))
+
+    deviates = (
+        (np.abs(signed_tone) >= WASH_GUARD_TONE)
+        | (chroma >= WASH_GUARD_CHROMA)
+        | (texture >= WASH_GUARD_TEXTURE)
+    )
+    candidate = (deviates & (keep == 0) & (remove == 0)).astype(np.uint8)
+    if not candidate.any():
+        return empty, info
+    candidate = cv2.morphologyEx(candidate, cv2.MORPH_CLOSE, _ellipse(2))
+
+    # Only rescue a deviant region that is attached to the product mask. A
+    # missed garment is contiguous with the part the model found; a far table
+    # edge or backdrop band is not, and must not be protected.
+    ring = cv2.dilate(
+        keep, _ellipse(max(2, int(min(height, width) * 0.012)))
+    )
+    ring = cv2.bitwise_and(ring, cv2.bitwise_not(keep))
+
+    count, labels, stats, _ = cv2.connectedComponentsWithStats(candidate, 8)
+    min_area = max(64, int(frame * WASH_GUARD_MIN_AREA))
+    # Tone alone can describe a soft cast shadow. Require a thick core before
+    # trusting brightness/texture, so a thin shadow strip (blemish) still gets
+    # washed while a solid product part is kept.
+    core_radius = max(3, int(min(height, width) * 0.008))
+    rescue = np.zeros_like(keep)
+    rescued_components = 0
+    for index in range(1, count):
+        if stats[index, cv2.CC_STAT_AREA] < min_area:
+            continue
+        component = labels == index
+        if not component.any() or not (component & (ring > 0)).any():
+            continue
+        x, y, box_w, box_h = _component_box(stats, index)
+        if x <= 1 or y <= 1 or x + box_w >= width - 1 or y + box_h >= height - 1:
+            # Border-connected: background surface or backdrop, not a missed
+            # product part. Leave it to the wash.
+            continue
+        texture_median = float(np.median(texture[component]))
+        saturation_median = float(np.median(saturation[component]))
+        signed_median = float(np.median(signed_tone[component]))
+        chroma_median = float(np.median(chroma[component]))
+        strong_colour = saturation_median >= 40.0 or chroma_median >= 18.0
+        textured = texture_median >= WASH_GUARD_TEXTURE
+        # Texture and brightness only rescue a thick region; thin strips (hairs,
+        # creases, soft shadow) stay washable. A thin coloured part can still be
+        # rescued on colour alone.
+        core = cv2.erode(component.astype(np.uint8) * 255, _ellipse(core_radius))
+        thick = bool(core.any())
+        if strong_colour or (thick and (textured or signed_median >= WASH_GUARD_TONE)):
+            rescue[component] = 255
+            rescued_components += 1
+
+    rescued = int((rescue > 0).sum())
+    if rescued > int(frame * 0.7):
+        # A blob this large means the whole scene deviates (not a missed part).
+        return empty, info
+    info = {
+        "rescued_pixels": rescued,
+        "rescued_fraction": round(rescued / frame, 6),
+        "components": rescued_components,
+    }
+    return rescue, info
+
+
 def wash_stage(
     image: np.ndarray,
     margin_pct: float | None = None,
@@ -1565,9 +1691,32 @@ def wash_stage(
     seed = _wash_paper_seed(image, mask, exclude=exclude)
     field = _paper_field(image, seed).astype(np.float32)
     field = field + _paper_texture(image, seed)
+    background_summary = _background_summary(image, mask, seed)
+    paper_uniform = bool(background_summary.get("uniform", True))
 
     margin = max(2, int(round(min(height, width) * margin_pct / 100.0)))
     keep = cv2.dilate(mask, _ellipse(margin))
+    guard_info: dict[str, Any] = {
+        "enabled": bool(WASH_GUARD),
+        "rescued_pixels": 0,
+        "rescued_fraction": 0.0,
+        "components": 0,
+        "background_uniform": paper_uniform,
+    }
+    if WASH_GUARD and not glass and paper_uniform:
+        rescued, guard_info = _wash_backdrop_guard(image, keep, field, remove)
+        guard_info["enabled"] = True
+        guard_info["background_uniform"] = True
+        if rescued.any():
+            keep = cv2.bitwise_or(keep, rescued)
+    elif glass:
+        guard_info["enabled"] = False
+        guard_info["reason"] = "glass keeps its generous protection margin"
+    elif not paper_uniform:
+        # A guard on a scene that is not a paper backdrop would protect the wall
+        # and lighting patches. Those shots are out of scope; keep the old wash.
+        guard_info["enabled"] = False
+        guard_info["reason"] = "background is not a uniform paper field"
     alpha = cv2.GaussianBlur(
         keep.astype(np.float32) / 255.0, (0, 0), max(1.0, feather)
     )
@@ -1629,6 +1778,12 @@ def wash_stage(
         "wash_mask_threshold": int(mask_threshold),
         "wash_prop_pixels": prop_pixels,
         "wash_prop_fraction": round(prop_pixels / max(1, height * width), 6),
+        "wash_guard_enabled": bool(guard_info.get("enabled")),
+        "wash_guard_rescued_pixels": int(guard_info.get("rescued_pixels", 0)),
+        "wash_guard_rescued_fraction": round(
+            float(guard_info.get("rescued_fraction", 0.0)), 6
+        ),
+        "wash_guard_components": int(guard_info.get("components", 0)),
     }
     checks = [
         {"name": "dimensions", "ok": True, "detail": "Keeps the original size."},
@@ -1646,6 +1801,19 @@ def wash_stage(
             ),
         },
     ]
+    rescued_pixels = int(guard_info.get("rescued_pixels", 0))
+    if rescued_pixels:
+        checks.append(
+            {
+                "name": "product guard",
+                "ok": True,
+                "detail": (
+                    f"Kept {rescued_pixels} px just outside the mask that looked "
+                    "like product (texture, colour or strong tone), so the wash "
+                    "did not erase them."
+                ),
+            }
+        )
     if prop_pixels:
         checks.append(
             {
@@ -1671,6 +1839,7 @@ def wash_stage(
             "mask_threshold": int(mask_threshold),
             "paper_level": round(paper, 2),
             "prop_pixels": prop_pixels,
+            "guard": guard_info,
         },
         "metrics": metrics,
         "rule": {"ok": True, "verdict": "pass", "checks": checks},
