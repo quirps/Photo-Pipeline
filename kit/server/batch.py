@@ -14,7 +14,7 @@ from typing import Any
 SAFE = re.compile(r"[^A-Za-z0-9._-]+")
 BARCODE_MAX = 120
 FAST_STAGE_DIM = max(512, int(os.environ.get("PIPELINE_FAST_STAGE_DIM", "1600")))
-STAGE_MODE = os.environ.get("PIPELINE_STAGE_MODE", "clean").strip().lower()
+STAGE_MODE = os.environ.get("PIPELINE_STAGE_MODE", "wash").strip().lower()
 
 
 def now() -> str:
@@ -491,6 +491,7 @@ class StageQueue:
             hard_gate,
             lightness_stage,
             stage_image,
+            wash_stage,
         )
 
         barcode = job.get("barcode") or ""
@@ -500,12 +501,17 @@ class StageQueue:
         fast = bool(job.get("fast"))
         item = self.store.get(barcode)
         item_mode = str((item or {}).get("stage_mode") or "").strip().lower()
-        requested_mode = item_mode if item_mode in ("clean", "light", "legacy") else STAGE_MODE
+        requested_mode = (
+            item_mode
+            if item_mode in ("wash", "clean", "light", "legacy")
+            else STAGE_MODE
+        )
+        wash_mode = requested_mode == "wash"
         clean_mode = requested_mode == "clean"
         legacy_mode = requested_mode == "legacy"
         light_mode = not legacy_mode
         glass_mode = bool((item or {}).get("glass"))
-        artifact_fast = fast or light_mode or glass_mode
+        artifact_fast = fast or wash_mode or light_mode or glass_mode
         if not source.is_file() or not stage_id:
             raise ValueError("missing source frame or stage id")
 
@@ -536,7 +542,9 @@ class StageQueue:
                 )
 
         stage_started = time.perf_counter()
-        if glass_mode:
+        if wash_mode:
+            result = wash_stage(image, glass=glass_mode)
+        elif glass_mode:
             result = glass_stage(image)
         elif clean_mode:
             result = clean_stage(image)
@@ -546,9 +554,13 @@ class StageQueue:
             result = lightness_stage(image)
         stage_ms = round((time.perf_counter() - stage_started) * 1000, 1)
         mode_name = (
-            "glass"
-            if glass_mode
-            else ("clean" if clean_mode else ("stage" if legacy_mode else "light"))
+            "wash"
+            if wash_mode
+            else (
+                "glass"
+                if glass_mode
+                else ("clean" if clean_mode else ("stage" if legacy_mode else "light"))
+            )
         )
         item_dir = self.cleanup_root / stage_id
         item_dir.mkdir(parents=True, exist_ok=True)

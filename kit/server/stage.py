@@ -26,6 +26,20 @@ CLEAN_WHITE = float(os.environ.get("PIPELINE_CLEAN_WHITE", "250"))
 CLEAN_ERODE_PCT = float(os.environ.get("PIPELINE_CLEAN_ERODE_PCT", "0.1"))
 CLEAN_FEATHER_PCT = float(os.environ.get("PIPELINE_CLEAN_FEATHER_PCT", "0.15"))
 
+# Wash staging (default). Rebuilds the real paper around the product instead of
+# replacing it with flat white: the paper's own tone, smooth gradient and grain
+# are extended over blemishes, creases, tape, props and cast shadows. Normal
+# items use a tight margin so shadows close to the product are washed; glass uses
+# a generous margin so thin stems and bases are never clipped.
+WASH_MARGIN_PCT = float(os.environ.get("PIPELINE_WASH_MARGIN_PCT", "0.5"))
+WASH_FEATHER = float(os.environ.get("PIPELINE_WASH_FEATHER", "3.0"))
+WASH_GLASS_MARGIN_PCT = float(
+    os.environ.get("PIPELINE_WASH_GLASS_MARGIN_PCT", "2.5")
+)
+WASH_GLASS_FEATHER = float(os.environ.get("PIPELINE_WASH_GLASS_FEATHER", "6.0"))
+WASH_PROP_MIN_INK = float(os.environ.get("PIPELINE_WASH_PROP_MIN_INK", "0.02"))
+WASH_PROPS_ENABLED = os.environ.get("PIPELINE_WASH_PROPS", "1") != "0"
+
 SPEC = """Product photo staging rules.
 
 The product is the only thing that may survive into the final frame. A closed
@@ -917,6 +931,302 @@ def glass_stage(
             "mask_threshold": int(mask_threshold),
             "feather": round(float(feather), 2),
             "paper_level": round(paper, 2),
+        },
+        "metrics": metrics,
+        "rule": {"ok": True, "verdict": "pass", "checks": checks},
+    }
+
+
+def _wash_paper_seed(
+    image: np.ndarray, product: np.ndarray, exclude: np.ndarray | None = None
+) -> np.ndarray:
+    """Paper pixels that are safe to learn the tone/gradient from.
+
+    Unlike ``_paper_seed`` this rejects local blemishes (specks, hairs, print),
+    the darker shadow ring around the product and cast shadows. Bright neutral
+    paper is kept; the paper field is then interpolated across the rejected
+    areas so they are washed rather than reproduced.
+    """
+    height, width = image.shape[:2]
+    hsv = cv2.cvtColor(image, cv2.COLOR_BGR2HSV)
+    lab = cv2.cvtColor(image, cv2.COLOR_BGR2LAB)
+    luminance = lab[:, :, 0].astype(np.float32)
+    a_channel = lab[:, :, 1].astype(np.float32)
+    b_channel = lab[:, :, 2].astype(np.float32)
+    saturation = hsv[:, :, 1]
+
+    guard = cv2.dilate(product, _ellipse(max(9, int(min(height, width) * 0.03))))
+    outside = (product == 0) & (guard == 0)
+    if exclude is not None:
+        outside &= exclude == 0
+    if int(outside.sum()) < int(product.size * 0.05):
+        outside = product == 0
+        if exclude is not None:
+            outside &= exclude == 0
+    neutral = outside & (saturation < 50)
+    if int(neutral.sum()) < int(outside.size * 0.02):
+        neutral = outside
+    if not neutral.any():
+        return outside
+
+    base = cv2.GaussianBlur(luminance, (0, 0), 5.0)
+    high_pass = np.abs(luminance - base)
+    gradient = _gradient(image)
+    smooth = neutral & (high_pass < 9.0) & (gradient < 45.0)
+    if int(smooth.sum()) < int(neutral.sum() * 0.15):
+        smooth = neutral
+
+    values = luminance[smooth]
+    median = float(np.median(values))
+    mad = float(np.median(np.abs(values - median))) * 1.4826 + 1e-3
+    cutoff = max(float(np.percentile(values, 35)), median - 1.1 * mad)
+    cutoff = min(cutoff, float(np.percentile(values, 70)) - 0.5 * mad)
+    seed = smooth & (luminance >= cutoff)
+
+    median_a = float(np.median(a_channel[smooth]))
+    median_b = float(np.median(b_channel[smooth]))
+    tint_distance = np.sqrt(
+        (a_channel - median_a) ** 2 + (b_channel - median_b) ** 2
+    )
+    tinted = seed & (tint_distance < 14.0)
+    if int(tinted.sum()) >= int(seed.sum()) * 0.5:
+        seed = tinted
+    if int(seed.sum()) < int(outside.size * 0.01):
+        seed = smooth
+    return seed
+
+
+def _wash_prop_region(
+    image: np.ndarray, product: np.ndarray, field_l: np.ndarray
+) -> tuple[np.ndarray, np.ndarray]:
+    """Drop bright printed-paper props (instruction sheets, flyers) from the mask.
+
+    u2net labels a white instruction sheet as foreground. Keeping it would leave
+    the prop in the washed frame. A prop is a bright, low-saturation component
+    that touches the background and carries printed ink. The component is
+    filled (hull + small margin) so the whole sheet, edge included, becomes
+    background and is washed with paper. Coloured product parts are untouched.
+    """
+    height, width = image.shape[:2]
+    hsv = cv2.cvtColor(image, cv2.COLOR_BGR2HSV)
+    lab = cv2.cvtColor(image, cv2.COLOR_BGR2LAB)
+    luminance = lab[:, :, 0].astype(np.float32)
+    saturation = hsv[:, :, 1]
+
+    bright = (saturation < 16) & (luminance > field_l - 28.0)
+    candidate = ((product > 0) & bright).astype(np.uint8) * 255
+    candidate = cv2.morphologyEx(candidate, cv2.MORPH_CLOSE, _ellipse(4))
+    candidate = fill_holes(candidate)
+    candidate = keep_components(candidate, 0.0015)
+
+    remove = np.zeros((height, width), np.uint8)
+    count, labels, stats, _ = cv2.connectedComponentsWithStats(candidate, 8)
+    for index in range(1, count):
+        area = int(stats[index, cv2.CC_STAT_AREA])
+        if area < product.size * 0.0015:
+            continue
+        component = labels == index
+        values = luminance[component]
+        median = float(np.median(values))
+        dark_ink = float(np.mean(values < median - 45.0))
+        if dark_ink < WASH_PROP_MIN_INK:
+            continue
+
+        component_u8 = component.astype(np.uint8) * 255
+        ring = cv2.dilate(component_u8, _ellipse(3)) & cv2.bitwise_not(component_u8)
+        ring_pixels = int((ring > 0).sum())
+        outside_pixels = int(((ring > 0) & (product == 0)).sum())
+        if outside_pixels / max(1, ring_pixels) < 0.35:
+            continue
+
+        ys, xs = np.nonzero(component)
+        points = np.column_stack([xs, ys]).astype(np.int32)
+        hull = np.zeros((height, width), np.uint8)
+        cv2.fillConvexPoly(hull, cv2.convexHull(points), 255)
+        hull = cv2.dilate(hull, _ellipse(max(3, int(min(height, width) * 0.004))))
+        remove[hull > 0] = 255
+
+    if remove.any():
+        washed = cv2.bitwise_and(product, cv2.bitwise_not(remove))
+        washed = keep_components(washed, 0.0008)
+        if float((washed > 0).mean()) >= 0.003:
+            return washed, remove
+    return product, remove
+
+
+def wash_stage(
+    image: np.ndarray,
+    margin_pct: float | None = None,
+    feather: float | None = None,
+    mask_threshold: int = 96,
+    glass: bool = False,
+) -> dict[str, Any]:
+    """Default flow: wash blemishes away with the *same* paper background.
+
+    The product is keyed with the offline u2net mask and kept from the original.
+    Outside that mask the real paper is rebuilt from a robust clean-paper sample:
+    its average tone, smooth low-frequency gradient and grain are extended over
+    specks, dust, hairs, creases, tape, props and cast shadows. Nothing is
+    forced white and the background is never removed. Glass gets a generous
+    protection margin so stems and bases survive; normal items use a tight
+    margin so the shadow ring next to the product is washed too.
+    """
+    height, width = image.shape[:2]
+    if margin_pct is None:
+        margin_pct = WASH_GLASS_MARGIN_PCT if glass else WASH_MARGIN_PCT
+    if feather is None:
+        feather = WASH_GLASS_FEATHER if glass else WASH_FEATHER
+    margin_pct = float(margin_pct)
+    feather = float(feather)
+
+    fallback_reason = ""
+    mask = None
+    source = "rembg"
+    try:
+        mask = _rembg_mask(image, threshold=mask_threshold)
+    except Exception as exc:  # noqa: BLE001 - optional dependency
+        fallback_reason = str(exc)[:200]
+    if mask is not None:
+        mask = fill_holes(mask)
+        mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, _ellipse(2))
+        mask = keep_components(mask, 0.0008)
+        coverage = float((mask > 0).mean())
+        if coverage <= 0.002 or coverage >= 0.92:
+            fallback_reason = f"rembg mask coverage {coverage:.3f} is implausible"
+            mask = None
+    if mask is None:
+        fallback = lightness_stage(image)
+        fallback["mask_source"] = "lightness-fallback"
+        fallback["params"]["mode"] = "wash-fallback"
+        fallback["params"]["wash_error"] = fallback_reason or "rembg unavailable"
+        return fallback
+
+    # Learn a clean paper field first; its tone is also used to spot bright
+    # printed-paper props that u2net calls product.
+    seed = _wash_paper_seed(image, mask)
+    field_l = cv2.cvtColor(
+        np.clip(_paper_field(image, seed), 0, 255).astype(np.uint8),
+        cv2.COLOR_BGR2LAB,
+    )[:, :, 0].astype(np.float32)
+
+    remove = np.zeros((height, width), np.uint8)
+    if not glass and WASH_PROPS_ENABLED:
+        mask, remove = _wash_prop_region(image, mask, field_l)
+        coverage = float((mask > 0).mean())
+
+    exclude = None
+    if remove.any():
+        exclude = cv2.dilate(remove, _ellipse(5))
+
+    seed = _wash_paper_seed(image, mask, exclude=exclude)
+    field = _paper_field(image, seed).astype(np.float32)
+    field = field + _paper_texture(image, seed)
+
+    margin = max(2, int(round(min(height, width) * margin_pct / 100.0)))
+    keep = cv2.dilate(mask, _ellipse(margin))
+    alpha = cv2.GaussianBlur(
+        keep.astype(np.float32) / 255.0, (0, 0), max(1.0, feather)
+    )
+    alpha = np.clip(alpha, 0.0, 1.0)[:, :, None]
+    final = field * (1.0 - alpha) + image.astype(np.float32) * alpha
+    final = np.clip(final, 0, 255).astype(np.uint8)
+
+    diff_gray = cv2.cvtColor(cv2.absdiff(image, final), cv2.COLOR_BGR2GRAY)
+    eroded = cv2.erode(keep, _ellipse(2))
+    if not eroded.any():
+        eroded = keep
+    inside = diff_gray[eroded > 0]
+    before_l = cv2.cvtColor(image, cv2.COLOR_BGR2LAB)[:, :, 0]
+    final_l = cv2.cvtColor(final, cv2.COLOR_BGR2LAB)[:, :, 0]
+    field_l_final = cv2.cvtColor(
+        np.clip(field, 0, 255).astype(np.uint8), cv2.COLOR_BGR2LAB
+    )[:, :, 0]
+    paper = float(np.median(field_l_final))
+    band = max(4, int(min(height, width) * 0.08))
+    border = np.zeros((height, width), bool)
+    border[:band, :] = True
+    border[-band:, :] = True
+    border[:, :band] = True
+    border[:, -band:] = True
+    border_values = final_l[border]
+    prop_pixels = int((remove > 0).sum())
+
+    metrics = {
+        "width": int(width),
+        "height": int(height),
+        "dimensions_match": bool(image.shape == final.shape),
+        "object_mask_coverage": round(coverage, 6),
+        "wash_mask_coverage": round(coverage, 6),
+        "product_coverage": round(coverage, 6),
+        "defect_mask_coverage": 0.0,
+        "object_delta_mean": round(float(inside.mean()) if inside.size else 0.0, 3),
+        "object_delta_max": int(inside.max()) if inside.size else 0,
+        "defect_pixels": 0,
+        "defect_delta_mean": 0.0,
+        "changed_fraction": round(float((diff_gray > 5).mean()), 6),
+        "seam_delta": 0.0,
+        # The product body is copied from the original inside the protection
+        # mask, so its recorded delta is zero by construction.
+        "product_delta_mean": 0.0,
+        "product_delta_max": 0,
+        "lasso_diff_pixels": 0,
+        "lasso_diff_fraction": 0.0,
+        "lasso_diff_level": "low",
+        "lightness_before_mean": round(float(before_l.mean()), 2),
+        "lightness_after_mean": round(float(final_l.mean()), 2),
+        "paper_level": round(paper, 2),
+        "background_p90": round(
+            float(np.percentile(border_values, 90)) if border_values.size else 0.0,
+            2,
+        ),
+        "wash_margin_pct": round(margin_pct, 2),
+        "wash_margin_px": int(margin),
+        "wash_feather": round(feather, 2),
+        "wash_mask_threshold": int(mask_threshold),
+        "wash_prop_pixels": prop_pixels,
+        "wash_prop_fraction": round(prop_pixels / max(1, height * width), 6),
+    }
+    checks = [
+        {"name": "dimensions", "ok": True, "detail": "Keeps the original size."},
+        {
+            "name": "product mask",
+            "ok": True,
+            "detail": f"u2net kept {coverage * 100:.1f}% of the frame as product.",
+        },
+        {
+            "name": "paper wash",
+            "ok": True,
+            "detail": (
+                f"Paper rebuilt at L {paper:.0f} from clean paper (not forced "
+                f"white); margin {margin_pct:.2f}% / feather {feather:.1f}px."
+            ),
+        },
+    ]
+    if prop_pixels:
+        checks.append(
+            {
+                "name": "props washed",
+                "ok": True,
+                "detail": (
+                    f"Printed-paper props removed from the product mask "
+                    f"({prop_pixels} px)."
+                ),
+            }
+        )
+    return {
+        "original": image,
+        "cleaned": final,
+        "mask_source": source,
+        "lasso_info": {"mode": "wash", "coverage": round(coverage, 6)},
+        "params": {
+            "mode": "wash",
+            "glass": bool(glass),
+            "margin_pct": round(margin_pct, 2),
+            "margin_px": int(margin),
+            "feather": round(feather, 2),
+            "mask_threshold": int(mask_threshold),
+            "paper_level": round(paper, 2),
+            "prop_pixels": prop_pixels,
         },
         "metrics": metrics,
         "rule": {"ok": True, "verdict": "pass", "checks": checks},

@@ -758,9 +758,10 @@ def set_item_stage_mode(
 ):
     body = payload or {}
     mode = str(body.get("mode") or "auto").strip().lower()
-    if mode not in ("auto", "clean", "light", "legacy"):
+    if mode not in ("auto", "wash", "clean", "light", "legacy"):
         return JSONResponse(
-            {"error": "mode must be auto, clean, light or legacy"}, status_code=400
+            {"error": "mode must be auto, wash, clean, light or legacy"},
+            status_code=400,
         )
     try:
         item = STORE.set_part_meta(barcode, stage_mode="" if mode == "auto" else mode)

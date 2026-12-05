@@ -5,6 +5,43 @@ doc still applies. This supersedes `HANDOFF-2026-12-03.md`.
 Server is running on 8787 (FastAPI) and 8788 (HTTPS capture proxy).
 Extension is **0.6.6** (`site.js` 0.4.7, `sessions.js` 0.6.2, `background.js` current).
 
+### Default stage is now a paper wash 2026-12-04 15:43
+
+Operator rejected the flat-white `clean_stage()` background and the "easy"
+sample set. New default is `wash`, implemented in `kit/server/stage.py ->
+wash_stage()` and used by `batch.STAGE_MODE=wash`:
+
+- Keeps the **same paper** background: robust clean-paper seed (ignores specks,
+  print, shadow ring, cast shadows), low-frequency field + paper grain, blended
+  over the background outside the product. No flat white, no background
+  removal, no hard cutout.
+- Product copied untouched. Normal items use margin **0.5% / feather 3 px** so
+  the shadow ring is washed; glass (`glass: true`) uses **2.5% / 6 px** and
+  drops prop suppression, so stems/bases survive.
+- Printed-paper props (instruction sheets/flyers) that u2net labels as product
+  are detected (bright, low saturation, printed ink, touches background), hulled
+  and removed from the product mask so the wash covers them. This fixes NMZ9080
+  and NMZ9082.
+- Env: `PIPELINE_WASH_MARGIN_PCT`, `PIPELINE_WASH_FEATHER`,
+  `PIPELINE_WASH_GLASS_MARGIN_PCT`, `PIPELINE_WASH_GLASS_FEATHER`,
+  `PIPELINE_WASH_PROP_MIN_INK`, `PIPELINE_WASH_PROPS` (0 disables prop
+  suppression). `clean` stays as an optional pure-white mode;
+  `light` and `legacy` still exist. `stage_mode` now accepts `wash`.
+- Restaged the tough frames in `wash`: NCM9339/0001, NMB16350/0001,
+  NRC25052/0001, NMZ9079/0001, NMB16398/0001, NMZ9082/0002, NNB5805/0001,
+  NMZ9091/0001 (NMZ9080/0001 and NMZ9093/0001 were also restaged). All report
+  `mode=wash`, `mask_source=rembg`, `product_delta_max=0`, rule pass, hard gate
+  false.
+- New report: `http://127.0.0.1:8787/reports/samples-latest/` ->
+  `samples-20261204-155027` (8 cards, reordered with 3 featured examples:
+  NCM9339 dark backdrop/prop, NMZ9082 printed sheets, NRC25052 hanger/creases;
+  plus NMZ9079 RC-truck sheet, NMB16398 crease, NMB16350 shadow band, NNB5805
+  doll, NMZ9091 glass). Featured quick-look contact sheet link is in the intro.
+  Size slider + draggable before/after + diff heat map.
+- Files: `kit/server/stage.py`, `batch.py`, `app.py`, `static/stage.html`;
+  installed copies updated; server restarted. Backup:
+  `backups/pp-backup-20261204-152952-wash-stage`.
+
 ### Patch applied 2026-12-04 12:58 (bug #1 + bug #2)
 
 - `kit/server/app.py -> stage_parts()`: every session card now becomes a `parts`
@@ -120,7 +157,10 @@ report. Each card has a draggable before/after and a pixel-change heat map, plus
 a size slider for thumbnails. Regenerate with the script pattern in the
 opencode temp notes; regenerate after any restage.
 
-### Clean white background for every non-glass item 2026-12-04 14:23
+### (Superseded 15:43) Clean white background for every non-glass item 2026-12-04 14:23
+
+> This flat-white approach was **rejected by the operator**; the default is now
+> the paper `wash` (see the 15:43 section at the top). Kept for history.
 
 Operator: even normal items show paper defects/shadows far more than the Canon
 T7 shots; remove them at all costs. The old white-lift made every speck and cast

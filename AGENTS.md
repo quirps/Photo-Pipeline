@@ -1,10 +1,16 @@
 # Photo Pipeline — session map (AGENTS.md)
 
-Last mapped: 2026-11-23 (consolidated off the USB drive)
+Last mapped: 2026-12-04 (paper-wash default)
 Canonical source/kit: `%LOCALAPPDATA%\PhotoPipeline\kit`
 Installed copy: `%LOCALAPPDATA%\PhotoPipeline`
 USB backup (no longer required): `I:\`
-Not a git repo (no tree is under version control).
+Git repo: `origin` = https://github.com/quirps/Photo-Pipeline.git, branch `main`.
+
+## Git workflow
+
+- Remote: `origin` → https://github.com/quirps/Photo-Pipeline.git (branch `main`).
+- **Push after every commit** (`git push origin main`). Never leave commits unpushed; every agent must follow this.
+- Only `kit/` sources and docs are tracked. `/server`, `/extension`, `/tools`, `/venv`, `data/`, `storage/`, `cleanup/`, `chrome/`, `backups/`, logs, `*.onnx` and `*.exe` are gitignored runtime/media.
 
 ## Read this first
 
@@ -13,7 +19,7 @@ Not a git repo (no tree is under version control).
 - Opencode is installed locally at `%LOCALAPPDATA%\PhotoPipeline\opencode\opencode.exe` (added to user PATH). Auth lives at `%USERPROFILE%\.local\share\opencode\auth.json`; config at `%USERPROFILE%\.config\opencode\opencode.jsonc`. An older auth copy remains at `I:\opencode\auth.json` as a USB backup. Never print, copy, or commit these keys.
 - `pipeline-relay.apk` is byte-identical in `kit\`, `kit\server\static\`, and `server\static\` (current 0.2.2 build SHA-256 `DC4AECDC…CBA045C`).
 - `packages\PhotoPipeline-0.2.2.zip` is the downloaded kit archive; `backups\pp-backup-20261123-131059` is the pre-update source/storage backup.
-- Background tuning notes are in `glass-notes.md`. Default non-glass staging is `stage.clean_stage()` (`batch.STAGE_MODE=clean`): u2net product mask + flat-white background (env `PIPELINE_CLEAN_WHITE` default 250, `PIPELINE_CLEAN_ERODE_PCT` 0.1, `PIPELINE_CLEAN_FEATHER_PCT` 0.15). Glass items use the natural paper rebuild (`glass=true`). Per-item override: `stage_mode` (`clean`/`light`/`legacy`, empty = default) via `POST /api/items/{barcode}/stage-mode`; NMZ9086 is forced to `light`. The old lift (`lightness_stage`) uses `PIPELINE_WHITE_TARGET` (238) / `PIPELINE_WHITE_MAX_GAIN` (2.2). Any of these need a server restart + re-stage.
+- Background tuning notes are in `glass-notes.md`. Default staging is **`wash`** (`batch.STAGE_MODE=wash`, `stage.wash_stage()`): keep the real paper background and wash blemishes/props/shadows with a robust clean-paper field (tone + smooth gradient + grain), product copied untouched. Normal margin 0.5% / feather 3 px; glass (`glass=true`) margin 2.5% / feather 6 px, stems/bases protected. Env: `PIPELINE_WASH_MARGIN_PCT`, `PIPELINE_WASH_FEATHER`, `PIPELINE_WASH_GLASS_MARGIN_PCT`, `PIPELINE_WASH_GLASS_FEATHER`, `PIPELINE_WASH_PROP_MIN_INK`. `clean_stage()` is still available as an optional pure-white mode (`PIPELINE_CLEAN_WHITE` 250); `lightness_stage()` uses `PIPELINE_WHITE_TARGET` (238) / `PIPELINE_WHITE_MAX_GAIN` (2.2); `legacy` remains. Per-item override: `stage_mode` (`wash`/`clean`/`light`/`legacy`, empty = default) via `POST /api/items/{barcode}/stage-mode`; NMZ9086 is forced to `light` because u2net misses its left stem. Any change needs a server restart + re-stage. Tough-sample report: `http://127.0.0.1:8787/reports/samples-latest/`.
 
 ## What it is
 
@@ -122,6 +128,14 @@ Note the naming mismatch: source/dev uses `.venv`; the installed tree uses `venv
 | `PIPELINE_DATA_ROOT` | `STORAGE.parent\data` | `items.json` |
 | `PIPELINE_CLEANUP_ROOT` | `server\..\cleanup` | staged artifacts |
 | `PIPELINE_BLUR_THRESHOLD` | 100 | retake cutoff |
+| `PIPELINE_STAGE_MODE` | `wash` | default stage mode (`wash`/`clean`/`light`/`legacy`) |
+| `PIPELINE_WASH_MARGIN_PCT` | 0.5 | normal product protection margin (% short side) |
+| `PIPELINE_WASH_FEATHER` | 3.0 | normal wash blend feather (px) |
+| `PIPELINE_WASH_GLASS_MARGIN_PCT` | 2.5 | glass protection margin (% short side) |
+| `PIPELINE_WASH_GLASS_FEATHER` | 6.0 | glass wash blend feather (px) |
+| `PIPELINE_WASH_PROP_MIN_INK` | 0.02 | printed-ink fraction to treat a bright component as a paper prop |
+| `PIPELINE_WASH_PROPS` | 1 | set `0` to disable paper-prop suppression |
+| `PIPELINE_CLEAN_WHITE` | 250 | optional `clean` mode flat-white level |
 | `PIPELINE_TOKEN` | empty | if set, `/upload` requires `X-Pipeline-Token` |
 | `PIPELINE_JUDGE_PROFILE` / `_PROVIDER` | first ready profile | default judge |
 | `PIPELINE_GEMINI_*`, `PIPELINE_DEEPSEEK_*`, `PIPELINE_OPENROUTER_*`, `PIPELINE_OLLAMA_*`, `PIPELINE_OPENAI_*` | — | judge models/URLs/keys |
@@ -206,7 +220,7 @@ adb logcat | findstr /i "PipelineRelay Canon PTP usb"
 
 ## Gotchas / traps
 
-- **No VCS.** Nothing is tracked. Take copies before destructive changes. `install.ps1 -Force` wipes the installed tree including photos; `uninstall.ps1` (and the hotkey) deletes photos unless run with `-KeepPhotos`.
+- **Git, not the runtime tree.** The repo tracks `kit/` sources and docs; `/server`, `/extension`, `/tools`, `/venv`, `data/`, `storage/`, `cleanup/`, `chrome/`, `backups/`, logs, `*.onnx` and `*.exe` are gitignored. Commit and push after every change. `install.ps1 -Force` wipes the installed tree including photos; `uninstall.ps1` (and the hotkey) deletes photos unless run with `-KeepPhotos`.
 - **USB no longer required.** The kit, models, Python installer, APK, opencode, package archive, and backups are all under `%LOCALAPPDATA%\PhotoPipeline`. `I:\` is only a backup now. Before wiping/disposing of the USB, verify `kit\server\app.py` matches the installed copy and `/app` still serves SHA-256 `DC4AECDC…CBA045C`; then wipe the USB, which still contains `opencode\auth.json`.
 - **Two storage/data roots.** Installed launchers use `%LOCALAPPDATA%\PhotoPipeline\storage|cleanup|data`; a manual uvicorn started inside `...\PhotoPipeline\server` uses `server\storage|data`. Check `/api/photos` and the upload timestamp file location before debugging "missing" photos. As mapped after the 0.2.2 update: root `storage` has two phone uploads from 13:12; root `data|cleanup` are empty; installed `server\data\items.json` still exists (copied demo data, unused by the installed launcher); the old `server\storage` stray JPEG was backed up and removed by `update.ps1`.
 - **Stale absolute paths in `items.json`.** `%LOCALAPPDATA%\PhotoPipeline\kit\server\data\items.json` (and the installed copy) references `C:\Users\Joe\Documents\Playground\photo-pipeline\server\storage\...`. Restaging those frames will fail ("source frame missing"). Safe demo data, but do not assume frames resolve.

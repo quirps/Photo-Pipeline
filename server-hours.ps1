@@ -122,8 +122,11 @@ function Register-Hours {
   # Daily tasks do not need elevation. Repetition every 30 minutes during the
   # work window means a machine that was off at 09:00 still starts soon after
   # it comes back up.
+  # Extension removal is intentionally NOT scheduled: it opens/closes Chrome.
+  # Remove the stale task if an older build registered it.
   & schtasks.exe /Delete /TN "PhotoPipeline-Start" /F 2>$null | Out-Null
   & schtasks.exe /Delete /TN "PhotoPipeline-Stop" /F 2>$null | Out-Null
+  & schtasks.exe /Delete /TN "PhotoPipeline-ExtensionRemove" /F 2>$null | Out-Null
   $out1 = & schtasks.exe /Create /TN "PhotoPipeline-Start" /TR $startTr /SC DAILY /ST $startAt /RI 30 /DU $duration /F 2>&1
   $out2 = & schtasks.exe /Create /TN "PhotoPipeline-Stop" /TR $stopTr /SC DAILY /ST $stopAt /F 2>&1
   if ($LASTEXITCODE -ne 0) {
@@ -135,7 +138,7 @@ function Register-Hours {
 }
 
 function Unregister-Hours {
-  foreach ($name in @("PhotoPipeline-Start", "PhotoPipeline-Stop")) {
+  foreach ($name in @("PhotoPipeline-Start", "PhotoPipeline-Stop", "PhotoPipeline-ExtensionRemove")) {
     try { Unregister-ScheduledTask -TaskName $name -Confirm:$false -ErrorAction Stop; Write-Host "Removed $name." } catch { }
   }
 }

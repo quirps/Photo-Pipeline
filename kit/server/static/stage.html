@@ -285,7 +285,7 @@ async function toggleGlass(part) {
     btn.classList.toggle("on", part.glass);
   };
   paintGlass();
-  toast((next ? "Glass cut on" : "Glass cut off") + " for " + part.barcode + "; re-staging...");
+  toast((next ? "Glass protection on" : "Glass protection off") + " for " + part.barcode + "; re-staging...");
   try {
     const response = await fetch("/api/items/" + encodeURIComponent(part.barcode) + "/glass", {
       method: "POST",
@@ -295,7 +295,7 @@ async function toggleGlass(part) {
     const data = await response.json().catch(() => ({}));
     if (!response.ok) throw new Error(data.error || ("glass returned " + response.status));
     const count = (data.queued || []).length;
-    toast((next ? "Glass background cut on" : "Glass background cut off") + " for " +
+    toast((next ? "Glass protection on" : "Glass protection off") + " for " +
       part.barcode + "; re-staging " + count + " photo(s)...");
     setTimeout(() => refresh(), 1500);
   } catch (error) {
@@ -347,7 +347,7 @@ function renderPart(part) {
   glassBtn.className = "btn small" + (part.glass ? " on" : "");
   glassBtn.dataset.act = "glass";
   glassBtn.textContent = part.glass ? "Glass \u2713" : "Glass";
-  glassBtn.title = "Cut the backdrop to white for transparent glass (u2net cutout). Click to toggle and re-stage.";
+  glassBtn.title = "Protect glass stems/bases with a generous wash margin. Click to toggle and re-stage.";
   glassBtn.addEventListener("click", () => toggleGlass(part));
 
   const targetBtn = document.createElement("button");

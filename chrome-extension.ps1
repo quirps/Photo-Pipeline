@@ -23,6 +23,8 @@ param(
 
   [int]$Port = 9222,
   [switch]$NoRestart,
+  [switch]$LeaveClosed,
+  [switch]$Headless,
   [switch]$Force
 )
 
@@ -89,9 +91,13 @@ function Start-DebugChrome {
     "--remote-debugging-port=$Port",
     "--enable-unsafe-extension-debugging",
     "--no-first-run",
-    "--no-default-browser-check",
-    "--restore-last-session"
+    "--no-default-browser-check"
   )
+  if ($Headless) {
+    $args += @("--headless=new", "--disable-gpu")
+  } else {
+    $args += "--restore-last-session"
+  }
   $proc = Start-Process -FilePath $Chrome -ArgumentList $args -PassThru
   for ($i = 0; $i -lt 80; $i++) {
     Start-Sleep -Milliseconds 250
@@ -171,23 +177,31 @@ try {
     if ($response.error) { throw ($response.error.message) }
     Write-Host "Added extension $($response.result.id) from $resolved"
   } else {
+    Start-Sleep -Seconds 2
     $list = Invoke-Cdp -Socket $socket -Id 2 -Method "Extensions.getExtensions" -Params @{}
-    if ($list.error) { throw ($list.error.message) }
     $target = $null
-    foreach ($entry in ($list.result.extensions)) {
-      if ($entry.name -eq $NameMatch -or ([string]$entry.path) -match 'PhotoPipeline|Photo-Pipeline') {
-        $target = $entry
+    if (-not $list.error) {
+      foreach ($entry in ($list.result.extensions)) {
+        if ($entry.name -eq $NameMatch -or ([string]$entry.path) -match 'PhotoPipeline|Photo-Pipeline') {
+          $target = $entry
+        }
       }
     }
-    if (-not $target) { throw "The extension was not loaded in the debugging session." }
-    $response = Invoke-Cdp -Socket $socket -Id 3 -Method "Extensions.uninstall" -Params @{ id = $target.id }
+    # Headless Chrome may not instantiate an unpacked extension, but uninstall
+    # by the profile id still removes it.
+    $targetId = if ($target) { $target.id } elseif ($installed) { $installed.Id } else { $null }
+    if (-not $targetId) { throw "The extension was not found in the profile." }
+    $response = Invoke-Cdp -Socket $socket -Id 3 -Method "Extensions.uninstall" -Params @{ id = $targetId }
     if ($response.error) { throw ($response.error.message) }
-    Write-Host "Removed extension $($target.id)"
+    Write-Host "Removed extension $targetId"
   }
 
   $null = $socket.CloseAsync([System.Net.WebSockets.WebSocketCloseStatus]::NormalClosure, "done", [Threading.CancellationToken]::None).GetAwaiter().GetResult()
 } finally {
-  if (-not $NoRestart) {
+  if ($LeaveClosed) {
+    Write-Host "Closing Chrome (leaving it closed)..."
+    Stop-Chrome
+  } elseif (-not $NoRestart) {
     Write-Host "Closing debugging Chrome..."
     Stop-Chrome
     if ($wasRunning) {

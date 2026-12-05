@@ -3,27 +3,40 @@
 Living notes for tuning the staging whitening on clear glass. Update this table
 whenever a glass item is shot/restaged so the default can be improved.
 
-## Current default (2026-12-04)
+## Current default: paper wash (2026-12-04)
 
 Set in `kit\server\stage.py` (and installed `server\stage.py`):
 
-- `PIPELINE_WHITE_TARGET` = **238** (how white the paper is lifted to, 0-255)
-- `PIPELINE_WHITE_MAX_GAIN` = **2.2** (safety cap on the lift)
-- Algorithm: lift the paper tone toward the target, weighted by how
-  background-like each pixel is (LAB distance, darker-than-paper, gradient).
-  Product/glass edges keep their tone; no hard cutout.
+- Default stage mode is **`wash`** (`batch.STAGE_MODE=wash`,
+  `stage.wash_stage()`). It keeps the real paper background instead of replacing
+  it with flat white.
+- Algorithm: build the offline u2net product mask; drop printed-paper props
+  (instruction sheets/flyers) from it; learn a robust clean-paper sample
+  (ignores specks, print, shadow ring and cast shadows); rebuild the paper tone,
+  smooth gradient and grain; blend that paper over everything outside the
+  product so the product itself is copied untouched from the original.
+- Margins: normal items **0.5% of the short side**, feather **3 px** (washes the
+  shadow ring close to the product). Glass (`glass: true`) uses **2.5%**,
+  feather **6 px**, and no prop suppression, so thin stems/bases are protected.
+- Env overrides: `PIPELINE_WASH_MARGIN_PCT` (0.5),
+  `PIPELINE_WASH_FEATHER` (3.0), `PIPELINE_WASH_GLASS_MARGIN_PCT` (2.5),
+  `PIPELINE_WASH_GLASS_FEATHER` (6.0), `PIPELINE_WASH_PROP_MIN_INK` (0.02),
+  `PIPELINE_WASH_PROPS` (1; set `0` to disable prop suppression).
+- `wash` is also allowed as a per-item `stage_mode`. `clean` remains an
+  optional pure-white mode; `light` (the old lift) and `legacy` still exist.
+- `PIPELINE_WHITE_TARGET` = **238** and `PIPELINE_WHITE_MAX_GAIN` = **2.2** now
+  only matter for `lightness_stage()` and the wash fallback.
+- Report: `http://127.0.0.1:8787/reports/samples-latest/` (the tough originals).
 
-These are read at import time; change the env var in `start-server.ps1` (or the
-caller) and restart the server. Re-stage a frame to apply.
+Read at import time; change the env var in `start-server.ps1` (or the caller)
+and restart the server. Re-stage a frame to apply.
 
-**Scope 2026-12-04:** non-glass items no longer use the whiten/lift. They now
-use `stage.clean_stage()`: the product is keyed out and the whole background is
-replaced with flat white, so paper defects and cast shadows disappear instead of
-being brightened. Glass items keep the natural paper flow in this note. Per-item
-`stage_mode` can force `light` (lift) or `legacy` for exceptions; NMZ9086 uses
-`light` because the clean mask would erase its missed left stem.
+**Scope 2026-12-04:** the earlier flat-white `clean_stage()` was rejected by the
+operator. `wash` is the new default; glass keeps the same real-paper background
+with a wider protection margin. NMZ9086 still uses `light` because u2net misses
+its left stem (a generous margin cannot invent a missing stem).
 
-## Tuning rule (inch up, do not jump)
+## Tuning rule for the optional `light` lift (inch up, do not jump)
 
 1. Start at 238. Re-stage one representative frame of the glass item.
 2. Look at `background_p90` in `cleanup\<stageId>\result.json`.
@@ -38,10 +51,12 @@ Camera side (phone capture): use the new 1x-4x zoom to fill the frame with the
 item; a tighter capture means the paper dominates the frame and whitens more
 evenly. Keep the paper smooth and lit, avoid shadows crossing the label.
 
-## Glass natural-paper flow (temporary, until the real remover lands)
+## Glass natural-paper flow (kept as fallback; batch now calls wash)
 
-Implemented 2026-12-04 as a stopgap. This is the separate glass flow; the mask
-backend can be swapped on Monday without changing the rest.
+Implemented 2026-12-04 as a stopgap, then folded into `wash_stage(glass=True)`.
+`glass_stage()` remains in `stage.py` for old callers, but the batch queue now
+uses the wash flow for glass too. The mask backend can still be swapped on
+Monday without changing the flag/API/UI/restage plumbing.
 
 First attempt composited the cutout onto pure white. That was wrong for clear
 glass: white looked unnatural and the tight mask clipped stems. Current version
@@ -82,6 +97,10 @@ rebuilds the *actual* paper around the product instead:
 | 2026-12-04 | NMZ9091 | ANKENY VINEYARD stemmed glasses | 165/168 | 238 lift | 1.44 | 239 | 160.6 -> 228.1 | 72.9 | Lift at 238 OK; 252 too bright. **Now natural-paper glass flow**: paper L 168, bg p90 168, mask 26.8%, inside delta 0.08, stems intact, blemishes gone. |
 | 2026-12-04 | NMZ9086 | REDHAWK printed stemmed glasses | 168-173 | 252 lift | 1.47-1.50 | 254 | ~166 -> ~240-248 | 80-87 | Lift at 252 looked clean. Natural-paper flow is good for the bowls but u2net misses the left stem/base; keep Glass off for this item or retake with more edge contrast. |
 | 2026-12-04 | NMZ9093 | Plain clear stemmed glasses | 162/163 | lift 252 | 1.56 | 253 | 159.6 -> 243.1 | 90.2 | **Now natural-paper glass flow**: paper L 163, bg p90 163, mask 24.2%, stems/bases intact, blemishes gone. |
+
+2026-12-04 15:43 wash re-stage: NMZ9091 paper L 168 / bg p90 168,
+NMZ9093 paper L 163 / bg p90 163, both `mode=wash`, stems/bases intact
+(`reports/samples-latest`).
 
 Non-glass recent items for reference (do not use for the glass default):
 NMZ9082 and NMZ9079 are the RC truck + controller; NRC25052 is a red sweater.
