@@ -1,5 +1,9 @@
 # Photo Pipeline — session map (AGENTS.md)
 
+> **Push after every commit.** Every agent working in this repo must run
+> `git push origin main` immediately after committing. Do not leave commits
+> unpushed, and do not start a new task on an unpushed tree.
+
 Last mapped: 2026-12-04 (paper-wash default)
 Canonical source/kit: `%LOCALAPPDATA%\PhotoPipeline\kit`
 Installed copy: `%LOCALAPPDATA%\PhotoPipeline`

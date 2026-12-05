@@ -251,6 +251,22 @@ docs/        architecture, upload contract, cleanup design
 cleanup/     Generated cleanup results (gitignored)
 ```
 
+## Standalone background remover
+
+`../bgremover/` is a separate browser app and CLI that reuses the staging engine
+to remove product backgrounds from a folder, without the camera pipeline. It
+preserves source timestamps and order, scores edits inside the product outline
+(diff lasso), and adds a brush plus smart-lasso scrubber. Run it from the repo
+root:
+
+```
+bash bgremover/run.sh          # http://127.0.0.1:8790
+python -m bgremover batch --input photos --out photos-removed
+```
+
+See [../bgremover/README.md](../bgremover/README.md) for the output contract,
+alerts, tests, and the Linux/WSL live harness.
+
 ## Next
 
 - Run a real batch and tune the defect detector on your photos.

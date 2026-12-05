@@ -7,9 +7,21 @@ import cv2
 import numpy as np
 
 MAX_PREVIEW = 1600
-REMBG_ENABLED = os.environ.get("PIPELINE_REMBG", "0") == "1"
-_REMBG_SESSION = None
+# rembg is on by default because the standalone background remover and the wash
+# stages depend on it. Set PIPELINE_REMBG=0 to force the GrabCut fallback.
+REMBG_ENABLED = os.environ.get("PIPELINE_REMBG", "1") != "0"
+# Native-ish segmentation: thin legs and low-contrast surfaces need the detail.
+REMBG_MAX_DIM = int(os.environ.get("BGR_MAX_DIM", "1600"))
+GRABCUT_MAX_DIM = 512
+GRABCUT_ITERS = 3
+# BiRefNet keeps thin/low-contrast product intact and includes far less shadow
+# than u2net. Override with BGR_MODEL.
+REMBG_MODEL = os.environ.get("BGR_MODEL", "birefnet-general-lite")
+_REMBG_SESSIONS: dict[str, object] = {}
 _REMBG_LOCK = threading.Lock()
+# Soft alpha (0-255, full frame) from the last rembg pass, before thresholding.
+# The staging render can use it as a matte instead of a binary mask + blur.
+SOFT_ALPHA: np.ndarray | None = None
 
 
 class CleanupError(ValueError):
@@ -44,35 +56,67 @@ def keep_components(mask: np.ndarray, min_area_fraction: float = 0.0005) -> np.n
     if count <= 1:
         return mask
     min_area = max(8, int(mask.size * min_area_fraction))
-    out = np.zeros_like(mask)
-    kept = False
-    for index in range(1, count):
-        if stats[index, cv2.CC_STAT_AREA] >= min_area:
-            out[labels == index] = 255
-            kept = True
-    if not kept:
-        index = 1 + int(np.argmax(stats[1:, cv2.CC_STAT_AREA]))
-        out[labels == index] = 255
-    return out
+    keep = np.zeros(count, bool)
+    keep[1:] = stats[1:, cv2.CC_STAT_AREA] >= min_area
+    if not keep.any():
+        keep[1 + int(np.argmax(stats[1:, cv2.CC_STAT_AREA]))] = True
+    return np.where(keep[labels], 255, 0).astype(np.uint8)
+
+
+def _shrink_for_mask(
+    image: np.ndarray, max_dim: int
+) -> tuple[np.ndarray, tuple[int, int] | None]:
+    """Downscale before a segmentation pass; return the image and the original size.
+
+    GrabCut and rembg scale super-linearly with pixel count, so a 4000x4000
+    frame can take minutes. A mask found at a smaller size and upscaled is a
+    good enough seed for the full-resolution refinement that follows.
+    """
+    height, width = image.shape[:2]
+    longest = max(height, width)
+    if longest <= max_dim:
+        return image, None
+    scale = max_dim / float(longest)
+    size = (max(1, int(round(width * scale))), max(1, int(round(height * scale))))
+    return cv2.resize(image, size, interpolation=cv2.INTER_AREA), (width, height)
+
+
+def _grow_mask(mask: np.ndarray, size: tuple[int, int] | None) -> np.ndarray:
+    if size is None:
+        return mask
+    return cv2.resize(mask, size, interpolation=cv2.INTER_NEAREST)
+
+
+def _grow_soft(mask: np.ndarray, size: tuple[int, int] | None) -> np.ndarray:
+    if size is None:
+        return mask
+    return cv2.resize(mask, size, interpolation=cv2.INTER_LINEAR)
 
 
 def _rembg_mask(image: np.ndarray, threshold: int = 127) -> np.ndarray:
-    global _REMBG_SESSION
     from PIL import Image
     from rembg import new_session, remove
 
-    if _REMBG_SESSION is None:
-        with _REMBG_LOCK:
-            if _REMBG_SESSION is None:
-                _REMBG_SESSION = new_session("u2net")
-    rgb = cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
-    result = remove(Image.fromarray(rgb), session=_REMBG_SESSION, only_mask=True)
+    with _REMBG_LOCK:
+        session = _REMBG_SESSIONS.get(REMBG_MODEL)
+        if session is None:
+            session = new_session(REMBG_MODEL)
+            _REMBG_SESSIONS[REMBG_MODEL] = session
+    small, restore = _shrink_for_mask(image, REMBG_MAX_DIM)
+    rgb = cv2.cvtColor(small, cv2.COLOR_BGR2RGB)
+    result = remove(Image.fromarray(rgb), session=session, only_mask=True)
     mask = np.array(result)
-    return np.where(mask > int(threshold), 255, 0).astype(np.uint8)
+    if mask.dtype != np.uint8:
+        mask = np.clip(mask, 0, 255).astype(np.uint8)
+    global SOFT_ALPHA
+    SOFT_ALPHA = _grow_soft(mask, restore)
+    out = np.where(mask > int(threshold), 255, 0).astype(np.uint8)
+    return _grow_mask(out, restore)
 
 
 def _grabcut_mask(image: np.ndarray) -> np.ndarray:
-    height, width = image.shape[:2]
+    small, restore = _shrink_for_mask(image, GRABCUT_MAX_DIM)
+    height, width = small.shape[:2]
     mask = np.zeros((height, width), np.uint8)
     rect = (
         max(1, int(width * 0.04)),
@@ -82,8 +126,9 @@ def _grabcut_mask(image: np.ndarray) -> np.ndarray:
     )
     bgd = np.zeros((1, 65), np.float64)
     fgd = np.zeros((1, 65), np.float64)
-    cv2.grabCut(image, mask, rect, bgd, fgd, 5, cv2.GC_INIT_WITH_RECT)
-    return np.where((mask == cv2.GC_FGD) | (mask == cv2.GC_PR_FGD), 255, 0).astype(np.uint8)
+    cv2.grabCut(small, mask, rect, bgd, fgd, GRABCUT_ITERS, cv2.GC_INIT_WITH_RECT)
+    out = np.where((mask == cv2.GC_FGD) | (mask == cv2.GC_PR_FGD), 255, 0).astype(np.uint8)
+    return _grow_mask(out, restore)
 
 
 def build_object_mask(

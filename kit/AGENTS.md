@@ -4,6 +4,8 @@ This folder is the local source/installer kit (v0.3.0). The canonical session ma
 
 **Read `..\AGENTS.md` first.**
 
+**Push after every commit.** Run `git push origin main` immediately after committing; never leave commits unpushed.
+
 Quick facts:
 - Installed app: `%LOCALAPPDATA%\PhotoPipeline`
 - Update: run `RUN-UPDATE.cmd` here, or `deploy\update.ps1`

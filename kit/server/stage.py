@@ -4,6 +4,7 @@ from typing import Any
 import cv2
 import numpy as np
 
+import cleanup
 from cleanup import (
     CleanupError,
     _rembg_mask,
@@ -70,11 +71,74 @@ PRODUCT_DELTA_MEAN_MAX = 0.5
 PRODUCT_DELTA_MAX = 3
 LASSO_DIFF_FAIL_LEVELS = ("medium", "high")
 LASSO_DIFF_FAIL_PIXELS = 2000
+SEGMENT_WORK_DIM = 1600
+# Longest side of the image the pipeline actually renders/writes. 0 = keep the
+# upload size. Measured peak RAM for a 4000x4000 render is ~2.2 GB; 2500 is
+# ~1.5 GB and 3000 ~1.7 GB, so 2500 leaves room for the OS/browser on a 4 GB
+# machine. Override with BGR_STAGE_MAX_DIM (0 disables the cap).
+STAGE_MAX_DIM = int(os.environ.get("BGR_STAGE_MAX_DIM", "2500"))
+FULL_FRAME_COVERAGE = 0.72
+LASSO_MIN_FILL = 0.75
+BACKGROUND_TEXTURE_STD = 6.0
+BACKGROUND_TONE_DELTA = 20.0
+BACKGROUND_MIN_AREA = 0.01
+# Off by default: the colour-gated shadow trim helps grey cast shadows but can
+# eat bright low-saturation parts (white paws, cream fur) at the lower edge.
+SHADOW_TRIM = os.environ.get("BGR_SHADOW_TRIM", "0") == "1"
+SHADOW_SAT = float(os.environ.get("BGR_SHADOW_SAT", "52"))
+SHADOW_TEX = float(os.environ.get("BGR_SHADOW_TEX", "10"))
+SHADOW_DARK = float(os.environ.get("BGR_SHADOW_DARK", "12"))
+# Radius (px, at segment scale) of the band around the neural mask where the
+# colour-deviation candidate is allowed to add missed product pixels. 0 = off.
+DEVIATION_RECOVER = int(os.environ.get("BGR_RECOVER", "16"))
+# Use the final product mask as the edge matte instead of the raw model alpha.
+# The model alpha erased deviation-recovered parts (feet, tags, thin legs).
+MATTE = os.environ.get("BGR_MATTE", "1") == "1"
+# Inward feather (Gaussian sigma, px) for the mask-derived matte. Small: the
+# matte must anti-alias the edge without eroding thin structures.
+MATTE_FEATHER = float(os.environ.get("BGR_MATTE_FEATHER", "0.8"))
+
+
+class StageCancelled(Exception):
+    """Raised when a caller asks a long stage to stop between phases."""
 
 
 def _ellipse(radius: int) -> np.ndarray:
     size = max(3, int(radius) * 2 + 1)
     return cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (size, size))
+
+
+def _crisp_alpha(soft: np.ndarray, lo: float = 0.35, width: float = 0.30) -> np.ndarray:
+    """Contrast-stretch a soft 0-255 mask into a narrow, anti-aliased edge.
+
+    The raw model probability ramps over tens of pixels; using it directly looks
+    translucent. Stretching around the 50% point keeps a clean sub-pixel-ish
+    edge without a wide translucent band.
+    """
+    ramp = (soft.astype(np.float32) / 255.0 - lo) / max(width, 1e-3)
+    return np.clip(ramp, 0.0, 1.0)
+
+
+def _matte_alpha(
+    soft: np.ndarray, product: np.ndarray, feather: float | None = None
+) -> np.ndarray:
+    """Matte derived from the final product mask, not the raw model probability.
+
+    The neural soft map dips below opaque on low-contrast parts the model misses
+    (feet, tags, thin legs). Those pixels are put back by ``_recover_band``; if
+    the boundary alpha still follows the model probability they are erased again
+    at render time. So the selected product mask is the source of truth: it is
+    feathered by ~1px inward, kept fully opaque inside, and never allowed to
+    bleed original (shadow) pixels outside the mask.
+    """
+    if feather is None:
+        feather = MATTE_FEATHER
+    mask = (product > 0).astype(np.float32)
+    alpha = cv2.GaussianBlur(mask, (0, 0), max(0.5, float(feather)))
+    alpha[product == 0] = 0.0
+    inner = cv2.erode(product, _ellipse(1)) > 0
+    alpha[inner] = 1.0
+    return np.clip(alpha, 0.0, 1.0)
 
 
 def _component_box(stats: np.ndarray, index: int) -> tuple[int, int, int, int]:
@@ -94,26 +158,36 @@ def _fill_small_holes(mask: np.ndarray, max_fraction: float = 0.02) -> np.ndarra
     if not holes.any():
         return mask
     count, labels, stats, _ = cv2.connectedComponentsWithStats(holes, 8)
-    out = mask.copy()
+    if count <= 1:
+        return mask
     limit = max(16, int(height * width * max_fraction))
-    for index in range(1, count):
-        if int(stats[index, cv2.CC_STAT_AREA]) <= limit:
-            out[labels == index] = 255
+    small = stats[:, cv2.CC_STAT_AREA] <= limit
+    small[0] = False
+    out = mask.copy()
+    out[small[labels]] = 255
     return out
+
+
+def lasso_from_mask(mask: np.ndarray, margin: int) -> np.ndarray:
+    """Hug the object silhouette instead of wrapping it in a convex hull.
+
+    A convex hull fills every concavity (between limbs, under an arm, beside a
+    prop) and, when the mask picks up a border-touching band, balloons to the
+    whole frame. Dilating the actual silhouette keeps the outline tight and
+    keeps the confidence (object area / lasso area) meaningful.
+    """
+    if not mask.any():
+        return np.zeros_like(mask)
+    radius = max(2, int(margin))
+    closed = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, _ellipse(max(2, radius // 2)))
+    return cv2.dilate(closed, _ellipse(radius))
 
 
 def _lasso_from_components(labels: np.ndarray, chosen: list[int], margin: int) -> np.ndarray:
     mask = np.zeros(labels.shape, np.uint8)
     for index in chosen:
         mask[labels == index] = 255
-    contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-    lasso = np.zeros_like(mask)
-    if not contours:
-        return lasso
-    points = np.vstack(contours)
-    hull = cv2.convexHull(points)
-    cv2.fillPoly(lasso, [hull], 255)
-    return cv2.dilate(lasso, _ellipse(max(2, margin)))
+    return lasso_from_mask(mask, margin)
 
 
 def _border_seed(image: np.ndarray) -> np.ndarray:
@@ -168,6 +242,139 @@ def _product_candidate(image: np.ndarray, base: np.ndarray) -> np.ndarray:
     return keep_components(combined, 0.001)
 
 
+def _recover_band(image: np.ndarray, base: np.ndarray, radius: int) -> np.ndarray:
+    """Add deviation pixels only inside a band around the trusted neural mask.
+
+    The neural model misses smooth low-contrast surfaces (pale plastic, white
+    fabric). A global deviation OR-in recovers them but also merges the whole
+    backdrop, which the clutter pass then eats. Constraining recovery to a band
+    around the mask fills the gap without pulling in the scene.
+    """
+    if radius <= 0 or not base.any():
+        return base
+    field = _paper_field(image, _border_seed(image))
+    deviation = _deviation_candidate(image, field)
+    band = cv2.dilate(base, _ellipse(int(radius)))
+    add = cv2.bitwise_and(deviation, band)
+    add = cv2.morphologyEx(add, cv2.MORPH_CLOSE, _ellipse(2))
+    add = keep_components(add, 0.0005)
+    if not add.any():
+        return base
+    combined = cv2.bitwise_or(base, add)
+    combined = _fill_small_holes(combined)
+    return keep_components(combined, 0.0005)
+
+
+def _background_clutter(image: np.ndarray, product: np.ndarray) -> np.ndarray:
+    """Find smooth, border-connected regions that are far darker/lighter than the
+    primary paper tone: backdrop shadows, a curtain band, a table edge.
+
+    These are background, not product: they are smooth (low local texture) and
+    reachable from the frame border, unlike the object's textured or enclosed
+    surface. Returning them lets the render backfill them with the primary tone.
+    """
+    height, width = product.shape[:2]
+    frame = height * width
+    seed = _paper_seed(image, product)
+    if not seed.any():
+        return np.zeros_like(product)
+    lab = cv2.cvtColor(image, cv2.COLOR_BGR2LAB)
+    luminance = lab[:, :, 0].astype(np.float32)
+    primary = float(np.median(luminance[seed]))
+
+    gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY).astype(np.float32)
+    k = max(5, (min(height, width) // 180) | 1)
+    mean = cv2.blur(gray, (k, k))
+    square = cv2.blur(gray * gray, (k, k))
+    texture = np.sqrt(np.clip(square - mean * mean, 0, None))
+    saturation = cv2.cvtColor(image, cv2.COLOR_BGR2HSV)[:, :, 1]
+
+    suspect = (
+        (texture < BACKGROUND_TEXTURE_STD)
+        & (saturation < 90)
+        & (np.abs(luminance - primary) > BACKGROUND_TONE_DELTA)
+    ).astype(np.uint8)
+    if not suspect.any():
+        return np.zeros_like(product)
+
+    count, labels, stats, _ = cv2.connectedComponentsWithStats(suspect, 8)
+    border_labels = (
+        set(labels[0, :]) | set(labels[-1, :]) | set(labels[:, 0]) | set(labels[:, -1])
+    )
+    border_labels.discard(0)
+    keep = np.zeros(count, bool)
+    min_area = frame * BACKGROUND_MIN_AREA
+    for index in border_labels:
+        if stats[index, cv2.CC_STAT_AREA] >= min_area:
+            keep[index] = True
+    if not keep.any():
+        return np.zeros_like(product)
+    return (keep[labels]).astype(np.uint8) * 255
+
+
+def _trim_shadow_components(
+    image: np.ndarray, product: np.ndarray
+) -> tuple[np.ndarray, int]:
+    """Drop grey contact-shadow that the segmenter fused onto the silhouette.
+
+    Only applies to colour products (a grey/metal product is left alone), and
+    only removes grey, smooth, darker-than-paper components that touch the
+    outer object edge. Coloured thin parts (pink legs, green fur) and bright
+    low-saturation interiors (a plush belly) are protected by the colour/bright
+    tests. No dilation: this never grows into the object.
+    """
+    height, width = product.shape[:2]
+    lab = cv2.cvtColor(image, cv2.COLOR_BGR2LAB)
+    lum = lab[:, :, 0].astype(np.float32)
+    sat = cv2.cvtColor(image, cv2.COLOR_BGR2HSV)[:, :, 1].astype(np.float32)
+    gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY).astype(np.float32)
+    k = max(5, (min(height, width) // 180) | 1)
+    mean = cv2.blur(gray, (k, k))
+    square = cv2.blur(gray * gray, (k, k))
+    texture = np.sqrt(np.clip(square - mean * mean, 0, None))
+
+    pb = product > 0
+    deep = cv2.erode(product, _ellipse(max(5, int(min(height, width) * 0.02)))) > 0
+    if not deep.any():
+        return product, 0
+    # A colour product is what carries a grey cast shadow. Skip grey products,
+    # where the same test would delete the body.
+    if float(np.median(sat[deep])) < 40.0:
+        return product, 0
+
+    seed = _paper_seed(image, product)
+    primary = float(np.median(lum[seed])) if seed.any() else float(np.median(lum[deep]))
+    edge = cv2.bitwise_xor(product, cv2.erode(product, _ellipse(2)))
+    lower = np.zeros_like(pb)
+    lower[int(height * 0.42):, :] = True
+    candidate = (
+        pb
+        & lower
+        & (sat < SHADOW_SAT)
+        & (texture < SHADOW_TEX)
+        & (lum < primary - SHADOW_DARK)
+    ).astype(np.uint8)
+    if not candidate.any():
+        return product, 0
+
+    count, labels, stats, _ = cv2.connectedComponentsWithStats(candidate, 8)
+    edge_labels = set(np.unique(labels[edge > 0])) - {0}
+    remove = np.zeros_like(pb)
+    min_area = max(16, int(pb.sum() * 0.0005))
+    for index in edge_labels:
+        if stats[index, cv2.CC_STAT_AREA] >= min_area:
+            remove[labels == index] = True
+    removed = int(remove.sum())
+    if removed == 0 or removed > int(pb.sum() * 0.08):
+        return product, 0
+    trimmed = product.copy()
+    trimmed[remove] = 0
+    trimmed = keep_components(trimmed, 0.0002)
+    if not trimmed.any():
+        return product, 0
+    return trimmed, int((product > 0).sum() - (trimmed > 0).sum())
+
+
 def select_product(
     image: np.ndarray, candidate: np.ndarray, anchor: np.ndarray | None = None
 ) -> tuple[np.ndarray, np.ndarray, dict[str, Any]]:
@@ -188,7 +395,7 @@ def select_product(
     chosen: list[int] = []
     mode = "primary"
 
-    if largest >= 0.45:
+    if largest >= FULL_FRAME_COVERAGE:
         mode = "full-frame"
         chosen = [
             index
@@ -221,32 +428,18 @@ def select_product(
                 1.0 + 0.8 * border_count(index)
             )
 
-        if best_anchor >= 64:
-            interior = [index for index in indices if border_count(index) == 0]
-            pool = interior or indices
-            primary = max(pool, key=lambda index: anchor_overlap.get(index, 0))
+        # The product can be several disjoint pieces (two chairs, a detached
+        # leg, a handle). Keep every sizable component that is not part of the
+        # border background instead of only the largest piece plus whatever
+        # happens to fall inside its box. Border-touching regions are the
+        # surface/backdrop and stay out.
+        interior = [index for index in indices if border_count(index) == 0]
+        if interior:
+            chosen = interior
+        elif best_anchor >= 64:
+            chosen = [max(indices, key=lambda index: anchor_overlap.get(index, 0))]
         else:
-            primary = max(indices, key=score)
-        chosen = [primary]
-        px, py, pw, ph = _component_box(stats, primary)
-        mx = int(width * 0.03)
-        my = int(height * 0.03)
-        x0, y0, x1, y1 = px - mx, py - my, px + pw + mx, py + ph + my
-        for index in indices:
-            if index == primary:
-                continue
-            bx, by, bw, bh = _component_box(stats, index)
-            touches_border = (
-                bx <= 1
-                or by <= 1
-                or bx + bw >= width - 1
-                or by + bh >= height - 1
-            )
-            if touches_border:
-                continue
-            overlaps = bx < x1 and bx + bw > x0 and by < y1 and by + bh > y0
-            if overlaps:
-                chosen.append(index)
+            chosen = [max(indices, key=score)]
 
     product = np.zeros_like(candidate)
     for index in chosen:
@@ -257,13 +450,65 @@ def select_product(
     if not product.any():
         raise CleanupError("product mask is empty")
 
-    lasso = _lasso_from_components(labels, chosen, max(3, int(min(height, width) * 0.02)))
+    clutter = _background_clutter(image, product)
+    if anchor is not None and anchor.any():
+        # The clutter pass exists to clear surface/backdrop bands, never to cut
+        # object pixels the segmentation model already accepted.
+        clutter = cv2.bitwise_and(clutter, cv2.bitwise_not(anchor))
+    clutter_removed = 0
+    boundary_contact = 0.0
+    boundary_margin = max(2, int(min(height, width) * 0.006))
+    if clutter.any():
+        # Diagnostic only: how much of the accepted edge borders a backdrop
+        # structure (shadow band, crease). Reported so a human can verify; not
+        # used to shave the mask.
+        grown = cv2.dilate(clutter, _ellipse(boundary_margin))
+        inner = cv2.erode(product, _ellipse(2))
+        edge_band = cv2.bitwise_xor(product, inner)
+        edge_total = int(np.count_nonzero(edge_band))
+        if edge_total:
+            boundary_contact = float(np.count_nonzero(edge_band & grown)) / edge_total
+        # Remove only exact clutter pixels inside the product. By construction
+        # these are deviation-recovered additions, not the trusted silhouette.
+        # Growing this band into the silhouette (as before) ate feet, legs and
+        # fur exactly where the object meets its contact shadow.
+        removal = cv2.bitwise_and(clutter, product)
+        if removal.any():
+            cleaned = cv2.bitwise_and(product, cv2.bitwise_not(removal))
+            cleaned = keep_components(cleaned, 0.0002)
+            if cleaned.any():
+                clutter_removed = int((product > 0).sum() - (cleaned > 0).sum())
+                product = cleaned
+
+    shadow_trimmed = 0
+    if SHADOW_TRIM:
+        product, shadow_trimmed = _trim_shadow_components(image, product)
+
+    lasso = lasso_from_mask(product, max(3, int(min(height, width) * 0.02)))
+    product_area = int((product > 0).sum())
+    lasso_area = int((lasso > 0).sum())
+    fill = product_area / lasso_area if lasso_area else 0.0
+    if fill >= 0.85:
+        confidence_level = "high"
+    elif fill >= LASSO_MIN_FILL:
+        confidence_level = "medium"
+    else:
+        confidence_level = "low"
     info = {
         "mode": mode,
         "components": len(chosen),
-        "coverage": round(float((product > 0).mean()), 6),
+        "coverage": round(float(product_area / frame), 6),
         "largest_candidate": round(float(largest), 6),
-        "lasso_coverage": round(float((lasso > 0).mean()), 6),
+        "lasso_coverage": round(float(lasso_area / frame), 6),
+        "lasso_fill": round(float(fill), 6),
+        "lasso_confidence": round(float(fill), 6),
+        "lasso_confidence_level": confidence_level,
+        "lasso_ok": bool(fill >= LASSO_MIN_FILL),
+        "background_removed": int(clutter_removed),
+        "background_removed_fraction": round(float(clutter_removed / frame), 6),
+        "boundary_margin": int(boundary_margin),
+        "boundary_contact": round(float(boundary_contact), 4),
+        "shadow_trimmed": int(shadow_trimmed),
     }
     return product, lasso, info
 
@@ -423,7 +668,11 @@ def _metrics(
     diff = cv2.absdiff(original, final)
     diff_gray = cv2.cvtColor(diff, cv2.COLOR_BGR2GRAY)
 
-    eroded = cv2.erode(product, _ellipse(3))
+    # Exclude the anti-aliased / matte edge band: a softened boundary is an
+    # expected change, not a product edit. Measuring it made every matte run
+    # report an error and hid the real interior damage.
+    edge = max(4, int(min(height, width) * 0.004))
+    eroded = cv2.erode(product, _ellipse(edge))
     if not eroded.any():
         eroded = product
     interior = diff_gray[eroded > 0]
@@ -444,8 +693,11 @@ def _metrics(
         grad = _gradient(final)
         seam = float(grad[ring > 0].mean() - grad[far > 0].mean())
 
-    lasso_area = int((lasso > 0).sum())
-    lasso_mask = _lasso_diff_mask(diff, lasso)
+    # Measure change over the object interior. The lasso margin ring is
+    # background that is *supposed* to be backfilled, so counting it here made
+    # every clean run look like it edited the object.
+    lasso_area = int((eroded > 0).sum())
+    lasso_mask = _lasso_diff_mask(diff, eroded)
     lasso_diff_pixels = int((lasso_mask > 0).sum())
     lasso_diff_fraction = lasso_diff_pixels / lasso_area if lasso_area else 0.0
     lasso_diff_score = round(float(min(100.0, lasso_diff_fraction * 100.0)), 2)
@@ -488,8 +740,10 @@ def _metrics(
 
 
 def _lasso_hard_fail(metrics: dict[str, Any]) -> bool:
-    pixels = int(metrics.get("lasso_diff_pixels") or 0)
-    return metrics.get("lasso_diff_level") in LASSO_DIFF_FAIL_LEVELS or pixels >= LASSO_DIFF_FAIL_PIXELS
+    # The level is fraction-based, so it scales with frame size; an absolute
+    # pixel count would false-fail on large images even when the changed
+    # fraction is negligible.
+    return metrics.get("lasso_diff_level") in LASSO_DIFF_FAIL_LEVELS
 
 
 def hard_gate(metrics: dict[str, Any]) -> dict[str, Any]:
@@ -580,32 +834,66 @@ def make_stage_vis(
     return vis
 
 
-def stage_image(
+def _background_summary(
+    image: np.ndarray, product: np.ndarray, seed: np.ndarray
+) -> dict[str, Any]:
+    """Describe the primary (dominant) background the field is backfilled from."""
+    if not seed.any():
+        return {"available": False}
+    lab = cv2.cvtColor(image, cv2.COLOR_BGR2LAB)
+    values = lab[:, :, 0][seed]
+    median = float(np.median(values))
+    p10 = float(np.percentile(values, 10))
+    p90 = float(np.percentile(values, 90))
+    std = float(values.std())
+    return {
+        "available": True,
+        "primary_luminance": round(median, 2),
+        "luminance_std": round(std, 2),
+        "range": round(p90 - p10, 2),
+        "coverage": round(float(seed.mean()), 6),
+        "uniform": bool(std <= 6.0 and (p90 - p10) <= 60.0),
+    }
+
+
+def render_stage(
     image: np.ndarray,
-    mask_path: str | None = None,
-    backend: str = "auto",
+    product: np.ndarray,
+    lasso: np.ndarray | None = None,
     dilate: int = 2,
     feather: float = 1.5,
+    alpha_override: np.ndarray | None = None,
     fast: bool = False,
 ) -> dict[str, Any]:
-    candidate, source = build_object_mask(image, mask_path=mask_path, backend=backend)
-    anchor = candidate
-    if mask_path is None:
-        candidate = _product_candidate(image, candidate)
-    product, lasso, info = select_product(image, candidate, anchor)
-    info["source"] = source
+    height, width = product.shape[:2]
+    if lasso is None or not lasso.any():
+        lasso = lasso_from_mask(product, max(3, int(min(height, width) * 0.02)))
 
     seed = _paper_seed(image, product)
+    background = _background_summary(image, product, seed)
     field = _paper_field(image, seed).astype(np.float32)
     field = field + _paper_texture(image, seed)
 
-    keep = cv2.dilate(product, _ellipse(max(1, dilate)))
-    alpha = cv2.GaussianBlur(
-        keep.astype(np.float32) / 255.0, (0, 0), max(0.8, float(feather))
-    )
-    alpha = np.clip(alpha, 0.0, 1.0)[:, :, None]
+    use_override = alpha_override is not None and alpha_override.shape[:2] == (height, width)
+    if use_override:
+        alpha = np.clip(alpha_override.astype(np.float32) / 255.0, 0.0, 1.0)[:, :, None]
+    else:
+        keep = cv2.dilate(product, _ellipse(max(1, dilate)))
+        alpha = cv2.GaussianBlur(
+            keep.astype(np.float32) / 255.0, (0, 0), max(0.8, float(feather))
+        )
+        alpha = np.clip(alpha, 0.0, 1.0)[:, :, None]
     final = field * (1.0 - alpha) + image.astype(np.float32) * alpha
     final = np.clip(final, 0, 255).astype(np.uint8)
+
+    # Transparent cutout alpha. With a soft matte, use it directly; otherwise
+    # blur the binary product (no dilated keep ring, so no shadow rim).
+    if use_override:
+        soft = np.clip(alpha_override.astype(np.float32) / 255.0, 0.0, 1.0)
+    else:
+        soft = cv2.GaussianBlur((product > 0).astype(np.float32), (0, 0), max(0.8, float(feather)))
+        soft = np.clip(soft, 0.0, 1.0)
+    cutout = np.dstack([image, (soft * 255).astype(np.uint8)])
 
     diff = cv2.absdiff(image, final)
     diff_gray = cv2.cvtColor(diff, cv2.COLOR_BGR2GRAY)
@@ -619,24 +907,180 @@ def stage_image(
         "cleaned": final,
         "product": product,
         "lasso": lasso,
-        "mask_source": source,
-        "lasso_info": info,
-        "params": {
-            "mode": "stage",
-            "backend": backend,
-            "dilate": dilate,
-            "feather": feather,
-            "spec": SPEC.strip(),
-        },
+        "remove": removed,
+        "cutout": cutout,
+        "background": background,
         "metrics": metrics,
         "rule": rule,
+        "hard_gate": hard_gate(metrics),
     }
     if not fast:
         heat, _ = make_diff(image, final)
         result["diff"] = heat
         result["masks"] = make_stage_vis(image, product, removed, lasso)
         result["outline"] = make_lasso_outline(image.shape, lasso)
-        result["lasso_diff"] = make_lasso_diff_vis(image.shape, _lasso_diff_mask(diff, lasso))
+        result["lasso_diff"] = make_lasso_diff_vis(
+            image.shape, _lasso_diff_mask(diff, lasso)
+        )
+    return result
+
+
+def refine_region(
+    image: np.ndarray,
+    product: np.ndarray,
+    polygon: Any,
+    backend: str = "auto",
+    margin: int | None = None,
+) -> tuple[np.ndarray, dict[str, Any]]:
+    """Re-decide the product inside a user-drawn polygon.
+
+    The polygon is a tough patch where the product meets leftover background.
+    A fresh segmentation runs on the crop only, so the rest of the frame is
+    untouched. Within the polygon the local result replaces the global mask;
+    outside it nothing changes.
+    """
+    height, width = product.shape[:2]
+    points = np.asarray(polygon, dtype=np.float64)
+    if points.ndim == 1:
+        points = points.reshape(-1, 2)
+    if points.shape[0] < 3:
+        return product.copy(), {"refined": False, "reason": "need at least 3 points"}
+    points = points.reshape(-1, 2)
+    points[:, 0] = np.clip(points[:, 0], 0, width - 1)
+    points[:, 1] = np.clip(points[:, 1], 0, height - 1)
+    contour = points.astype(np.int32).reshape(-1, 1, 2)
+
+    region = np.zeros((height, width), np.uint8)
+    cv2.fillPoly(region, [contour], 255)
+    x, y, w, h = cv2.boundingRect(contour)
+    pad = max(6, int(min(width, height) * 0.01))
+    x0, y0 = max(0, x - pad), max(0, y - pad)
+    x1, y1 = min(width, x + w + pad), min(height, y + h + pad)
+    if x1 - x0 < 8 or y1 - y0 < 8:
+        return product.copy(), {"refined": False, "reason": "region too small"}
+
+    try:
+        local, source = build_object_mask(image[y0:y1, x0:x1], backend=backend)
+    except Exception as exc:  # noqa: BLE001 - surface the reason to the caller
+        return product.copy(), {"refined": False, "reason": f"local mask failed: {exc}"}
+
+    full = np.zeros((height, width), np.uint8)
+    full[y0:y1, x0:x1] = local
+    refined = product.copy()
+    refined[region > 0] = full[region > 0]
+    refined = _fill_small_holes(refined)
+    refined = cv2.morphologyEx(refined, cv2.MORPH_CLOSE, _ellipse(2))
+    refined = keep_components(refined, 0.0002)
+    if not refined.any():
+        return product.copy(), {"refined": False, "reason": "refined mask empty"}
+
+    if margin is None:
+        margin = max(3, int(min(height, width) * 0.02))
+    lasso = lasso_from_mask(refined, margin)
+    return refined, {
+        "refined": True,
+        "source": source,
+        "region": [
+            round(x / width, 5),
+            round(y / height, 5),
+            round(w / width, 5),
+            round(h / height, 5),
+        ],
+        "changed_pixels": int(np.count_nonzero(refined != product)),
+    }
+
+
+def _cap_image(image: np.ndarray, max_dim: int) -> np.ndarray:
+    height, width = image.shape[:2]
+    longest = max(height, width)
+    if max_dim <= 0 or longest <= max_dim:
+        return image
+    scale = max_dim / float(longest)
+    size = (max(1, int(round(width * scale))), max(1, int(round(height * scale))))
+    return cv2.resize(image, size, interpolation=cv2.INTER_AREA)
+
+
+def _downscale_for_segment(image: np.ndarray) -> tuple[np.ndarray, tuple[int, int]]:
+    height, width = image.shape[:2]
+    longest = max(height, width)
+    if longest <= SEGMENT_WORK_DIM:
+        return image, (width, height)
+    scale = SEGMENT_WORK_DIM / float(longest)
+    size = (max(1, int(round(width * scale))), max(1, int(round(height * scale))))
+    return cv2.resize(image, size, interpolation=cv2.INTER_AREA), (width, height)
+
+
+def _upscale_mask(mask: np.ndarray, size: tuple[int, int]) -> np.ndarray:
+    height, width = size
+    if mask.shape[1] == width and mask.shape[0] == height:
+        return mask
+    grown = cv2.resize(mask, (width, height), interpolation=cv2.INTER_LINEAR)
+    return np.where(grown >= 128, 255, 0).astype(np.uint8)
+
+
+def stage_image(
+    image: np.ndarray,
+    mask_path: str | None = None,
+    backend: str = "auto",
+    dilate: int = 2,
+    feather: float = 1.5,
+    should_cancel: Any = None,
+    fast: bool = False,
+) -> dict[str, Any]:
+    def checkpoint() -> None:
+        if should_cancel is not None and should_cancel():
+            raise StageCancelled("stage cancelled")
+
+    checkpoint()
+    # Cap the working/output resolution so a full-res upload does not blow the
+    # memory budget on a small machine. The cap applies before segmentation so
+    # the returned original, mask and deliverable all share one size.
+    image = _cap_image(image, STAGE_MAX_DIM)
+    small, full_size = _downscale_for_segment(image)
+    candidate, source = build_object_mask(small, mask_path=mask_path, backend=backend)
+    checkpoint()
+    anchor = candidate
+    # The deviation OR-in only helps the weak GrabCut fallback. On top of a
+    # neural mask it merges background bands into the product, which then makes
+    # the clutter pass eat real object parts (e.g. a chair backrest).
+    if mask_path is None and source == "grabcut":
+        candidate = _product_candidate(small, candidate)
+        checkpoint()
+    elif mask_path is None and source == "rembg" and DEVIATION_RECOVER > 0:
+        candidate = _recover_band(small, candidate, DEVIATION_RECOVER)
+        checkpoint()
+    product, lasso, info = select_product(small, candidate, anchor)
+    if small is not image:
+        product = _upscale_mask(product, full_size)
+        lasso = _upscale_mask(lasso, full_size)
+    info["source"] = source
+    info["segment_dim"] = int(max(small.shape[:2]))
+
+    checkpoint()
+    alpha_override = None
+    if MATTE and mask_path is None and source == "rembg" and cleanup.SOFT_ALPHA is not None:
+        candidate_alpha = cleanup.SOFT_ALPHA
+        if candidate_alpha.shape[:2] == (image.shape[0], image.shape[1]):
+            alpha_override = (_matte_alpha(candidate_alpha, product) * 255).astype(np.uint8)
+    result = render_stage(
+        image,
+        product,
+        lasso,
+        dilate=dilate,
+        feather=feather,
+        alpha_override=alpha_override,
+        fast=fast,
+    )
+    info["matte"] = bool(alpha_override is not None)
+    result["mask_source"] = source
+    result["lasso_info"] = info
+    result["params"] = {
+        "mode": "stage",
+        "backend": backend,
+        "dilate": dilate,
+        "feather": feather,
+        "spec": SPEC.strip(),
+    }
     return result
 
 

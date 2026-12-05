@@ -1,0 +1,248 @@
+<!doctype html>
+<html lang="en" data-theme="auto">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Batch Background Remover</title>
+  <link rel="stylesheet" href="/assets/app.css">
+</head>
+<body>
+  <a class="skip" href="#main">Skip to work area</a>
+
+  <header class="topbar">
+    <div class="brand">
+      <span class="mark" aria-hidden="true"></span>
+      <div>
+        <h1>Batch Background Remover</h1>
+        <p class="tagline">Remove everything but the product, then fix the hard edges by hand.</p>
+      </div>
+    </div>
+    <div class="topbar-actions">
+      <a id="manifest-link" class="ghost hidden" href="#" download>Manifest</a>
+      <button id="theme-toggle" class="ghost" type="button" aria-label="Switch color theme">Theme</button>
+    </div>
+  </header>
+
+  <main id="main" class="layout">
+    <section class="intake" aria-labelledby="intake-title">
+      <h2 id="intake-title">New batch</h2>
+      <form id="batch-form" novalidate>
+        <div class="field">
+          <label for="input">Input folder</label>
+          <div class="path-row">
+            <input id="input" name="input" placeholder="/home/you/photos" autocomplete="off" spellcheck="false" required>
+            <button type="button" class="ghost small" data-pick="input">Browse</button>
+          </div>
+        </div>
+        <div class="field">
+          <label for="out">Output folder
+            <span class="hint">Leave blank for a sibling folder named <code>photos-removed</code>.</span>
+          </label>
+          <input id="out" name="out" placeholder="optional" autocomplete="off" spellcheck="false">
+        </div>
+        <div class="field-row">
+          <label for="backend">Mask
+            <select id="backend" name="backend">
+              <option value="auto">Auto</option>
+              <option value="rembg">rembg</option>
+              <option value="grabcut">GrabCut</option>
+            </select>
+          </label>
+          <label for="format">Format
+            <select id="format" name="format">
+              <option value="png">PNG</option>
+              <option value="jpg">JPG</option>
+              <option value="same">Same</option>
+            </select>
+          </label>
+        </div>
+        <div class="field-row">
+          <label for="order">Order
+            <select id="order" name="order">
+              <option value="natural">Natural</option>
+              <option value="name">Name</option>
+              <option value="mtime">Modified</option>
+            </select>
+          </label>
+          <label for="layout">Layout
+            <select id="layout" name="layout">
+              <option value="flat">Flat</option>
+              <option value="mirror">Mirror</option>
+            </select>
+          </label>
+        </div>
+        <div class="field">
+          <label for="masks">Masks folder <span class="hint">Optional. <code>&lt;stem&gt;.png</code> per image.</span></label>
+          <div class="path-row">
+            <input id="masks" name="masks" placeholder="optional" autocomplete="off" spellcheck="false">
+            <button type="button" class="ghost small" data-pick="masks">Browse</button>
+          </div>
+        </div>
+        <div class="field-row compact">
+          <label for="limit">Limit <input id="limit" name="limit" type="number" min="0" step="1" value="0"></label>
+          <label for="feather">Feather <input id="feather" name="feather" type="number" min="0" step="0.1" value="1.5"></label>
+        </div>
+        <button class="primary" type="submit" id="start">Start batch</button>
+        <p class="form-error" id="form-error" role="alert" hidden></p>
+        <p class="note" id="env-note"></p>
+      </form>
+
+      <div class="recent">
+        <div class="recent-head"><h3>Recent batches</h3><button id="recent-refresh" class="link" type="button">Refresh</button></div>
+        <ul id="recent-list" class="recent-list"></ul>
+      </div>
+    </section>
+
+    <section class="work" aria-labelledby="work-title">
+      <div class="work-head">
+        <h2 id="work-title">Batch</h2>
+        <p class="status" id="status" role="status" aria-live="polite">Idle</p>
+      </div>
+
+      <div id="progress" class="progress hidden" aria-live="polite">
+        <div class="progress-head">
+          <span id="progress-label">Preparing</span>
+          <span id="progress-count"></span>
+        </div>
+        <div class="bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="bar">
+          <div id="bar-fill"></div>
+        </div>
+        <div class="progress-sub">
+          <span id="progress-current"></span>
+          <span id="progress-eta"></span>
+        </div>
+        <ul id="counts" class="counts">
+          <li><span class="dot ok"></span><b id="count-ok">0</b> clean</li>
+          <li><span class="dot warn"></span><b id="count-warn">0</b> check</li>
+          <li><span class="dot error"></span><b id="count-error">0</b> failed</li>
+        </ul>
+        <button id="cancel" class="ghost small" type="button">Cancel batch</button>
+      </div>
+
+      <div id="alerts" class="alerts hidden">
+        <div class="alerts-head">
+          <h3 id="alerts-title">Needs a look</h3>
+          <div class="filters" role="group" aria-label="Filter items">
+            <button type="button" data-filter="all" class="chip selected">All <span id="f-all">0</span></button>
+            <button type="button" data-filter="problems" class="chip">Problems <span id="f-problems">0</span></button>
+            <button type="button" data-filter="ok" class="chip">Clean <span id="f-ok">0</span></button>
+          </div>
+        </div>
+        <ul id="alert-list"></ul>
+      </div>
+
+      <div id="empty" class="empty">
+        <h3>Point at a folder to start</h3>
+        <p>Every cleaned file keeps its source date and its place in the batch. The first item loads the model, so it is the slowest one.</p>
+      </div>
+
+      <div id="table-wrap" class="table-wrap hidden">
+        <table>
+          <thead>
+            <tr>
+              <th scope="col" class="col-order">#</th>
+              <th scope="col">File</th>
+              <th scope="col">Result</th>
+              <th scope="col"><span class="wide-only">Diff </span>lasso</th>
+              <th scope="col" class="col-bg">Background</th>
+              <th scope="col"><span class="sr-only">Actions</span></th>
+            </tr>
+          </thead>
+          <tbody id="items"></tbody>
+        </table>
+      </div>
+    </section>
+  </main>
+
+  <dialog id="viewer" class="viewer" aria-labelledby="viewer-title">
+    <div class="viewer-shell">
+      <header class="viewer-head">
+        <div>
+          <h2 id="viewer-title">Item</h2>
+          <p id="viewer-sub" class="muted"></p>
+        </div>
+        <div class="viewer-head-actions">
+          <a id="full-link" class="ghost small" href="#" target="_blank" rel="noopener">Open full size</a>
+          <button id="viewer-close" class="ghost" type="button" aria-label="Close viewer">Close</button>
+        </div>
+      </header>
+
+      <div class="viewer-body">
+        <div class="stage">
+          <div class="stage-toolbar" role="tablist" aria-label="View">
+            <button type="button" data-view="result" class="seg selected" role="tab" aria-selected="true">Result</button>
+            <button type="button" data-view="wipe" class="seg" role="tab" aria-selected="false">Wipe</button>
+            <button type="button" data-view="diff" class="seg" role="tab" aria-selected="false">Diff</button>
+            <button type="button" data-view="masks" class="seg" role="tab" aria-selected="false">Masks</button>
+            <button type="button" data-view="outline" class="seg" role="tab" aria-selected="false">Outline</button>
+          </div>
+
+          <div id="stage" class="stage-canvas">
+            <div class="frame">
+              <img id="img-orig" class="layer" alt="" draggable="false">
+              <img id="img-base" class="layer" alt="" draggable="false">
+              <img id="img-overlay" class="layer overlay hidden" alt="" draggable="false">
+              <canvas id="paint" class="layer paint" aria-label="Scrubber drawing surface"></canvas>
+            </div>
+            <div id="wipe-handle" class="wipe hidden">
+              <input type="range" id="wipe" min="0" max="100" value="50" aria-label="Wipe between original and result">
+            </div>
+            <p id="stage-hint" class="stage-hint"></p>
+          </div>
+
+          <div class="tools" role="toolbar" aria-label="Scrubber tools">
+            <button type="button" data-tool="look" class="tool selected">Look</button>
+            <button type="button" data-tool="remove" class="tool">Remove</button>
+            <button type="button" data-tool="protect" class="tool">Protect</button>
+            <button type="button" data-tool="lasso" class="tool">Smart lasso</button>
+            <label class="brush" for="brush">Brush
+              <input id="brush" type="range" min="4" max="90" value="26">
+              <output id="brush-out" for="brush">26</output>
+            </label>
+            <button id="undo" class="ghost small" type="button">Undo</button>
+            <button id="clear" class="ghost small" type="button">Clear edits</button>
+          </div>
+          <p class="tool-hint" id="tool-hint">Remove paints leftover background away. Protect puts product pixels back. Smart lasso re-segments only the patch you draw.</p>
+        </div>
+
+        <aside class="inspect" aria-label="Inspector">
+          <div id="risk" class="risk"></div>
+
+          <dl class="metrics">
+            <div><dt>Diff lasso</dt><dd id="m-lasso">-</dd></div>
+            <div><dt>Product change</dt><dd id="m-product">-</dd></div>
+            <div><dt>Background even</dt><dd id="m-bg">-</dd></div>
+            <div><dt>Edge</dt><dd id="m-seam">-</dd></div>
+            <div><dt>Coverage</dt><dd id="m-cov">-</dd></div>
+            <div><dt>Mask</dt><dd id="m-mask">-</dd></div>
+          </dl>
+
+          <div class="actions">
+            <button id="apply" class="primary" type="button" disabled>Apply edits</button>
+            <button id="reset" class="ghost" type="button">Reset to auto</button>
+            <button id="accept" class="ghost" type="button">Mark clean</button>
+          </div>
+          <p id="edit-status" class="note" role="status" aria-live="polite"></p>
+
+          <nav class="pager" aria-label="Item navigation">
+            <button id="prev" class="ghost small" type="button">Previous</button>
+            <span id="pager-label" class="muted"></span>
+            <button id="next" class="ghost small" type="button">Next</button>
+          </nav>
+
+          <details class="detail" open>
+            <summary>Alerts</summary>
+            <ul id="alert-detail" class="alert-detail"></ul>
+          </details>
+          <details class="detail">
+            <summary>Numbers</summary>
+            <pre id="raw-metrics"></pre>
+          </details>
+        </aside>
+      </div>
+    </div>
+  </dialog>
+
+  <script src="/assets/app.js"></script>
+</body>
+</html>

@@ -47,3 +47,26 @@ __pycache__/
 
 # Installer state
 .installed
+
+# Standalone background remover (bgremover/) scratch and virtualenvs
+.venv-*/
+bgremover/.venv-path.txt
+bgremover/tools/out/
+bgremover/tests/out/
+bgremover/photos/
+bgremover/photos-removed/
+
+# Android build output and signing material
+/kit/android/app/build/
+/kit/android/app/pipeline-relay.apk
+*.keystore
+*.jks
+
+# Local agent scratch and ad-hoc exports
+/.ai/
+/dist/
+/dist-archive/
+/demo/
+/photos/
+/photos_nuanced/
+*.idsig
