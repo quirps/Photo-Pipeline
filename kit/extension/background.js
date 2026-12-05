@@ -586,15 +586,24 @@ function thumbDataUrlInPage(payload) {
 
 function replaceCardPhotoInPage(payload) {
   const part = String(payload.barcode || "").toLowerCase();
-  const card = Array.from(document.querySelectorAll(".bi-card")).find((c) => {
+  const slot = Math.max(0, (Number(payload.photoIndex) || 1) - 1);
+  const findCard = () => Array.from(document.querySelectorAll(".bi-card")).find((c) => {
     const badge = c.querySelector(".part-number-badge");
     return badge && badge.textContent.trim().toLowerCase() === part;
-  });
+  }) || null;
+  const wrappersOf = (node) => node
+    ? Array.from(node.querySelectorAll(".thumbnail-wrapper")).filter(
+        (wrapper) => !wrapper.classList.contains("placeholder-box") && wrapper.querySelector("img")
+      )
+    : [];
+  const dataOf = (wrapper) => {
+    if (!wrapper) return "";
+    const img = wrapper.querySelector("img");
+    return wrapper.getAttribute("data-img") || (img && img.src) || "";
+  };
+  let card = findCard();
   if (!card) return Promise.resolve({ ok: false, error: "card not found" });
-  const wrappers = Array.from(card.querySelectorAll(".thumbnail-wrapper")).filter(
-    (node) => !node.classList.contains("placeholder-box") && node.querySelector("img")
-  );
-  const old = wrappers[payload.photoIndex - 1];
+  const old = wrappersOf(card)[slot];
   if (!old) return Promise.resolve({ ok: false, error: "photo not found" });
   const remove = old.querySelector(".remove-btn");
   if (!remove) return Promise.resolve({ ok: false, error: "remove button not found" });
@@ -610,6 +619,42 @@ function replaceCardPhotoInPage(payload) {
   let target = findTarget();
   if (!target || typeof addFiles !== "function") {
     return Promise.resolve({ ok: false, error: "page is not ready" });
+  }
+
+  // Put the replacement back in the slot the old photo occupied. The site's
+  // processFilesForItem only ever appends, so without this the corrected photo
+  // becomes the last photo and the light-fix check keeps cycling through the
+  // rest of the card. Move the new thumbnail (and its model entry) back so
+  // photo #1 stays photo #1.
+  function placeBackInSlot(item, reference) {
+    card = findCard() || card;
+    const list = wrappersOf(card);
+    if (!list.length) return false;
+    let added = null;
+    if (reference) {
+      added = list.find((wrapper) => {
+        const data = dataOf(wrapper);
+        return Boolean(data) && (data === reference ||
+          (data.length > 64 && reference.startsWith(data)) ||
+          (reference.length > 64 && data.startsWith(reference)));
+      }) || null;
+    }
+    // A re-encoded image may not match byte-for-byte; the site appends, so the
+    // last thumbnail is the one just added.
+    if (!added) added = list[list.length - 1] || null;
+    if (!added) return false;
+    const isLast = added === list[list.length - 1];
+    const position = Math.min(slot, list.length - 1);
+    const anchor = list[position];
+    if (anchor && anchor !== added && anchor.parentNode) {
+      anchor.parentNode.insertBefore(added, anchor);
+    }
+    // Mirror the DOM order in the page's item model (what the site submits).
+    if (isLast && item && Array.isArray(item.images) && item.images.length > position + 1) {
+      const entry = item.images.pop();
+      item.images.splice(position, 0, entry);
+    }
+    return true;
   }
   // Exact markup is captured in snippets/modal-remove.html:
   //   #removeImageModal .modal  ->  #confirmRemoveImage (Remove) / .ds-btn--danger
@@ -740,7 +785,7 @@ function replaceCardPhotoInPage(payload) {
     return false;
   }
 
-  return (async () => {
+  async function attempt() {
     const guard = () => {
       try { forceCloseRemoveModal(); } catch (error) { /* ignore */ }
     };
@@ -799,14 +844,22 @@ function replaceCardPhotoInPage(payload) {
       if (count <= base) {
         return { ok: false, error: "replacement did not attach; check the page upload area" };
       }
-      return { ok: true, newIndex: count, count };
+      target = findTarget() || target;
+      const moved = placeBackInSlot(target, payload.dataUrl);
+      return { ok: true, newIndex: slot + 1, count, moved };
     } catch (error) {
       guard();
       return { ok: false, error: "replace failed: " + (error.message || error) };
     } finally {
       guard();
     }
-  })();
+  }
+  // Serialize replacements: the notification watcher can fire several light
+  // fixes at once, and two overlapping reorders on the same card would race.
+  const previous = (window.__ppReplaceQueue || Promise.resolve()).catch(() => {});
+  const queued = previous.then(attempt);
+  window.__ppReplaceQueue = queued.catch(() => {});
+  return queued;
 }
 
 function setCardPhotosInPage(payload) {

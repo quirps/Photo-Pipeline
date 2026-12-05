@@ -1794,10 +1794,16 @@ def stage_parts(session: str | None = None) -> dict[str, Any]:
             "updatedAt": session_data.get("updatedAt"),
         }
 
+    # Keep the same order the operator sees everywhere else: scan order on the
+    # main page (item ``created``), never an arbitrary/rebuild-changing order.
+    items_in_order = sorted(
+        data.get("items", []),
+        key=lambda item: (str(item.get("created") or ""), str(item.get("barcode") or "")),
+    )
     parts: list[dict[str, Any]] = []
     matched: set[str] = set()
     item_by_key: dict[str, dict[str, Any]] = {}
-    for item in data.get("items", []):
+    for item in items_in_order:
         barcode = item.get("barcode") or ""
         part_number = item.get("partNumber") or barcode
         keys = {str(value).lower() for value in (barcode, part_number) if str(value)}
@@ -1870,7 +1876,24 @@ def stage_parts(session: str | None = None) -> dict[str, Any]:
             }
             parts.append(entry)
 
-    parts.sort(key=lambda entry: str(entry.get("barcode") or ""))
+    # The main page (and its saved session) is the source of truth for part
+    # order, so mirror that card order when a session is supplied. Without a
+    # session the parts already sit in scan order from items_in_order.
+    if session_meta is not None:
+        card_rank: dict[str, int] = {}
+        for index, card in enumerate(session_meta["cards"]):
+            part = str(card.get("partNumber") or "").strip().lower()
+            if part and part not in card_rank:
+                card_rank[part] = index
+        parts.sort(
+            key=lambda entry: (
+                card_rank.get(
+                    str(entry.get("partNumber") or entry.get("barcode") or "").lower(),
+                    len(card_rank),
+                ),
+                str(entry.get("barcode") or ""),
+            )
+        )
     return {
         "parts": parts,
         "min": MIN_PHOTOS,
