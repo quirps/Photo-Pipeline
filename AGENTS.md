@@ -4,6 +4,30 @@
 > `git push origin main` immediately after committing. Do not leave commits
 > unpushed, and do not start a new task on an unpushed tree.
 
+> **Review processed images in the existing before/after page. Do NOT generate
+> ad-hoc HTML galleries.** The repo already has a page built exactly for this:
+> the **Batch Background Remover** web UI at `bgremover\web\` (served by
+> `python -m bgremover serve`, default `http://127.0.0.1:8790`, supervised job
+> name `bgremover`). Its viewer has `Result` / `Wipe` / `Diff` / `Masks` /
+> `Outline` tabs; `Wipe` is a before/after slider over the original vs result
+> (`#wipe` in `bgremover\web\index.html`), and the batch table browses every
+> processed image. For pipeline/staging runs the equivalent surface is the
+> review cockpit at `/review` (see `kit\server\static\review-cockpit.html`),
+> with `/review-classic` as the fallback.
+>
+> When asked to show before/after or diffs: open that page for the user (or
+> point them at it) and land them on the relevant tab. Never stand up a new
+> `index.html` gallery (e.g. via `make_preview.py` or `.ai\harness\**\index.html`)
+> as the primary way to show results; those are debug artifacts only.
+>
+> **The Wipe slider is reported non-functioning. Fixing it is in scope; work
+> around it is not.** The logic lives in `bgremover\web\app.js` (`updateStage`,
+> the `#wipe` input handler, and the stage pointer drag) and
+> `bgremover\web\app.css` (`.stage-canvas.wiping #img-base` clip-path). Keep the
+> reveal reliable by also setting `#img-base` `clip-path` inline from JS so it
+> does not depend on CSS-var inheritance, and cache-bust `/assets/app.js` +
+> `/assets/app.css` if a stale script is suspected.
+
 Last mapped: 2026-12-04 (paper-wash default)
 Canonical source/kit: `%LOCALAPPDATA%\PhotoPipeline\kit`
 Installed copy: `%LOCALAPPDATA%\PhotoPipeline`
@@ -23,7 +47,8 @@ Git repo: `origin` = https://github.com/quirps/Photo-Pipeline.git, branch `main`
 - Opencode is installed locally at `%LOCALAPPDATA%\PhotoPipeline\opencode\opencode.exe` (added to user PATH). Auth lives at `%USERPROFILE%\.local\share\opencode\auth.json`; config at `%USERPROFILE%\.config\opencode\opencode.jsonc`. An older auth copy remains at `I:\opencode\auth.json` as a USB backup. Never print, copy, or commit these keys.
 - `pipeline-relay.apk` is byte-identical in `kit\`, `kit\server\static\`, and `server\static\` (current 0.2.2 build SHA-256 `DC4AECDC…CBA045C`).
 - `packages\PhotoPipeline-0.2.2.zip` is the downloaded kit archive; `backups\pp-backup-20261123-131059` is the pre-update source/storage backup.
-- Background tuning notes are in `glass-notes.md`. Default staging is **`wash`** (`batch.STAGE_MODE=wash`, `stage.wash_stage()`): keep the real paper background and wash blemishes/props/shadows with a robust clean-paper field (tone + smooth gradient + grain), product copied untouched. Normal margin 0.5% / feather 3 px; glass (`glass=true`) margin 2.5% / feather 6 px, stems/bases protected. Env: `PIPELINE_WASH_MARGIN_PCT`, `PIPELINE_WASH_FEATHER`, `PIPELINE_WASH_GLASS_MARGIN_PCT`, `PIPELINE_WASH_GLASS_FEATHER`, `PIPELINE_WASH_PROP_MIN_INK`. `clean_stage()` is still available as an optional pure-white mode (`PIPELINE_CLEAN_WHITE` 250); `lightness_stage()` uses `PIPELINE_WHITE_TARGET` (238) / `PIPELINE_WHITE_MAX_GAIN` (2.2); `legacy` remains. Per-item override: `stage_mode` (`wash`/`clean`/`light`/`legacy`, empty = default) via `POST /api/items/{barcode}/stage-mode`; NMZ9086 is forced to `light` because u2net misses its left stem. Any change needs a server restart + re-stage. Tough-sample report: `http://127.0.0.1:8787/reports/samples-latest/`.
+- Background tuning notes are in `glass-notes.md`. Default staging is **`wash`** (`batch.STAGE_MODE=wash`, `stage.wash_stage()`): keep the real paper background and wash blemishes/props/shadows with a robust clean-paper field (tone + smooth gradient + grain), product copied untouched. Normal margin 0.5% / feather 3 px; glass (`glass=true`) margin 2.5% / feather 6 px, stems/bases protected. Env: `PIPELINE_WASH_MARGIN_PCT`, `PIPELINE_WASH_FEATHER`, `PIPELINE_WASH_GLASS_MARGIN_PCT`, `PIPELINE_WASH_GLASS_FEATHER`, `PIPELINE_WASH_PROP_MIN_INK`. `clean_stage()` is still available as an optional pure-white mode (`PIPELINE_CLEAN_WHITE` 250); `lightness_stage()` uses `PIPELINE_WHITE_TARGET` (238) / `PIPELINE_WHITE_MAX_GAIN` (2.2); `legacy` remains. Per-item override: `stage_mode` (`wash`/`heal`/`clean`/`light`/`legacy`, empty = default) via `POST /api/items/{barcode}/stage-mode`; NMZ9086 is forced to `light` because u2net misses its left stem. Any change needs a server restart + re-stage. Tough-sample report: `http://127.0.0.1:8787/reports/samples-latest/`.
+- Weak-background **`heal`** mode (opt-in, added 2026-12-05) keeps the *real* paper instead of rebuilding it. It detects anomalies outside the product (dust, hairs, specks, faint scratches via a black-hat pass, ink/tape, creases) and clones them from nearby real paper with fast per-component inpainting; large smooth cast shadows are filled with a local paper target (field + an offset measured only on clean paper, with anomalies excluded, so the shadow is not learned back). A soft band around the product is blended toward that local paper (no halo); the product plus margin is copied through. It no-ops unless the backdrop reads as bright neutral paper (`paper_like`), so wall/table shots are untouched. Select with per-item `stage_mode=heal` or `PIPELINE_STAGE_MODE=heal`; glass uses a wide, gentle band. Env: `PIPELINE_HEAL_TONE/CHROMA/TEXTURE/LINE`, `_INPAINT_MAX_AREA` (6000), `_FILL_MAX_PCT` (12), `_INPAINT_RADIUS` (5), `_MARGIN_PCT` (0.4), `_BAND_PCT` (0.8), `_BAND_STRENGTH` (0.6), glass variants `_GLASS_MARGIN_PCT`/`_GLASS_BAND_PCT`/`_GLASS_BAND_STRENGTH`, `_PAPER_MIN_L` (150), `_PAPER_MAX_SAT` (60). Audit/compare tool: `bgremover\tools\heal_audit.py` (heal vs wash, before/after/changed/diff + CSV under `.ai\harness\heal\<stamp>`); unit test `bgremover\tests\test_heal.py`.
 
 ## What it is
 
@@ -221,6 +246,16 @@ adb logcat | findstr /i "PipelineRelay Canon PTP usb"
 `adb` is **not installed/on PATH** on this PC as of mapping. A USB device-info app also works: with the camera attached you should see vendor ID `04a9`, interface class 6 (Still Image/PTP).
 
 **Fix path:** the filter fix is already in 0.2.2 code 4; replace both `%LOCALAPPDATA%\PhotoPipeline\kit\pipeline-relay.apk` and `%LOCALAPPDATA%\PhotoPipeline\kit\server\static\pipeline-relay.apk` (and installed `server\static`) whenever a new APK is produced. The Java source is still absent, so any further change to `CanonCamera`/`CanonPtp`/`UsbDiagnostics` requires locating or rebuilding the source project. Do not hex-edit the signed APK. The manual import path scans all USB devices with `getDeviceList()`, so a wrong filter alone would not explain a failed manual import; use the diagnostics above to separate host/cable/PTP-mode issues from app issues.
+
+## Capture app + learning loop (2026-12-06)
+
+- `kit/capture-app/` is the Kotlin camera app (Gradle 8.7, AGP 8.6.1, compile/target 35, min 26). It builds with `.\gradlew.bat assembleDebug`; the debug APK is installed on the S21 (`SM-G991U1`). Uses `gridle.properties` with `-Xmx1024m` because this PC is memory-tight.
+- UI: preview with 1:1 guide clear of all controls; top HUD + focus mode + large slow focus wheel; bottom zoom/EV/AE-L/WB-L/Torch + shutter. Pinch zoom, tap-to-focus, volume-key shutter, burst, and one-tap quality toast.
+- Every upload sends a `context` form field (device/camera profile, requested zoom/focus/EV/locks/torch, framing/guide rect) plus the still `CaptureResult` raw block from the app: exposure time, ISO, frame duration, lens focus distance, AF/AE/AWB states, color gains/transform, crop region, flicker, JPEG orientation. The queue persists this context with the JPEG across retries.
+- Server: `server/learning.py` stores `data/learning/feedback.jsonl`, `samples.jsonl`, `samples/<part>/<frame>.json`, `slots/<part>.json`, and `aggregate.json`. Hooks: `StageQueue.learning` calls `on_stage_done` after each stage; `POST /api/items/{barcode}/frames/{frame_id}/decision` calls `on_decision`; `/upload` calls `record_capture_context`. Each sample carries capture settings, raw signals, normalized focus/exposure/color, stage mode/rule/metrics, decision, feedback kinds, and outcome (`accepted|staged|rejected|superseded|pending`).
+- New HTTP: `POST /api/feedback`, `GET /api/feedback?part=`, `POST|GET /api/items/{barcode}/slots`, `GET /api/learning/summary`, `GET /api/learning/samples?limit=`, `GET /api/learning/export?kind=samples|feedback`. `/upload` now returns `quality` (`sharpness`, `verdict`, `threshold`). No auth on these local endpoints.
+- Extension `kit/extension/` is 0.6.7 and now needs the `storage` permission. `notify.js` logs every company `.ai-agent-row-flag` notification (lighting/background/focus/color/framing/duplicate/label/request/brightness) to `/api/feedback` with part/slot/order snapshot/frame/stage/image hash/auto-fix; brightness auto-fixes are logged separately as `auto-fix`. `background.js` tags injected thumbs with `data-pp-frame-id`, keeps an image-hash→frame map, and syncs current order to `/api/items/{barcode}/slots` after relay/add/remove/edit/replacement. Reload the unpacked extension after changing it.
+- Learning is incremental data collection + aggregate now, not a trained model yet. Shadow logging, dynamic categories, preset application, and reference-image/LLM refinement are the next phase. The server is currently the tracked job `photo-pipeline`; the phone reaches it over Tailscale `http://100.67.69.72:8787` (LAN `192.168.1.158` was unreachable from the phone). Test item `TEST123` exists in `data/items.json` with frames `0001`-`0004`.
 
 ## Gotchas / traps
 

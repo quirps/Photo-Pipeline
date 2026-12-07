@@ -1,0 +1,146 @@
+package com.photopipeline.capture
+
+import android.app.Activity
+import android.content.Context
+import android.content.Intent
+import android.graphics.Color
+import android.graphics.Typeface
+import android.os.Bundle
+import android.text.InputType
+import android.view.ViewGroup
+import android.widget.Button
+import android.widget.EditText
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
+import java.util.concurrent.Executors
+
+class SettingsActivity : Activity() {
+
+    private val executor = Executors.newSingleThreadExecutor()
+    private val prefs by lazy { getSharedPreferences("capture", Context.MODE_PRIVATE) }
+    private lateinit var server: EditText
+    private lateinit var token: EditText
+    private lateinit var barcode: EditText
+    private lateinit var status: TextView
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContentView(buildUi())
+    }
+
+    override fun onDestroy() {
+        executor.shutdownNow()
+        super.onDestroy()
+    }
+
+    private fun buildUi(): ScrollView {
+        val scroll = ScrollView(this)
+        scroll.setBackgroundColor(Color.rgb(11, 13, 16))
+        val root = LinearLayout(this)
+        root.orientation = LinearLayout.VERTICAL
+        val pad = dp(18)
+        root.setPadding(pad, pad, pad, pad)
+        scroll.addView(root)
+
+        val title = TextView(this)
+        title.text = "Settings"
+        title.setTextColor(Color.rgb(238, 242, 247))
+        title.textSize = 24f
+        title.typeface = Typeface.DEFAULT_BOLD
+        root.addView(title)
+
+        val subtitle = TextView(this)
+        subtitle.text = "The phone talks to the pipeline server on your PC."
+        subtitle.setTextColor(Color.rgb(154, 166, 178))
+        subtitle.textSize = 13f
+        subtitle.setPadding(0, dp(4), 0, dp(14))
+        root.addView(subtitle)
+
+        root.addView(label("Server URL"))
+        server = field(prefs.getString("server", DiagUploader.DEFAULT_SERVER) ?: DiagUploader.DEFAULT_SERVER)
+        root.addView(server)
+
+        root.addView(label("Pipeline token, optional"))
+        token = field(prefs.getString("token", "") ?: "")
+        token.hint = "Only when PIPELINE_TOKEN is set"
+        root.addView(token)
+
+        root.addView(label("Barcode override, optional"))
+        barcode = field(prefs.getString("barcode", "") ?: "")
+        barcode.hint = "Use this when the PC selection is unavailable"
+        root.addView(barcode)
+
+        val save = button("Save") {
+            val base = server.text.toString().trim().ifEmpty { DiagUploader.DEFAULT_SERVER }
+            prefs.edit()
+                .putString("server", base)
+                .putString("token", token.text.toString().trim())
+                .putString("barcode", barcode.text.toString().trim())
+                .apply()
+            finish()
+        }
+        root.addView(save, matchWrap())
+
+        val test = button("Test server") { testServer() }
+        root.addView(test, matchWrap())
+
+        val probe = button("Open camera probe") {
+            startActivity(Intent(this, ProbeActivity::class.java))
+        }
+        root.addView(probe, matchWrap())
+
+        status = TextView(this)
+        status.setTextColor(Color.rgb(201, 247, 225))
+        status.textSize = 13f
+        status.setPadding(0, dp(14), 0, 0)
+        root.addView(status)
+        return scroll
+    }
+
+    private fun testServer() {
+        val base = server.text.toString().trim().ifEmpty { DiagUploader.DEFAULT_SERVER }
+        val secret = token.text.toString().trim()
+        status.text = "Testing $base ..."
+        executor.execute {
+            val result = runCatching {
+                val health = ServerClient.getJson(base, "/health", secret)
+                val info = runCatching { ServerClient.getJson(base, "/api/info", secret) }.getOrNull()
+                val ip = info?.optString("lan_ip").orEmpty()
+                "OK: ${health.optString("status", "reachable")}${if (ip.isNotBlank()) " at $ip" else ""}"
+            }
+            runOnUiThread {
+                status.text = result.getOrElse { "Failed: ${it.message}" }
+            }
+        }
+    }
+
+    private fun label(text: String): TextView = TextView(this).apply {
+        this.text = text
+        setTextColor(Color.rgb(120, 130, 142))
+        textSize = 12f
+        setPadding(0, dp(12), 0, dp(2))
+    }
+
+    private fun field(value: String): EditText = EditText(this).apply {
+        setSingleLine(true)
+        inputType = InputType.TYPE_TEXT_VARIATION_URI
+        setTextColor(Color.rgb(238, 242, 247))
+        setHintTextColor(Color.rgb(120, 130, 142))
+        setText(value)
+    }
+
+    private fun button(text: String, onClick: () -> Unit): Button = Button(this).apply {
+        this.text = text
+        isAllCaps = false
+        textSize = 14f
+        setOnClickListener { onClick() }
+    }
+
+    private fun matchWrap(): LinearLayout.LayoutParams = LinearLayout.LayoutParams(
+        ViewGroup.LayoutParams.MATCH_PARENT,
+        ViewGroup.LayoutParams.WRAP_CONTENT
+    ).apply { topMargin = dp(8) }
+
+    private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
+}

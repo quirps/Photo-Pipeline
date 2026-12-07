@@ -1,13 +1,14 @@
 {
   "manifest_version": 3,
   "name": "Photo Pipeline Filler",
-  "version": "0.6.6",
+  "version": "0.6.7",
   "description": "Targets part cards, highlights the next-photo part, and fills the company bulk imaging page from the local pipeline.",
   "minimum_chrome_version": "100",
   "permissions": [
     "tabs",
     "scripting",
-    "activeTab"
+    "activeTab",
+    "storage"
   ],
   "host_permissions": [
     "http://127.0.0.1/*",

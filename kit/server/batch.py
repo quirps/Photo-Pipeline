@@ -430,6 +430,7 @@ class StageQueue:
         self.workers = max(1, int(workers))
         self.threads: list[threading.Thread] = []
         self.lock = threading.Lock()
+        self.learning: Any = None
 
     def start(self) -> None:
         with self.lock:
@@ -489,6 +490,7 @@ class StageQueue:
             clean_stage,
             glass_stage,
             hard_gate,
+            heal_stage,
             lightness_stage,
             stage_image,
             wash_stage,
@@ -503,15 +505,16 @@ class StageQueue:
         item_mode = str((item or {}).get("stage_mode") or "").strip().lower()
         requested_mode = (
             item_mode
-            if item_mode in ("wash", "clean", "light", "legacy")
+            if item_mode in ("wash", "heal", "clean", "light", "legacy")
             else STAGE_MODE
         )
         wash_mode = requested_mode == "wash"
+        heal_mode = requested_mode == "heal"
         clean_mode = requested_mode == "clean"
         legacy_mode = requested_mode == "legacy"
         light_mode = not legacy_mode
         glass_mode = bool((item or {}).get("glass"))
-        artifact_fast = fast or wash_mode or light_mode or glass_mode
+        artifact_fast = fast or wash_mode or heal_mode or light_mode or glass_mode
         if not source.is_file() or not stage_id:
             raise ValueError("missing source frame or stage id")
 
@@ -542,7 +545,9 @@ class StageQueue:
                 )
 
         stage_started = time.perf_counter()
-        if wash_mode:
+        if heal_mode:
+            result = heal_stage(image, glass=glass_mode)
+        elif wash_mode:
             result = wash_stage(image, glass=glass_mode)
         elif glass_mode:
             result = glass_stage(image)
@@ -554,12 +559,18 @@ class StageQueue:
             result = lightness_stage(image)
         stage_ms = round((time.perf_counter() - stage_started) * 1000, 1)
         mode_name = (
-            "wash"
-            if wash_mode
+            "heal"
+            if heal_mode
             else (
-                "glass"
-                if glass_mode
-                else ("clean" if clean_mode else ("stage" if legacy_mode else "light"))
+                "wash"
+                if wash_mode
+                else (
+                    "glass"
+                    if glass_mode
+                    else (
+                        "clean" if clean_mode else ("stage" if legacy_mode else "light")
+                    )
+                )
             )
         )
         item_dir = self.cleanup_root / stage_id
@@ -625,6 +636,11 @@ class StageQueue:
                 "updated": done_iso,
             },
         )
+        if self.learning is not None:
+            try:
+                self.learning.on_stage_done(barcode, frame_id, self.store)
+            except Exception as exc:  # learning must never break staging
+                print(f"[learning] stage sample failed {barcode} {frame_id}: {exc}", flush=True)
         print(
             f"[stage] {barcode} {frame_id} mode={mode_name} "
             f"fast={fast} stage_ms={stage_ms} write_ms={write_ms}",

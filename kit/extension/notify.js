@@ -1,5 +1,5 @@
 (() => {
-  const PP_NOTIFY_VERSION = "0.5.0";
+  const PP_NOTIFY_VERSION = "0.6.0";
   if (window.__ppNotifyVersion === PP_NOTIFY_VERSION) return;
   if (window.__ppNotify) {
     console.warn("[PP-fix] older watcher is already running; reload the page to load", PP_NOTIFY_VERSION);
@@ -23,6 +23,10 @@
   const itemDetailFailed = new Map(); // part -> timestamp
   const analysisCache = new Map(); // part -> { needs, analyzer }
   const analysisLoading = new Set();
+  const feedbackLogged = new Map(); // fingerprint -> timestamp
+  const slotSyncAt = new Map(); // part -> timestamp
+  const FEEDBACK_TTL_MS = 10 * 60 * 1000;
+  const SLOT_SYNC_MS = 4000;
 
   function send(payload) {
     return new Promise((resolve) => {
@@ -79,6 +83,99 @@
       return "darken";
     }
     return null;
+  }
+
+  function notificationKind(text) {
+    const bright = brightnessKind(text);
+    if (bright) return { kind: bright, autoFix: true, severity: "warn" };
+    const value = String(text || "").toLowerCase();
+    if (!value) return { kind: "other", autoFix: false, severity: "info" };
+    if (/shadow|softbox|hard light|harsh light|reflection|glare|glossy/.test(value)) {
+      return { kind: "lighting", autoFix: false, severity: "warn" };
+    }
+    if (/backdrop|background|grey|gray|white background|paper|seam|shadow band/.test(value)) {
+      return { kind: "background", autoFix: false, severity: "warn" };
+    }
+    if (/blur|out of focus|soft focus|not sharp|unsharp|shake/.test(value)) {
+      return { kind: "focus", autoFix: false, severity: "warn" };
+    }
+    if (/color|white balance|tint|cast|yellow|blue|green/.test(value)) {
+      return { kind: "color", autoFix: false, severity: "warn" };
+    }
+    if (/crop|too small|too large|zoom|framing|cut off|off.?center|not centered/.test(value)) {
+      return { kind: "framing", autoFix: false, severity: "warn" };
+    }
+    if (/duplicate|similar|same photo|repeated|overlap/.test(value)) {
+      return { kind: "duplicate", autoFix: false, severity: "warn" };
+    }
+    if (/label|stamp|serial|model number|part number|backstamp|marking/.test(value)) {
+      return { kind: "label", autoFix: false, severity: "warn" };
+    }
+    if (/wrong part|wrong item|title|lot spread|question|reshoot|add a (closer )?photo/.test(value)) {
+      return { kind: "request", autoFix: false, severity: "info" };
+    }
+    return { kind: "other", autoFix: false, severity: "info" };
+  }
+
+  function imageFingerprint(barcode, photoIndex) {
+    if (!barcode || !photoIndex) return "";
+    const cards = Array.from(document.querySelectorAll(".bi-card"));
+    const card = cards.find((node) => {
+      const badge = node.querySelector(".part-number-badge");
+      return badge && badge.textContent.trim().toLowerCase() === String(barcode).toLowerCase();
+    });
+    if (!card) return "";
+    const wrappers = Array.from(card.querySelectorAll(".thumbnail-wrapper")).filter(
+      (wrapper) => !wrapper.classList.contains("placeholder-box") && wrapper.querySelector("img")
+    );
+    const wrapper = wrappers[photoIndex - 1];
+    if (!wrapper) return "";
+    const image = wrapper.querySelector("img");
+    const src = wrapper.getAttribute("data-img") || (image && image.src) || "";
+    let hash = 0;
+    for (let index = 0; index < src.length; index += 1) {
+      hash = ((hash * 31) + src.charCodeAt(index)) | 0;
+    }
+    return String(hash);
+  }
+
+  function logFeedback(barcode, photoIndex, text, info, extra) {
+    if (!barcode) return;
+    const kind = info && info.kind ? info.kind : "other";
+    const imageHash = imageFingerprint(barcode, photoIndex);
+    const fingerprint = [barcode, photoIndex || 0, kind, imageHash, String(text || "").slice(0, 160)].join("|");
+    const now = Date.now();
+    const last = feedbackLogged.get(fingerprint) || 0;
+    if (last && now - last < FEEDBACK_TTL_MS) return;
+    feedbackLogged.set(fingerprint, now);
+    if (feedbackLogged.size > 2000) {
+      const cutoff = now - FEEDBACK_TTL_MS;
+      for (const [key, value] of feedbackLogged) {
+        if (value < cutoff) feedbackLogged.delete(key);
+      }
+    }
+    send({
+      type: "pipeline:feedback",
+      part: barcode,
+      barcode,
+      photoIndex: photoIndex || 0,
+      slotIndex: photoIndex || 0,
+      text: String(text || ""),
+      kind,
+      severity: (info && info.severity) || "warn",
+      imageHash,
+      capturedAt: new Date().toISOString(),
+      pageUrl: location.href,
+      ...(extra || {})
+    });
+  }
+
+  function requestSlotSync(barcode) {
+    if (!barcode) return;
+    const now = Date.now();
+    if (now - (slotSyncAt.get(barcode) || 0) < SLOT_SYNC_MS) return;
+    slotSyncAt.set(barcode, now);
+    send({ type: "pipeline:sync-slots", part: barcode });
   }
 
   function aiDone(card) {
@@ -151,6 +248,23 @@
       strength
     });
     busy.delete(key);
+    logFeedback(
+      barcode,
+      photoIndex,
+      "auto-fix " + kind + " x" + strength + (response.ok ? " applied" : " failed"),
+      { kind: "auto-fix", severity: response.ok ? "info" : "warn" },
+      {
+        frameId,
+        stageId: match ? match.stageId : "",
+        autoFix: {
+          direction: kind,
+          strength,
+          result: response.ok ? "applied" : "failed",
+          error: response.ok ? "" : String(response.error || "")
+        }
+      }
+    );
+    requestSlotSync(barcode);
 
     if (!response.ok) {
       console.warn("[PP-fix] fix failed", barcode, photoIndex, response.error);
@@ -375,20 +489,25 @@
       if (hasNotifications || card.classList.contains("pp-target")) {
         ensureCardCondition(card);
       }
-      if (!aiDone(card)) continue;
       const barcode = cardPart(card);
       if (!barcode) continue;
       const rows = card.querySelectorAll(".ai-agent-row");
       for (const row of rows) {
         if (!row.classList.contains("ai-agent-row-flag")) continue;
-        const photo = parseInt(row.getAttribute("data-photo") || "0", 10);
-        if (!photo) continue;
+        let photo = parseInt(row.getAttribute("data-photo") || "0", 10);
         const textNode = row.querySelector(".ai-agent-row-text");
         const text = textNode ? textNode.textContent.trim() : "";
-        const kind = brightnessKind(text);
-        if (!kind) continue;
-        handle(barcode, photo, text, kind);
+        if (!text) continue;
+        if (!photo) {
+          const match = text.match(/(?:photo|image|picture|slot)\s*#?\s*(\d+)/i);
+          if (match) photo = parseInt(match[1], 10);
+        }
+        const info = notificationKind(text);
+        logFeedback(barcode, photo, text, info);
+        if (!aiDone(card) || !info.autoFix || !photo) continue;
+        handle(barcode, photo, text, info.kind);
       }
+      requestSlotSync(barcode);
     }
     ensureTargetAnalysis();
   }

@@ -254,6 +254,16 @@ def create_app() -> FastAPI:
         )
 
     if WEB_DIR.is_dir():
+        # Never let a browser hold a stale app.js / app.css: a cached script is
+        # the usual reason the Wipe slider "does nothing". Always revalidate.
+        @app.middleware("http")
+        async def _no_cache_web(request: Request, call_next):
+            response = await call_next(request)
+            path = request.url.path
+            if path == "/" or path.startswith("/assets/"):
+                response.headers["Cache-Control"] = "no-store"
+            return response
+
         app.mount("/assets", StaticFiles(directory=WEB_DIR), name="assets")
 
         @app.get("/")

@@ -21,6 +21,7 @@ from batch import BatchStore, StageQueue, new_stage_id, normalize_barcode
 from blur import sharpness
 from focus import assess as assess_focus
 from judge import JudgeError, analyze_condition_text, config_summary, judge_item
+from learning import LearningStore
 from curation import CurationStore
 from partmeta import PartMetaQueue
 from sessions import SessionStore
@@ -61,7 +62,9 @@ app.add_middleware(
     allow_headers=["*"],
 )
 STORE = BatchStore(DATA_ROOT)
+LEARNING = LearningStore(DATA_ROOT / "learning")
 QUEUE = StageQueue(STORE, CLEANUP_ROOT, workers=STAGE_WORKERS)
+QUEUE.learning = LEARNING
 META_QUEUE = PartMetaQueue(
     STORE,
     PART_META_ROOT,
@@ -432,6 +435,7 @@ async def upload(
     file: UploadFile = File(...),
     barcode: str | None = Form(default=None),
     fast: bool = Form(default=False),
+    context: str | None = Form(default=None),
     x_pipeline_token: str | None = Header(default=None),
     x_pipeline_barcode: str | None = Header(default=None),
     x_pipeline_fast: str | None = Header(default=None),
@@ -455,11 +459,88 @@ async def upload(
     except ValueError as exc:
         path.unlink(missing_ok=True)
         return JSONResponse({"error": str(exc)}, status_code=422)
+    if context:
+        try:
+            LEARNING.record_capture_context(
+                str(result.get("barcode") or ""),
+                str(result.get("frameId") or ""),
+                context,
+                STORE,
+            )
+        except Exception as exc:
+            print(f"[learning] capture context failed {result.get('frameId')}: {exc}", flush=True)
+    try:
+        quality_score = sharpness(path)
+        quality_verdict = "retake" if quality_score < THRESHOLD else "keep"
+        result["quality"] = {
+            "sharpness": round(quality_score, 2),
+            "verdict": quality_verdict,
+            "threshold": THRESHOLD,
+        }
+        item_key = str(result.get("barcode") or "")
+        frame_id = str(result.get("frameId") or "")
+        if item_key and frame_id:
+            STORE.update_frame(item_key, frame_id, sharpness=round(quality_score, 2), verdict=quality_verdict)
+    except Exception:
+        pass
     timings = result.get("timings") or {}
     timings["saveMs"] = save_ms
     timings["totalMs"] = round((time.perf_counter() - started) * 1000, 1)
     result["timings"] = timings
     return JSONResponse(result)
+
+
+@app.post("/api/feedback")
+def record_feedback(payload: dict[str, Any] | None = Body(default=None)):
+    body = dict(payload or {})
+    part = normalize_barcode(body.get("part") or body.get("barcode")) or str(body.get("part") or "")
+    if part:
+        body["part"] = part
+    try:
+        return LEARNING.record_feedback(body, STORE)
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+@app.get("/api/feedback")
+def list_feedback(part: str = "", limit: int = 200):
+    normalized = normalize_barcode(part) or part
+    return {"events": LEARNING.feedback_events(part=normalized, limit=max(1, min(limit, 2000)))}
+
+
+@app.post("/api/items/{barcode}/slots")
+def set_slots(barcode: str, payload: dict[str, Any] | None = Body(default=None)):
+    normalized = normalize_barcode(barcode) or barcode
+    return LEARNING.set_slot_order(normalized, payload or {})
+
+
+@app.get("/api/items/{barcode}/slots")
+def get_slots(barcode: str):
+    normalized = normalize_barcode(barcode) or barcode
+    return LEARNING.get_slot_order(normalized)
+
+
+@app.get("/api/learning/summary")
+def learning_summary():
+    return LEARNING.summary()
+
+
+@app.get("/api/learning/samples")
+def learning_samples(limit: int = 200):
+    return {"samples": LEARNING.samples(limit=max(1, min(limit, 2000)))}
+
+
+@app.get("/api/learning/export")
+def learning_export(kind: str = "samples"):
+    path = LEARNING.feedback_path if kind == "feedback" else LEARNING.samples_path
+    if not path.is_file():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("", encoding="utf-8")
+    return FileResponse(
+        path,
+        media_type="application/x-ndjson",
+        filename=path.name,
+    )
 
 
 @app.get("/api/simulate")
@@ -695,6 +776,10 @@ def decide_frame(
         return JSONResponse({"error": str(exc)}, status_code=404)
     except ValueError as exc:
         return JSONResponse({"error": str(exc)}, status_code=400)
+    try:
+        LEARNING.on_decision(barcode, frame_id, str(frame.get("decision") or ""), STORE)
+    except Exception as exc:
+        print(f"[learning] decision sample failed {barcode} {frame_id}: {exc}", flush=True)
     return {"frame": frame}
 
 
@@ -758,9 +843,9 @@ def set_item_stage_mode(
 ):
     body = payload or {}
     mode = str(body.get("mode") or "auto").strip().lower()
-    if mode not in ("auto", "wash", "clean", "light", "legacy"):
+    if mode not in ("auto", "wash", "heal", "clean", "light", "legacy"):
         return JSONResponse(
-            {"error": "mode must be auto, wash, clean, light or legacy"},
+            {"error": "mode must be auto, wash, heal, clean, light or legacy"},
             status_code=400,
         )
     try:

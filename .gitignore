@@ -62,6 +62,15 @@ bgremover/photos-removed/
 *.keystore
 *.jks
 
+# Kotlin capture app (Gradle)
+/kit/capture-app/.gradle/
+/kit/capture-app/build/
+/kit/capture-app/app/build/
+/kit/capture-app/local.properties
+/kit/capture-app/.idea/
+/kit/capture-app/app/*.apk
+/kit/capture-app/app/*.aab
+
 # Local agent scratch and ad-hoc exports
 /.ai/
 /dist/

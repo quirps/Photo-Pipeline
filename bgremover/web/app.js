@@ -836,7 +836,7 @@ function updateStage() {
   }
 
   el("wipe-handle").classList.toggle("hidden", viewer.view !== "wipe");
-  el("stage").style.setProperty("--wipe", `${viewer.wipe}%`);
+  applyWipe(viewer.wipe);
   base.onload = () => {
     resizeCanvas();
     drawCanvas();
@@ -877,6 +877,21 @@ function setView(view) {
   state.viewer.view = view;
   updateStage();
   renderTools();
+}
+
+/* Drive the wipe reveal from JS as well as the CSS var so it works even if the
+   custom property fails to inherit, and so the divider + base clip stay in
+   lockstep with the range input and stage drag. */
+function applyWipe(value) {
+  const pct = `${clamp(Number(value), 0, 100)}%`;
+  if (state.viewer) state.viewer.wipe = parseFloat(pct);
+  el("wipe").value = parseFloat(pct);
+  el("stage").style.setProperty("--wipe", pct);
+  const base = el("img-base");
+  if (!base) return;
+  const wiping = state.viewer && state.viewer.view === "wipe";
+  base.style.clipPath = wiping ? `inset(0 0 0 ${pct})` : "";
+  base.style.webkitClipPath = wiping ? `inset(0 0 0 ${pct})` : "";
 }
 
 function setTool(tool) {
@@ -1235,8 +1250,7 @@ function bind() {
   el("next").addEventListener("click", () => navigate(1));
   el("wipe").addEventListener("input", () => {
     if (!state.viewer) return;
-    state.viewer.wipe = Number(el("wipe").value);
-    el("stage").style.setProperty("--wipe", `${state.viewer.wipe}%`);
+    applyWipe(el("wipe").value);
   });
 
   el("stage").addEventListener("pointerdown", (event) => {
@@ -1244,10 +1258,7 @@ function bind() {
     if (event.target === el("wipe")) return;
     const rect = stageRect();
     const update = (clientX) => {
-      const value = clamp(((clientX - rect.left) / rect.width) * 100, 0, 100);
-      state.viewer.wipe = value;
-      el("wipe").value = String(value);
-      el("stage").style.setProperty("--wipe", `${value}%`);
+      applyWipe(((clientX - rect.left) / rect.width) * 100);
     };
     update(event.clientX);
     const move = (moveEvent) => update(moveEvent.clientX);

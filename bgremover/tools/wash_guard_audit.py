@@ -155,6 +155,7 @@ def main() -> int:
             "mask_source": on.get("mask_source"),
             "paper_level": (on.get("params") or {}).get("paper_level"),
             "guard_enabled": guard.get("enabled"),
+            "background_uniform": guard.get("background_uniform"),
             "guard_rescued_px": guard.get("rescued_pixels", 0),
             "guard_rescued_frac": guard.get("rescued_fraction", 0.0),
             "guard_components": guard.get("components", 0),

@@ -89,9 +89,13 @@ def write_png(path: str | Path, image: np.ndarray) -> None:
 
 
 def write_rgba_png(path: str | Path, bgra: np.ndarray) -> None:
-    """OpenCV stores 4-channel data as BGRA; browsers expect RGBA."""
-    rgba = cv2.cvtColor(bgra, cv2.COLOR_BGRA2RGBA) if bgra.ndim == 3 else bgra
-    write_png(path, rgba)
+    """Write a BGRA array to a PNG.
+
+    cv2.imwrite already treats a 4-channel array as BGRA and encodes the PNG
+    with the correct RGBA order. Converting with BGRA2RGBA first double-swaps
+    red and blue, which silently recolours every cutout.
+    """
+    write_png(path, bgra)
 
 
 def write_preview(path: str | Path, image: np.ndarray, max_dim: int = PREVIEW_DIM) -> None:

@@ -1,4 +1,4 @@
-const SERVER = "http://127.0.0.1:8787";
+﻿const SERVER = "http://127.0.0.1:8787";
 const MAX_IMAGES = 7;
 const AUTO_PUSH_QUIET_MS = 3000;
 
@@ -275,6 +275,7 @@ async function stageRelay(barcode, frameIds, tabId) {
   if (!result || !result.ok) {
     throw new Error((result && result.error) || "The Bulk Imaging page did not accept the photos.");
   }
+  syncSlots(tab.id, part.barcode || barcode).catch(() => {});
 
   const relayedIds = picked.slice(0, MAX_IMAGES).map((frame) => frame.frameId);
   try {
@@ -306,6 +307,165 @@ async function matchPhoto(barcode, image) {
   if (!response.ok) {
     const data = await response.json().catch(() => ({}));
     throw new Error(data.error || ("match returned " + response.status));
+  }
+  return response.json();
+}
+
+function ppImageHash(value) {
+  const text = String(value || "");
+  let hash = 0;
+  for (let index = 0; index < text.length; index += 1) {
+    hash = ((hash * 31) + text.charCodeAt(index)) | 0;
+  }
+  return String(hash);
+}
+
+async function recordFeedback(tabId, payload) {
+  const part = String((payload && (payload.part || payload.barcode || payload.partNumber)) || "").trim();
+  if (!part) return { ok: false, error: "missing part" };
+  const slotIndex = Math.max(0, Number((payload && (payload.slotIndex || payload.photoIndex)) || 0));
+  let order = Array.isArray(payload && payload.orderSnapshot) ? payload.orderSnapshot.map(String) : [];
+  let frameId = String((payload && payload.frameId) || "");
+  let stageId = String((payload && payload.stageId) || "");
+  if (!frameId) {
+    try {
+      const stored = await chrome.storage.local.get("slotOrder:" + part);
+      const entry = stored && stored["slotOrder:" + part];
+      if (entry && Array.isArray(entry.order) && entry.order.length) order = entry.order.map(String);
+    } catch (error) { /* ignore */ }
+    if (!order.length) {
+      try {
+        const slots = await getJson("/api/items/" + encodeURIComponent(part) + "/slots");
+        if (slots && Array.isArray(slots.order)) order = slots.order.map(String);
+      } catch (error) { /* ignore */ }
+    }
+    if (slotIndex > 0 && slotIndex <= order.length) frameId = String(order[slotIndex - 1] || "");
+  }
+  if (!frameId && slotIndex > 0 && tabId) {
+    try {
+      const results = await chrome.scripting.executeScript({
+        target: { tabId },
+        world: "MAIN",
+        func: thumbDataUrlInPage,
+        args: [{ barcode: part, photoIndex: slotIndex }]
+      });
+      const info = results && results[0] ? results[0].result : null;
+      if (info && info.ok && info.image) {
+        const match = await matchPhoto(part, info.image);
+        if (match && match.frameId) {
+          frameId = String(match.frameId);
+          stageId = stageId || String(match.stageId || "");
+        }
+      }
+    } catch (error) { /* keep the event without a frame */ }
+  }
+  const body = {
+    part,
+    frameId,
+    slotIndex,
+    orderSnapshot: order,
+    stageId,
+    text: String((payload && payload.text) || ""),
+    kind: String((payload && payload.kind) || "other"),
+    severity: String((payload && payload.severity) || "warn"),
+    source: "company-ui",
+    capturedAt: String((payload && payload.capturedAt) || new Date().toISOString()),
+    pageUrl: String((payload && payload.pageUrl) || ""),
+    autoFix: (payload && payload.autoFix) || null,
+    match: (payload && payload.match) || null
+  };
+  let lastError = null;
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    try {
+      const response = await fetch(SERVER + "/api/feedback", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body)
+      });
+      if (response.ok) return response.json();
+      const data = await response.json().catch(() => ({}));
+      lastError = data.error || ("feedback returned " + response.status);
+    } catch (error) {
+      lastError = String(error.message || error);
+    }
+    await new Promise((resolve) => setTimeout(resolve, 400 * (attempt + 1)));
+  }
+  return { ok: false, error: String(lastError || "feedback failed") };
+}
+
+function readCardOrderInPage(payload) {
+  const part = String((payload && (payload.part || payload.partNumber)) || "").trim().toLowerCase();
+  const card = Array.from(document.querySelectorAll("#itemsContainer .bi-card, .bi-card")).find((node) => {
+    const badge = node.querySelector(".part-number-badge");
+    return badge && String(badge.textContent || "").trim().toLowerCase() === part;
+  }) || null;
+  if (!card) return { ok: false, error: "card not found" };
+  const wrappers = Array.from(card.querySelectorAll(".thumbnail-wrapper")).filter(
+    (wrapper) => !wrapper.classList.contains("placeholder-box") && wrapper.querySelector("img")
+  );
+  const map = (window.__ppFrameByImage && typeof window.__ppFrameByImage === "object")
+    ? window.__ppFrameByImage
+    : {};
+  const hash = (value) => {
+    const text = String(value || "");
+    let h = 0;
+    for (let index = 0; index < text.length; index += 1) h = ((h * 31) + text.charCodeAt(index)) | 0;
+    return String(h);
+  };
+  const slots = wrappers.map((wrapper, index) => {
+    const direct = String(wrapper.getAttribute("data-pp-frame-id") || "");
+    const image = wrapper.querySelector("img");
+    const src = wrapper.getAttribute("data-img") || (image && image.src) || "";
+    const frameId = direct || String(map[hash(src)] || "");
+    return { index: index + 1, frameId };
+  });
+  return { ok: true, order: slots.map((slot) => slot.frameId), slots, count: wrappers.length };
+}
+
+async function syncSlots(tabId, part) {
+  if (!tabId || !part) return { ok: false, error: "missing tab or part" };
+  const results = await chrome.scripting.executeScript({
+    target: { tabId },
+    world: "MAIN",
+    func: readCardOrderInPage,
+    args: [{ part }]
+  });
+  const info = results && results[0] ? results[0].result : null;
+  if (!info || !info.ok) return { ok: false, error: info ? info.error : "no page result" };
+  if (!info.order.some(Boolean)) return { ok: true, skipped: true, order: info.order };
+  let order = info.order.map(String);
+  let slots = Array.isArray(info.slots) ? info.slots.slice() : [];
+  let existing = null;
+  try {
+    const stored = await chrome.storage.local.get("slotOrder:" + part);
+    existing = stored && stored["slotOrder:" + part];
+  } catch (error) { /* storage is optional */ }
+  if (order.some((value) => !value) && existing && Array.isArray(existing.order) &&
+      existing.order.length === order.length) {
+    order = order.map((value, index) => value || String(existing.order[index] || ""));
+    slots = order.map((frameId, index) => ({ index: index + 1, frameId }));
+  }
+  if (order.some((value) => !value)) {
+    return { ok: true, skipped: true, partial: true, order };
+  }
+  if (existing && Array.isArray(existing.order) &&
+      existing.order.length === order.length &&
+      existing.order.every((value, index) => String(value) === String(order[index]))) {
+    return { ok: true, unchanged: true, order };
+  }
+  try {
+    await chrome.storage.local.set({
+      ["slotOrder:" + part]: { order, slots, at: Date.now() }
+    });
+  } catch (error) { /* storage is optional */ }
+  const response = await fetch(SERVER + "/api/items/" + encodeURIComponent(part) + "/slots", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ order, slots })
+  });
+  if (!response.ok) {
+    const data = await response.json().catch(() => ({}));
+    return { ok: false, error: data.error || ("slots returned " + response.status) };
   }
   return response.json();
 }
@@ -366,14 +526,16 @@ async function fixLight(tabId, barcode, photoIndex, frameId, direction, strength
     target: { tabId },
     world: "MAIN",
     func: replaceCardPhotoInPage,
-    args: [{ barcode, photoIndex, dataUrl }]
+    args: [{ barcode, photoIndex, dataUrl, frameId }]
   });
   const replaced = replaceResults && replaceResults[0] ? replaceResults[0].result : null;
   if (!replaced || !replaced.ok) {
     throw new Error(replaced ? replaced.error : "could not replace the photo");
   }
+  syncSlots(tabId, barcode).catch(() => {});
   return {
     frameId,
+    stageId: match ? match.stageId : "",
     distance: match ? match.distance : null,
     replaced,
     strength
@@ -551,6 +713,34 @@ function pushPageImages(payload) {
     }
     const addedIds = fresh.slice(0, toAdd.length);
     addedIds.forEach((entry) => { pushed[entry.frameId] = true; });
+    const card = Array.from(document.querySelectorAll("#itemsContainer .bi-card, .bi-card")).find((node) => {
+      const badge = node.querySelector(".part-number-badge");
+      return badge && String(badge.textContent || "").trim().toLowerCase() === key;
+    }) || null;
+    const wrappers = card
+      ? Array.from(card.querySelectorAll(".thumbnail-wrapper")).filter(
+          (wrapper) => !wrapper.classList.contains("placeholder-box") && wrapper.querySelector("img")
+        )
+      : [];
+    const start = Math.max(0, wrappers.length - addedIds.length);
+    window.__ppFrameByImage = window.__ppFrameByImage || {};
+    const hashText = (value) => {
+      const text = String(value || "");
+      let hash = 0;
+      for (let index = 0; index < text.length; index += 1) {
+        hash = ((hash * 31) + text.charCodeAt(index)) | 0;
+      }
+      return String(hash);
+    };
+    addedIds.forEach((entry, index) => {
+      const wrapper = wrappers[start + index];
+      if (wrapper && entry && entry.frameId) {
+        wrapper.setAttribute("data-pp-frame-id", String(entry.frameId));
+      }
+      if (entry && entry.frameId && entry.dataUrl) {
+        window.__ppFrameByImage[hashText(entry.dataUrl)] = String(entry.frameId);
+      }
+    });
     return {
       ok: true,
       added: toAdd.length,
@@ -846,6 +1036,21 @@ function replaceCardPhotoInPage(payload) {
       }
       target = findTarget() || target;
       const moved = placeBackInSlot(target, payload.dataUrl);
+      card = findCard() || card;
+      const wrappers = wrappersOf(card);
+      const placed = wrappers[Math.min(slot, wrappers.length - 1)];
+      if (placed && payload.frameId) {
+        placed.setAttribute("data-pp-frame-id", String(payload.frameId));
+      }
+      window.__ppFrameByImage = window.__ppFrameByImage || {};
+      if (payload.frameId && payload.dataUrl) {
+        const hashText = String(payload.dataUrl);
+        let hash = 0;
+        for (let index = 0; index < hashText.length; index += 1) {
+          hash = ((hash * 31) + hashText.charCodeAt(index)) | 0;
+        }
+        window.__ppFrameByImage[String(hash)] = String(payload.frameId);
+      }
       return { ok: true, newIndex: slot + 1, count, moved };
     } catch (error) {
       guard();
@@ -1041,6 +1246,31 @@ function setCardPhotosInPage(payload) {
           ". Check the page upload area, clear it, and relay again."
       };
     }
+    await refreshRefs();
+    const wrappers = card
+      ? Array.from(card.querySelectorAll(".thumbnail-wrapper")).filter(
+          (wrapper) => !wrapper.classList.contains("placeholder-box") && wrapper.querySelector("img")
+        )
+      : [];
+    const start = Math.max(0, wrappers.length - files.length);
+    window.__ppFrameByImage = window.__ppFrameByImage || {};
+    const hashText = (value) => {
+      const text = String(value || "");
+      let hash = 0;
+      for (let index = 0; index < text.length; index += 1) {
+        hash = ((hash * 31) + text.charCodeAt(index)) | 0;
+      }
+      return String(hash);
+    };
+    images.slice(0, files.length).forEach((entry, index) => {
+      const wrapper = wrappers[start + index];
+      if (wrapper && entry && entry.frameId) {
+        wrapper.setAttribute("data-pp-frame-id", String(entry.frameId));
+      }
+      if (entry && entry.frameId && entry.dataUrl) {
+        window.__ppFrameByImage[hashText(entry.dataUrl)] = String(entry.frameId);
+      }
+    });
     const total = Array.isArray(target.images) ? target.images.length : thumbCount(card);
     return { ok: true, added: files.length, total, cleared: true };
   })();
@@ -1439,6 +1669,7 @@ async function autoPush(tabId, barcode, sinceIso, pushedIds) {
     "images", images.length,
     "result", result
   );
+  if (pushedOut.length) syncSlots(tabId, manifest.barcode || barcode).catch(() => {});
   return { pushed: pushedOut, result };
 }
 
@@ -1806,6 +2037,20 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       .catch((error) => sendResponse({ ok: false, error: String(error.message || error) }));
     return true;
   }
+  if (message.type === "pipeline:feedback") {
+    const tabId = sender && sender.tab && sender.tab.id;
+    recordFeedback(tabId, message)
+      .then((data) => sendResponse(data))
+      .catch((error) => sendResponse({ ok: false, error: String(error.message || error) }));
+    return true;
+  }
+  if (message.type === "pipeline:sync-slots") {
+    const tabId = sender && sender.tab && sender.tab.id;
+    syncSlots(tabId, message.part)
+      .then((data) => sendResponse(data))
+      .catch((error) => sendResponse({ ok: false, error: String(error.message || error) }));
+    return true;
+  }
   if (message.type === "pipeline:inject") {
     chrome.tabs.query({ active: true, currentWindow: true })
       .then((tabs) => {
@@ -1886,3 +2131,4 @@ chrome.commands.onCommand.addListener(async (command) => {
   if (!tab || !tab.id) return;
   chrome.tabs.sendMessage(tab.id, { type: "toggle-overlay" }).catch(() => {});
 });
+

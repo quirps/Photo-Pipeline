@@ -1,0 +1,114 @@
+package com.photopipeline.capture
+
+import org.json.JSONObject
+import java.io.ByteArrayOutputStream
+import java.io.IOException
+import java.net.HttpURLConnection
+import java.net.URL
+import java.util.UUID
+
+/** Minimal pipeline HTTP client. No third-party networking libraries. */
+object ServerClient {
+
+    fun normalize(base: String): String = base.trim().trimEnd('/')
+
+    fun getJson(base: String, path: String, token: String = ""): JSONObject {
+        val url = URL(normalize(base) + path)
+        val connection = url.openConnection() as HttpURLConnection
+        try {
+            connection.requestMethod = "GET"
+            connection.connectTimeout = 4000
+            connection.readTimeout = 6000
+            connection.setRequestProperty("Accept", "application/json")
+            if (token.isNotBlank()) connection.setRequestProperty("X-Pipeline-Token", token)
+            val code = connection.responseCode
+            val stream = if (code in 200..299) connection.inputStream else connection.errorStream
+            val body = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
+            if (code !in 200..299) throw IOException("HTTP $code: ${body.take(200)}")
+            return JSONObject(body)
+        } finally {
+            connection.disconnect()
+        }
+    }
+
+    fun postJson(
+        base: String,
+        path: String,
+        token: String = "",
+        body: JSONObject = JSONObject()
+    ): JSONObject {
+        val payload = body.toString().toByteArray(Charsets.UTF_8)
+        val connection = URL(normalize(base) + path).openConnection() as HttpURLConnection
+        try {
+            connection.requestMethod = "POST"
+            connection.connectTimeout = 4000
+            connection.readTimeout = 8000
+            connection.doOutput = true
+            connection.setFixedLengthStreamingMode(payload.size)
+            connection.setRequestProperty("Content-Type", "application/json")
+            connection.setRequestProperty("Accept", "application/json")
+            if (token.isNotBlank()) connection.setRequestProperty("X-Pipeline-Token", token)
+            connection.outputStream.use { it.write(payload) }
+            val code = connection.responseCode
+            val stream = if (code in 200..299) connection.inputStream else connection.errorStream
+            val response = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
+            if (code !in 200..299) throw IOException("HTTP $code: ${response.take(200)}")
+            return JSONObject(response)
+        } finally {
+            connection.disconnect()
+        }
+    }
+
+    fun upload(
+        base: String,
+        token: String,
+        barcode: String,
+        jpeg: ByteArray,
+        context: String = "",
+        fast: Boolean = true
+    ): JSONObject {
+        val boundary = "----Pipeline${UUID.randomUUID().toString().replace("-", "")}"
+        val body = ByteArrayOutputStream()
+        fun text(value: String) = body.write(value.toByteArray(Charsets.UTF_8))
+
+        if (barcode.isNotBlank()) {
+            text("--$boundary\r\n")
+            text("Content-Disposition: form-data; name=\"barcode\"\r\n\r\n")
+            text("$barcode\r\n")
+        }
+        text("--$boundary\r\n")
+        text("Content-Disposition: form-data; name=\"fast\"\r\n\r\n")
+        text(if (fast) "1\r\n" else "0\r\n")
+        if (context.isNotBlank()) {
+            text("--$boundary\r\n")
+            text("Content-Disposition: form-data; name=\"context\"\r\n\r\n")
+            text("$context\r\n")
+        }
+        text("--$boundary\r\n")
+        text("Content-Disposition: form-data; name=\"file\"; filename=\"capture.jpg\"\r\n")
+        text("Content-Type: image/jpeg\r\n\r\n")
+        body.write(jpeg)
+        text("\r\n--$boundary--\r\n")
+        val payload = body.toByteArray()
+
+        val connection = URL(normalize(base) + "/upload").openConnection() as HttpURLConnection
+        try {
+            connection.requestMethod = "POST"
+            connection.connectTimeout = 8000
+            connection.readTimeout = 30000
+            connection.doOutput = true
+            connection.setFixedLengthStreamingMode(payload.size)
+            connection.setRequestProperty("Content-Type", "multipart/form-data; boundary=$boundary")
+            connection.setRequestProperty("Accept", "application/json")
+            if (token.isNotBlank()) connection.setRequestProperty("X-Pipeline-Token", token)
+            connection.outputStream.use { it.write(payload) }
+            val code = connection.responseCode
+            val stream = if (code in 200..299) connection.inputStream else connection.errorStream
+            val response = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
+            if (code !in 200..299) throw IOException("HTTP $code: ${response.take(300)}")
+            return JSONObject(response)
+        } finally {
+            connection.disconnect()
+        }
+    }
+}

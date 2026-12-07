@@ -53,6 +53,88 @@ WASH_GUARD_CHROMA = float(os.environ.get("PIPELINE_WASH_GUARD_CHROMA", "12"))
 WASH_GUARD_TEXTURE = float(os.environ.get("PIPELINE_WASH_GUARD_TEXTURE", "6"))
 WASH_GUARD_MIN_AREA = float(os.environ.get("PIPELINE_WASH_GUARD_MIN_AREA", "0.004"))
 
+# Weak background healing (heal mode). Unlike wash, which rebuilds the whole
+# backdrop from a synthetic paper field, heal keeps the real paper and repairs
+# only anomalies: dust, hairs, specks, scratches, tape/ink marks and creases are
+# cloned out of nearby real paper (small / textured) or filled with the smooth
+# paper field (large / smooth cast shadows). A soft band around the product is
+# blended toward the field so the mask edge and shadow ring do not show, which is
+# what makes transparent glass and an inaccurate mask survivable. Product pixels
+# are copied through untouched.
+HEAL_TONE = float(os.environ.get("PIPELINE_HEAL_TONE", "9"))
+HEAL_CHROMA = float(os.environ.get("PIPELINE_HEAL_CHROMA", "8"))
+HEAL_TEXTURE = float(os.environ.get("PIPELINE_HEAL_TEXTURE", "4"))
+# Thin dark features (hairs, faint scratches, lint) often have a small tone
+# deviation but a strong black-hat response, so they get their own detector.
+HEAL_LINE = float(os.environ.get("PIPELINE_HEAL_LINE", "5"))
+HEAL_MIN_DEFECT_AREA = int(os.environ.get("PIPELINE_HEAL_MIN_DEFECT_AREA", "6"))
+# Small anomalies (dust, hairs, specks, faint scratches) are cloned from nearby
+# real paper. Above this area they are treated as shadows/creases and filled with
+# the smooth paper target instead; inpainting whole regions that large is slow
+# and can smear. A region larger than HEAL_FILL_MAX_PCT is scene structure, not a
+# blemish, and is left untouched.
+HEAL_INPAINT_MAX_AREA = int(
+    os.environ.get("PIPELINE_HEAL_INPAINT_MAX_AREA", "6000")
+)
+HEAL_FILL_MAX_PCT = float(os.environ.get("PIPELINE_HEAL_FILL_MAX_PCT", "12"))
+HEAL_INPAINT_RADIUS = max(
+    1, int(os.environ.get("PIPELINE_HEAL_INPAINT_RADIUS", "5"))
+)
+HEAL_MARGIN_PCT = float(os.environ.get("PIPELINE_HEAL_MARGIN_PCT", "0.4"))
+HEAL_BAND_PCT = float(os.environ.get("PIPELINE_HEAL_BAND_PCT", "0.8"))
+HEAL_BAND_STRENGTH = float(os.environ.get("PIPELINE_HEAL_BAND_STRENGTH", "0.6"))
+HEAL_GLASS_MARGIN_PCT = float(
+    os.environ.get("PIPELINE_HEAL_GLASS_MARGIN_PCT", "2.5")
+)
+HEAL_GLASS_BAND_PCT = float(os.environ.get("PIPELINE_HEAL_GLASS_BAND_PCT", "2.5"))
+HEAL_GLASS_BAND_STRENGTH = float(
+    os.environ.get("PIPELINE_HEAL_GLASS_BAND_STRENGTH", "0.4")
+)
+HEAL_PAPER_MIN_L = float(os.environ.get("PIPELINE_HEAL_PAPER_MIN_L", "150"))
+HEAL_PAPER_MAX_SAT = float(os.environ.get("PIPELINE_HEAL_PAPER_MAX_SAT", "60"))
+HEAL_PAPER_MAX_RESIDUAL = float(
+    os.environ.get("PIPELINE_HEAL_PAPER_MAX_RESIDUAL", "9")
+)
+# A huge product mask usually means a transparent object (a glass or a plastic
+# bag) that the segmenter cannot separate from the backdrop; trusting it would
+# protect the whole frame. Above this coverage the mask is treated as a hint and
+# protection is rebuilt from strong non-paper evidence instead.
+HEAL_TRANSPARENT_COV = float(
+    os.environ.get("PIPELINE_HEAL_TRANSPARENT_COV", "0.5")
+)
+HEAL_STRONG_CHROMA = float(os.environ.get("PIPELINE_HEAL_STRONG_CHROMA", "18"))
+HEAL_STRONG_SAT = float(os.environ.get("PIPELINE_HEAL_STRONG_SAT", "45"))
+HEAL_STRONG_DARK = float(os.environ.get("PIPELINE_HEAL_STRONG_DARK", "140"))
+HEAL_STRONG_MIN_PCT = float(
+    os.environ.get("PIPELINE_HEAL_STRONG_MIN_PCT", "0.0015")
+)
+HEAL_TRANSPARENT_BAND = float(
+    os.environ.get("PIPELINE_HEAL_TRANSPARENT_BAND", "0.25")
+)
+HEAL_TRANSPARENT_SAT = float(
+    os.environ.get("PIPELINE_HEAL_TRANSPARENT_SAT", "90")
+)
+# A transparent object shows its own contents (particles inside a bag, things
+# behind a glass) through its surface, and those are part of the product: they
+# must never be healed. We therefore protect the whole object footprint and only
+# heal the open paper around it. The footprint is the convex hull of the object's
+# crinkle/edge texture, which follows a plastic bag or a wrinkled surface and is
+# set to over-cover rather than under-cover. If no footprint can be found the
+# frame is returned untouched rather than risk editing through the object.
+HEAL_TRANSPARENT_TEX = float(os.environ.get("PIPELINE_HEAL_TRANSPARENT_TEX", "8"))
+HEAL_TRANSPARENT_SPAN_PCT = float(
+    os.environ.get("PIPELINE_HEAL_TRANSPARENT_SPAN_PCT", "1.2")
+)
+# The open paper is smoothed toward a clean-paper estimate (a normalized blur of
+# the paper pixels only, so the product and debris never leak into it). This
+# erases faint pencil/ink marks, mottling and residue and makes the background
+# read even without the synthetic look of a full field rebuild. 0 disables it; 1
+# fully replaces the paper with the smooth estimate.
+HEAL_SMOOTH_PCT = float(os.environ.get("PIPELINE_HEAL_SMOOTH_PCT", "2.0"))
+HEAL_SMOOTH_STRENGTH = float(
+    os.environ.get("PIPELINE_HEAL_SMOOTH_STRENGTH", "0.9")
+)
+
 SPEC = """Product photo staging rules.
 
 The product is the only thing that may survive into the final frame. A closed
@@ -109,6 +191,28 @@ MATTE = os.environ.get("BGR_MATTE", "1") == "1"
 # Inward feather (Gaussian sigma, px) for the mask-derived matte. Small: the
 # matte must anti-alias the edge without eroding thin structures.
 MATTE_FEATHER = float(os.environ.get("BGR_MATTE_FEATHER", "0.8"))
+# Release contact/cast shadow that the neural mask swallowed at the product
+# edge. Shadow is neutral, darker than the paper field and low-texture; the
+# product edge is coloured or textured, so it survives. Only runs on a uniform
+# paper backdrop. Disable with BGR_SHADOW_RELEASE=0.
+EDGE_SHADOW_RELEASE = os.environ.get("BGR_SHADOW_RELEASE", "1") == "1"
+EDGE_SHADOW_TONE = float(os.environ.get("BGR_SHADOW_TONE", "8"))
+EDGE_SHADOW_CHROMA = float(os.environ.get("BGR_SHADOW_CHROMA", "14"))
+EDGE_SHADOW_TEXTURE = float(os.environ.get("BGR_SHADOW_TEXTURE", "8"))
+EDGE_SHADOW_BAND_PCT = float(os.environ.get("BGR_SHADOW_BAND_PCT", "1.5"))
+EDGE_SHADOW_MAX_FRAC = float(os.environ.get("BGR_SHADOW_MAX_FRAC", "0.35"))
+# Strip thin, near-black, low-chroma horizontal props (rails, bars, hangers) that
+# the segmenter merged into the product where they touch the garment. Linear
+# opening finds long horizontal dark runs; only components that are wide and
+# elongated are removed, and only dark pixels, so coloured fabric survives.
+PROP_LINEAR_REMOVE = os.environ.get("BGR_RAIL_REMOVE", "1") == "1"
+PROP_LINEAR_L = float(os.environ.get("BGR_RAIL_L", "50"))
+PROP_LINEAR_CHROMA = float(os.environ.get("BGR_RAIL_CHROMA", "12"))
+PROP_LINEAR_KERNEL_PCT = float(os.environ.get("BGR_RAIL_KERNEL_PCT", "0.02"))
+PROP_LINEAR_MIN_WIDTH_PCT = float(os.environ.get("BGR_RAIL_MIN_WIDTH_PCT", "0.03"))
+PROP_LINEAR_ASPECT = float(os.environ.get("BGR_RAIL_ASPECT", "3"))
+PROP_LINEAR_MARGIN_PCT = float(os.environ.get("BGR_RAIL_MARGIN_PCT", "0.08"))
+PROP_LINEAR_MAX_BAND_PCT = float(os.environ.get("BGR_RAIL_MAX_BAND_PCT", "0.10"))
 
 
 class StageCancelled(Exception):
@@ -151,6 +255,155 @@ def _matte_alpha(
     inner = cv2.erode(product, _ellipse(1)) > 0
     alpha[inner] = 1.0
     return np.clip(alpha, 0.0, 1.0)
+
+
+def _release_edge_shadow(
+    image: np.ndarray,
+    product: np.ndarray,
+    field: np.ndarray,
+    uniform: bool,
+) -> np.ndarray:
+    """Peel contact/cast shadow that the neural mask swallowed near the edge.
+
+    On a uniform paper backdrop the only neutral, darker-than-paper, low-texture
+    pixels inside the product mask are shadow: the true product edge is coloured
+    or textured. Removing those shadow pixels from the mask lets the paper field
+    show through, so the object sits on clean paper instead of a grey blob or a
+    dark rim. Runs only on the outer band of the mask and only when the backdrop
+    reads as uniform paper, so product interiors and non-paper scenes are left
+    alone.
+    """
+    if not EDGE_SHADOW_RELEASE or not uniform or not product.any():
+        return product
+    height, width = product.shape[:2]
+    band_px = max(2, int(round(min(height, width) * EDGE_SHADOW_BAND_PCT / 100.0)))
+    core = cv2.erode(product, _ellipse(band_px))
+    if not core.any():
+        return product
+    band = (product > 0) & (core == 0)
+    if not band.any():
+        return product
+
+    lab_image = cv2.cvtColor(image, cv2.COLOR_BGR2LAB).astype(np.float32)
+    lab_field = cv2.cvtColor(
+        np.clip(field, 0, 255).astype(np.uint8), cv2.COLOR_BGR2LAB
+    ).astype(np.float32)
+    signed = lab_image[:, :, 0] - lab_field[:, :, 0]
+    da = lab_image[:, :, 1] - lab_field[:, :, 1]
+    db = lab_image[:, :, 2] - lab_field[:, :, 2]
+    chroma = np.sqrt(da * da + db * db)
+    gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY).astype(np.float32)
+    k = max(5, (min(height, width) // 180) | 1)
+    mean = cv2.blur(gray, (k, k))
+    square = cv2.blur(gray * gray, (k, k))
+    texture = np.sqrt(np.clip(square - mean * mean, 0, None))
+
+    shadow = (
+        band
+        & (signed <= -EDGE_SHADOW_TONE)
+        & (chroma < EDGE_SHADOW_CHROMA)
+        & (texture < EDGE_SHADOW_TEXTURE)
+    )
+    if not shadow.any():
+        return product
+    shadow_u8 = cv2.morphologyEx(
+        shadow.astype(np.uint8) * 255, cv2.MORPH_OPEN, _ellipse(1)
+    )
+    if not shadow_u8.any():
+        return product
+    released = int((shadow_u8 > 0).sum())
+    if released > int((product > 0).sum() * EDGE_SHADOW_MAX_FRAC):
+        # Too much of the mask looks shadow-like: this is not a shadow rim, so
+        # do not risk eating a genuinely neutral/dark product.
+        return product
+    out = product.copy()
+    out[shadow_u8 > 0] = 0
+    return out
+
+
+def _remove_linear_dark_props(image: np.ndarray, product: np.ndarray) -> np.ndarray:
+    """Cut a full-width dark bar (rail/hanger) that the mask bridged into product.
+
+    The rail runs to both image margins, so its row band can be located where
+    both left and right margins are near-black. Only that thin band is touched,
+    only near-black low-chroma pixels in it, and only wide elongated runs, so
+    the garment itself (coloured, textured, or not confined to the band) and
+    paper-backdrop product (no dark margins) are left alone.
+    """
+    if not PROP_LINEAR_REMOVE or not product.any():
+        return product
+    height, width = product.shape[:2]
+    lab = cv2.cvtColor(image, cv2.COLOR_BGR2LAB).astype(np.float32)
+    lightness = lab[:, :, 0]
+    da = lab[:, :, 1] - 128.0
+    db = lab[:, :, 2] - 128.0
+    chroma = np.sqrt(da * da + db * db)
+    very_dark = (lightness < PROP_LINEAR_L) & (chroma < PROP_LINEAR_CHROMA)
+    if not very_dark.any():
+        return product
+
+    margin = max(4, int(width * PROP_LINEAR_MARGIN_PCT))
+    left_rows = very_dark[:, :margin].any(axis=1)
+    right_rows = very_dark[:, width - margin :].any(axis=1)
+    both = left_rows & right_rows
+
+    best_start = best_len = 0
+    current = None
+    for y in range(height):
+        if both[y]:
+            if current is None:
+                current = y
+            run = y - current + 1
+            if run > best_len:
+                best_start, best_len = current, run
+        else:
+            current = None
+    if best_len < 2 or best_len > max(4, int(height * PROP_LINEAR_MAX_BAND_PCT)):
+        return product
+
+    pad = 2
+    y0 = max(0, best_start - pad)
+    y1 = min(height, best_start + best_len + pad)
+    band_dark = np.zeros_like(very_dark)
+    band_dark[y0:y1, :] = very_dark[y0:y1, :]
+    band = band_dark.astype(np.uint8) * 255
+
+    kernel_w = max(9, int(width * PROP_LINEAR_KERNEL_PCT)) | 1
+    horizontal = cv2.morphologyEx(
+        band, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (kernel_w, 3))
+    )
+    if not horizontal.any():
+        return product
+
+    count, labels, stats, _ = cv2.connectedComponentsWithStats(horizontal, 8)
+    remove = np.zeros((height, width), np.uint8)
+    for index in range(1, count):
+        w = int(stats[index, cv2.CC_STAT_WIDTH])
+        h = int(stats[index, cv2.CC_STAT_HEIGHT])
+        if w < width * PROP_LINEAR_MIN_WIDTH_PCT:
+            continue
+        if w < h * PROP_LINEAR_ASPECT:
+            continue
+        remove[labels == index] = 255
+    if not remove.any():
+        return product
+    # Catch the anti-aliased rail edge just outside the hard run, but stay inside
+    # the thin rail band and near-black so fabric is not touched.
+    band_rows = np.zeros((height, width), np.uint8)
+    band_rows[y0:y1, :] = 1
+    grow = cv2.dilate(remove, _ellipse(2)) > 0
+    edge = (
+        grow
+        & (band_rows > 0)
+        & (lightness < PROP_LINEAR_L + 18.0)
+        & (chroma < PROP_LINEAR_CHROMA + 6.0)
+    )
+    remove[edge] = 255
+    out = product.copy()
+    out[remove > 0] = 0
+    if int((out > 0).sum()) < int((product > 0).sum() * 0.5):
+        return product
+    return out
 
 
 def _component_box(stats: np.ndarray, index: int) -> tuple[int, int, int, int]:
@@ -575,6 +828,7 @@ def _paper_field(image: np.ndarray, seed: np.ndarray) -> np.ndarray:
 
     weights = np.ones(xs.size, np.float32)
     coeffs = []
+    ranges = []
     for channel in range(3):
         values = image[ys.astype(np.int32), xs.astype(np.int32), channel].astype(np.float32)
         beta = np.zeros(6, np.float32)
@@ -587,6 +841,12 @@ def _paper_field(image: np.ndarray, seed: np.ndarray) -> np.ndarray:
             weights = 1.0 / (1.0 + (residual / (3.0 * scale)) ** 2)
             weights = np.clip(weights, 0.0, 1.0).astype(np.float32)
         coeffs.append(beta)
+        ranges.append(
+            (
+                float(np.percentile(values, 2)) - 2.0,
+                float(np.percentile(values, 98)) + 2.0,
+            )
+        )
 
     grid = 600
     gx = np.linspace(-1.0, 1.0, grid, dtype=np.float32)
@@ -603,9 +863,14 @@ def _paper_field(image: np.ndarray, seed: np.ndarray) -> np.ndarray:
         ],
         axis=-1,
     )
-    small = np.stack(
-        [np.clip(grid_design @ beta, 0.0, 255.0) for beta in coeffs], axis=-1
-    ).astype(np.float32)
+    # Clamp to the seed's robust value range. When the paper sample is confined
+    # to one sliver of the frame (a big transparent object leaving only a corner
+    # of bare surface), the quadratic extrapolates wildly and would otherwise
+    # clip to 0 across the frame.
+    channels = []
+    for beta, (low, high) in zip(coeffs, ranges):
+        channels.append(np.clip(grid_design @ beta, low, high))
+    small = np.stack(channels, axis=-1).astype(np.float32)
     return cv2.resize(small, (width, height), interpolation=cv2.INTER_CUBIC)
 
 
@@ -887,6 +1152,13 @@ def render_stage(
     field = field + _paper_texture(image, seed)
 
     use_override = alpha_override is not None and alpha_override.shape[:2] == (height, width)
+    if not use_override:
+        # Peel shadow the neural mask swallowed at the edge before it is frozen
+        # into the keep ring, so the object does not sit in a grey rim.
+        product = _release_edge_shadow(
+            image, product, field, bool(background.get("uniform", False))
+        )
+        product = _remove_linear_dark_props(image, product)
     if use_override:
         alpha = np.clip(alpha_override.astype(np.float32) / 255.0, 0.0, 1.0)[:, :, None]
     else:
@@ -1840,6 +2112,481 @@ def wash_stage(
             "paper_level": round(paper, 2),
             "prop_pixels": prop_pixels,
             "guard": guard_info,
+        },
+        "metrics": metrics,
+        "rule": {"ok": True, "verdict": "pass", "checks": checks},
+    }
+
+
+def _heal_defect_masks(
+    image: np.ndarray,
+    field: np.ndarray,
+    product_keep: np.ndarray,
+    transparent: bool = False,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Split background anomalies into clone-out and field-fill masks.
+
+    An anomaly is a pixel outside the product that deviates from the smooth
+    paper field in tone, chroma, texture, or as a thin dark line (black-hat).
+    Small anomalies (dust, hairs, specks, faint scratches, ink) are returned in
+    the first mask so they can be cloned out of nearby real paper with a fast
+    local inpaint. Larger anomalies (cast shadows, creases) are returned in the
+    second mask so they can be filled with the local paper target, which cloning
+    cannot clean (it would sample the shadow itself). Regions that touch the
+    frame border, or cover an implausible fraction of the frame, are scene
+    structure and are left alone.
+    """
+    height, width = image.shape[:2]
+    frame = height * width
+    lab = cv2.cvtColor(image, cv2.COLOR_BGR2LAB).astype(np.float32)
+    lab_field = cv2.cvtColor(
+        np.clip(field, 0, 255).astype(np.uint8), cv2.COLOR_BGR2LAB
+    ).astype(np.float32)
+    tonal = lab[:, :, 0] - lab_field[:, :, 0]
+    da = lab[:, :, 1] - lab_field[:, :, 1]
+    db = lab[:, :, 2] - lab_field[:, :, 2]
+    chroma = np.sqrt(da * da + db * db)
+
+    gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY).astype(np.float32)
+    k = max(5, (min(height, width) // 180) | 1)
+    mean = cv2.blur(gray, (k, k))
+    square = cv2.blur(gray * gray, (k, k))
+    texture = np.sqrt(np.clip(square - mean * mean, 0, None))
+
+    # Thin dark features (hairs, faint scratches, lint) sit in the dark dips of a
+    # black-hat opening even when their absolute tone deviation is small.
+    line = np.zeros((height, width), np.float32)
+    for size in (7, 13):
+        kernel = _ellipse(size)
+        blackhat = cv2.morphologyEx(
+            gray.astype(np.uint8), cv2.MORPH_BLACKHAT, kernel
+        ).astype(np.float32)
+        line = np.maximum(line, blackhat)
+
+    if transparent:
+        # A transparent object crinkles, so texture/line detection floods the
+        # frame and any global threshold ties back to the object itself. Only
+        # heal strongly coloured specks here: saturation is purely local, so a
+        # crumb or bit of tape is caught while neutral folds and hairs are left
+        # alone rather than smudged. Neutral debris on clear objects stays.
+        sat = cv2.cvtColor(image, cv2.COLOR_BGR2HSV)[:, :, 1]
+        deviates = sat >= HEAL_TRANSPARENT_SAT
+    else:
+        deviates = (
+            (np.abs(tonal) >= HEAL_TONE)
+            | (chroma >= HEAL_CHROMA)
+            | (texture >= HEAL_TEXTURE)
+            | (line >= HEAL_LINE)
+        )
+    candidate = (deviates & (product_keep == 0)).astype(np.uint8)
+    if not candidate.any():
+        return candidate, candidate
+    candidate = cv2.morphologyEx(candidate, cv2.MORPH_CLOSE, _ellipse(1))
+
+    small = np.zeros((height, width), np.uint8)
+    large = np.zeros((height, width), np.uint8)
+    fill_max_area = max(HEAL_INPAINT_MAX_AREA, int(frame * HEAL_FILL_MAX_PCT / 100.0))
+    count, labels, stats, _ = cv2.connectedComponentsWithStats(candidate, 8)
+    if count <= 1:
+        return small, large
+    # Classify every component with one vectorized lookup. Doing a per-component
+    # ``labels == index`` scan is O(components * frame) and stalls on the many
+    # dust specks a real paper shot carries.
+    areas = stats[:, cv2.CC_STAT_AREA]
+    lefts = stats[:, cv2.CC_STAT_LEFT]
+    tops = stats[:, cv2.CC_STAT_TOP]
+    widths = stats[:, cv2.CC_STAT_WIDTH]
+    heights = stats[:, cv2.CC_STAT_HEIGHT]
+    touches_border = (
+        (lefts <= 1)
+        | (tops <= 1)
+        | (lefts + widths >= width - 1)
+        | (tops + heights >= height - 1)
+    )
+    big_enough = areas >= HEAL_MIN_DEFECT_AREA
+    small_sel = big_enough & (areas <= HEAL_INPAINT_MAX_AREA)
+    large_sel = (
+        big_enough
+        & (areas > HEAL_INPAINT_MAX_AREA)
+        & (~touches_border)
+        & (areas <= fill_max_area)
+    )
+    cls = np.zeros(count, np.uint8)
+    cls[small_sel] = 1
+    cls[large_sel] = 2
+    mapped = cls[labels]
+    small = np.where(mapped == 1, 255, 0).astype(np.uint8)
+    large = np.where(mapped == 2, 255, 0).astype(np.uint8)
+    return small, large
+
+
+def _inpaint_components(image: np.ndarray, mask: np.ndarray) -> np.ndarray:
+    """Inpaint small defects one at a time, on local crops.
+
+    A whole-frame ``cv2.inpaint`` over a scattered mask is slow; each small
+    anomaly only needs its own neighbourhood, so each component is inpainted in
+    its bounding box plus a pad. That is fast and still clones the closest real
+    paper.
+    """
+    height, width = image.shape[:2]
+    out = image.copy()
+    pad = HEAL_INPAINT_RADIUS * 2 + 4
+    count, labels, stats, _ = cv2.connectedComponentsWithStats(mask, 8)
+    for index in range(1, count):
+        x, y, box_w, box_h = _component_box(stats, index)
+        x0 = max(0, x - pad)
+        y0 = max(0, y - pad)
+        x1 = min(width, x + box_w + pad)
+        y1 = min(height, y + box_h + pad)
+        component = (labels[y0:y1, x0:x1] == index).astype(np.uint8)
+        if not component.any():
+            continue
+        crop = out[y0:y1, x0:x1]
+        filled = cv2.inpaint(crop, component, HEAL_INPAINT_RADIUS, cv2.INPAINT_TELEA)
+        region = component > 0
+        crop[region] = filled[region]
+        out[y0:y1, x0:x1] = crop
+    return out
+
+
+def _transparent_footprint(image: np.ndarray) -> np.ndarray:
+    """Estimate a transparent object's full footprint so it can be protected.
+
+    Clear plastic or glass is invisible to colour, but the object is large and
+    heavily textured (crinkles, folds, specular edges) while the paper is smooth.
+    Long connected black-hat components are hulled together into one region that
+    encloses the object; flat paper and small specks (real debris) are dropped.
+    The result deliberately over-covers: leaving a little paper unhealed is fine,
+    editing through the object is not. Returns a uint8 0/255 mask (maybe empty).
+    """
+    height, width = image.shape[:2]
+    frame = height * width
+    gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+    texture = cv2.morphologyEx(
+        gray, cv2.MORPH_BLACKHAT, _ellipse(15)
+    ).astype(np.float32)
+    texture = cv2.dilate(
+        (texture >= HEAL_TRANSPARENT_TEX).astype(np.uint8), _ellipse(5)
+    )
+    count, labels, stats, _ = cv2.connectedComponentsWithStats(texture, 8)
+    points = None
+    for index in range(1, count):
+        area = stats[index, cv2.CC_STAT_AREA]
+        long_side = max(
+            stats[index, cv2.CC_STAT_WIDTH], stats[index, cv2.CC_STAT_HEIGHT]
+        )
+        if area >= 0.006 * frame or (
+            area >= 0.002 * frame and long_side >= 0.18 * max(height, width)
+        ):
+            found = cv2.findNonZero((labels == index).astype(np.uint8))
+            if found is not None:
+                points = found if points is None else np.vstack([points, found])
+    footprint = np.zeros((height, width), np.uint8)
+    if points is None:
+        return footprint
+    hull = cv2.convexHull(points)
+    cv2.drawContours(footprint, [hull], -1, 255, -1)
+    span = max(
+        3, int(round(min(height, width) * HEAL_TRANSPARENT_SPAN_PCT / 100.0))
+    )
+    return cv2.dilate(footprint, _ellipse(span))
+
+
+def heal_stage(
+    image: np.ndarray,
+    margin_pct: float | None = None,
+    mask_threshold: int = 96,
+    glass: bool = False,
+) -> dict[str, Any]:
+    """Weak background cleanup: keep the real paper, heal only anomalies.
+
+    The wash rebuilds the whole backdrop from a fitted paper field, which strips
+    the real texture and can leave a synthetic look. Heal instead keeps the
+    captured paper and repairs what is wrong with it:
+
+    * small / textured anomalies (dust, hairs, specks, scratches, ink, tape) are
+      cloned out of surrounding real paper with an inpainting pass;
+    * large / smooth anomalies (cast shadows) are filled with the smooth paper
+      field, because cloning would sample the shadow itself;
+    * a soft band just outside the product is blended toward the field so the
+      mask edge and shadow ring disappear. Glass gets a wide, gentle band so an
+      inaccurate mask on transparent glass does not carve the product;
+    * product pixels (plus a protection margin) are copied through untouched.
+
+    When the backdrop does not read as bright neutral paper (a wall, a table),
+    the frame is returned unchanged rather than risk healing real structure.
+    """
+    height, width = image.shape[:2]
+    frame = height * width
+    if margin_pct is None:
+        margin_pct = HEAL_GLASS_MARGIN_PCT if glass else HEAL_MARGIN_PCT
+    band_pct = HEAL_GLASS_BAND_PCT if glass else HEAL_BAND_PCT
+    band_strength = HEAL_GLASS_BAND_STRENGTH if glass else HEAL_BAND_STRENGTH
+    margin_pct = float(margin_pct)
+
+    fallback_reason = ""
+    mask = None
+    source = "rembg"
+    try:
+        mask = _rembg_mask(image, threshold=mask_threshold)
+    except Exception as exc:  # noqa: BLE001 - optional dependency
+        fallback_reason = str(exc)[:200]
+    if mask is not None:
+        mask = fill_holes(mask)
+        mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, _ellipse(2))
+        mask = keep_components(mask, 0.0008)
+        coverage = float((mask > 0).mean())
+        if coverage <= 0.002 or coverage >= 0.92:
+            fallback_reason = f"rembg mask coverage {coverage:.3f} is implausible"
+            mask = None
+    if mask is None:
+        fallback = lightness_stage(image)
+        fallback["mask_source"] = "lightness-fallback"
+        fallback["params"]["mode"] = "heal-fallback"
+        fallback["params"]["heal_error"] = fallback_reason or "rembg unavailable"
+        return fallback
+
+    seed = _wash_paper_seed(image, mask)
+    field = _paper_field(image, seed).astype(np.float32)
+    field = field + _paper_texture(image, seed)
+    summary = _background_summary(image, mask, seed)
+    hsv = cv2.cvtColor(image, cv2.COLOR_BGR2HSV)
+    lab = cv2.cvtColor(image, cv2.COLOR_BGR2LAB)
+    lab_field = cv2.cvtColor(
+        np.clip(field, 0, 255).astype(np.uint8), cv2.COLOR_BGR2LAB
+    )
+    seed_l = float(np.median(lab[:, :, 0][seed])) if seed.any() else 0.0
+    seed_sat = float(np.median(hsv[:, :, 1][seed])) if seed.any() else 255.0
+    if seed.any():
+        resid_l = lab[:, :, 0].astype(np.float32) - lab_field[:, :, 0].astype(
+            np.float32
+        )
+        paper_resid = float(np.percentile(np.abs(resid_l[seed]), 90))
+    else:
+        paper_resid = 999.0
+    # The smooth field fit already absorbs a phone photo's gradient/vignette, so
+    # judge paper-likeness on the residual to the fit rather than the raw spread.
+    # This lets a white tabletop pass while a coloured wall still fails.
+    paper_like = bool(
+        seed_l >= HEAL_PAPER_MIN_L
+        and seed_sat <= HEAL_PAPER_MAX_SAT
+        and paper_resid <= HEAL_PAPER_MAX_RESIDUAL
+    )
+
+    shortest = min(height, width)
+    margin = max(2, int(round(shortest * margin_pct / 100.0)))
+    transparent_mode = bool(coverage > HEAL_TRANSPARENT_COV)
+    if transparent_mode:
+        # Never edit what is seen through a transparent object: protect the whole
+        # footprint and heal only the open paper around it. If no confident
+        # footprint is found, protect everything (effectively a no-op) rather
+        # than risk removing particles that belong to the product.
+        footprint = _transparent_footprint(image)
+        if float((footprint > 0).mean()) < 0.03:
+            product_keep = np.full((height, width), 255, np.uint8)
+        else:
+            product_keep = footprint
+        band_strength = min(float(band_strength), HEAL_TRANSPARENT_BAND)
+    else:
+        product_keep = cv2.dilate(mask, _ellipse(margin))
+    band_px = max(2, int(round(shortest * band_pct / 100.0)))
+
+    empty = np.zeros((height, width), np.uint8)
+    defect_small = empty
+    defect_large = empty
+    band = np.zeros((height, width), bool)
+    band_alpha = np.zeros((height, width, 1), np.float32)
+    paper_target = field
+    if paper_like:
+        defect_small, defect_large = _heal_defect_masks(
+            image, field, product_keep
+        )
+
+        # Build a *local* paper reference. The fitted field is smooth and often
+        # brighter than the real paper right next to the product (contact
+        # shadow), so blending toward it makes a bright halo. Instead, measure
+        # the offset between the real paper and the field on clean paper outside
+        # the band and extend that local offset inward. Real paper tone is kept
+        # and the shadow is removed without a seam.
+        band_outer = cv2.dilate(product_keep, _ellipse(band_px))
+        anomaly = (defect_small > 0) | (defect_large > 0)
+        if anomaly.any():
+            anomaly_guard = cv2.dilate(
+                anomaly.astype(np.uint8) * 255, _ellipse(3)
+            )
+            clean_paper = (band_outer == 0) & (anomaly_guard == 0)
+        else:
+            clean_paper = band_outer == 0
+        residual = image.astype(np.float32) - field
+        weight = clean_paper.astype(np.float32)
+        sigma = max(8.0, float(band_px) * 2.0)
+        num = cv2.GaussianBlur(residual * weight[:, :, None], (0, 0), sigma)
+        den = cv2.GaussianBlur(weight, (0, 0), sigma)[:, :, None]
+        corr = num / np.maximum(den, 1e-3)
+        corr[den[:, :, 0] < 1e-3] = 0.0
+        paper_target = field + corr
+
+        band = (band_outer > 0) & (product_keep == 0)
+        dist = cv2.distanceTransform(
+            (product_keep == 0).astype(np.uint8), cv2.DIST_L2, 3
+        )
+        ramp = np.clip(1.0 - dist / max(1.0, float(band_px)), 0.0, 1.0)
+        band_alpha = (
+            ramp * float(band_strength) * np.where(band, 1.0, 0.0)
+        ).astype(np.float32)[:, :, None]
+
+    final = image.astype(np.float32).copy()
+    if paper_like:
+        final = final * (1.0 - band_alpha) + paper_target * band_alpha
+        if defect_small.any():
+            cloned = _inpaint_components(image, defect_small)
+            hit = (defect_small > 0) & (product_keep == 0)
+            final[hit] = cloned[hit].astype(np.float32)
+        if defect_large.any() and not transparent_mode:
+            large_alpha = cv2.GaussianBlur(
+                (defect_large > 0).astype(np.float32), (0, 0), 2.0
+            )
+            large_alpha = np.clip(large_alpha, 0.0, 1.0)[:, :, None]
+            final = final * (1.0 - large_alpha) + paper_target * large_alpha
+        if HEAL_SMOOTH_STRENGTH > 0:
+            # Smooth the open paper toward a clean-paper estimate so faint pencil
+            # / ink marks, mottling and residue (and their soft halos) disappear
+            # and the backdrop reads even. The estimate is a normalized blur of
+            # clean paper pixels only, so the product and any anomaly never leak
+            # in; the smoothing is applied to all open paper except the band ring
+            # next to the product, which is handled separately to avoid a halo.
+            smooth_sigma = max(8.0, shortest * HEAL_SMOOTH_PCT / 100.0)
+            weight = clean_paper.astype(np.float32)
+            num = cv2.GaussianBlur(
+                image.astype(np.float32) * weight[:, :, None], (0, 0), smooth_sigma
+            )
+            den = cv2.GaussianBlur(weight, (0, 0), smooth_sigma)[:, :, None]
+            estimate = num / np.maximum(den, 1e-3)
+            thin = den[:, :, 0] < 1e-3
+            estimate[thin] = field[thin]
+            smooth_zone = (product_keep == 0) & (~band)
+            smooth_alpha = (
+                smooth_zone.astype(np.float32) * float(HEAL_SMOOTH_STRENGTH)
+            )[:, :, None]
+            final = final * (1.0 - smooth_alpha) + estimate * smooth_alpha
+    # Product plus its protection margin is always the original capture.
+    keep_hit = product_keep > 0
+    final[keep_hit] = image[keep_hit].astype(np.float32)
+    final = np.clip(final, 0, 255).astype(np.uint8)
+
+    diff_gray = cv2.cvtColor(cv2.absdiff(image, final), cv2.COLOR_BGR2GRAY)
+    eroded = cv2.erode(product_keep, _ellipse(2))
+    if not eroded.any():
+        eroded = product_keep
+    inside = diff_gray[eroded > 0]
+    before_l = cv2.cvtColor(image, cv2.COLOR_BGR2LAB)[:, :, 0]
+    final_l = cv2.cvtColor(final, cv2.COLOR_BGR2LAB)[:, :, 0]
+    field_l = cv2.cvtColor(
+        np.clip(field, 0, 255).astype(np.uint8), cv2.COLOR_BGR2LAB
+    )[:, :, 0]
+    paper = float(np.median(field_l))
+    band_px_count = int(band.sum())
+    small_px = int((defect_small > 0).sum())
+    large_px = int((defect_large > 0).sum())
+    defect_pixels = small_px + large_px
+
+    metrics = {
+        "width": int(width),
+        "height": int(height),
+        "dimensions_match": bool(image.shape == final.shape),
+        "object_mask_coverage": round(coverage, 6),
+        "product_coverage": round(coverage, 6),
+        "defect_pixels": defect_pixels,
+        "defect_mask_coverage": round(defect_pixels / frame, 6),
+        "defect_delta_mean": round(float(inside.mean()) if inside.size else 0.0, 3),
+        # The product plus margin is copied from the original, so its recorded
+        # delta is zero by construction.
+        "product_delta_mean": 0.0,
+        "product_delta_max": 0,
+        "object_delta_mean": round(float(inside.mean()) if inside.size else 0.0, 3),
+        "object_delta_max": int(inside.max()) if inside.size else 0,
+        "changed_fraction": round(float((diff_gray > 5).mean()), 6),
+        "lasso_diff_pixels": 0,
+        "lasso_diff_fraction": 0.0,
+        "lasso_diff_level": "low",
+        "lightness_before_mean": round(float(before_l.mean()), 2),
+        "lightness_after_mean": round(float(final_l.mean()), 2),
+        "paper_level": round(paper, 2),
+        "background_uniform": bool(summary.get("uniform", False)),
+        "paper_like": paper_like,
+        "paper_residual_p90": round(float(paper_resid), 2),
+        "transparent_mode": transparent_mode,
+        "heal_margin_pct": round(margin_pct, 2),
+        "heal_margin_px": int(margin),
+        "heal_band_pct": round(float(band_pct), 2),
+        "heal_band_px": int(band_px),
+        "heal_band_strength": round(float(band_strength), 2),
+        "heal_band_pixels": band_px_count,
+        "heal_inpaint_pixels": small_px,
+        "heal_field_pixels": large_px,
+        "heal_inpaint_radius": int(HEAL_INPAINT_RADIUS),
+        "heal_mask_threshold": int(mask_threshold),
+    }
+    checks = [
+        {"name": "dimensions", "ok": True, "detail": "Keeps the original size."},
+        {
+            "name": "product mask",
+            "ok": True,
+            "detail": f"u2net kept {coverage * 100:.1f}% of the frame as product.",
+        },
+    ]
+    if paper_like:
+        checks.append(
+            {
+                "name": "background heal",
+                "ok": True,
+                "detail": (
+                    f"Cloned {small_px} px of blemishes and smoothed {large_px} px of "
+                    f"shadow; the captured paper is kept (L {paper:.0f})."
+                ),
+            }
+        )
+        checks.append(
+            {
+                "name": "product edge",
+                "ok": True,
+                "detail": (
+                    f"Blended a {band_px}-px band around the product with strength "
+                    f"{band_strength:.2f} so the mask edge does not show."
+                ),
+            }
+        )
+    else:
+        checks.append(
+            {
+                "name": "background heal",
+                "ok": True,
+                "detail": (
+                    "Backdrop is not bright neutral paper, so the frame was left "
+                    "unchanged (no risk to product or scene structure)."
+                ),
+            }
+        )
+    return {
+        "original": image,
+        "cleaned": final,
+        "mask_source": source,
+        "lasso_info": {"mode": "heal", "coverage": round(coverage, 6)},
+        "params": {
+            "mode": "heal",
+            "glass": bool(glass),
+            "transparent": bool(transparent_mode),
+            "margin_pct": round(margin_pct, 2),
+            "margin_px": int(margin),
+            "band_pct": round(float(band_pct), 2),
+            "band_px": int(band_px),
+            "band_strength": round(float(band_strength), 2),
+            "mask_threshold": int(mask_threshold),
+            "paper_level": round(paper, 2),
+            "paper_like": paper_like,
+            "defect_pixels": defect_pixels,
+            "inpaint_pixels": small_px,
+            "field_pixels": large_px,
         },
         "metrics": metrics,
         "rule": {"ok": True, "verdict": "pass", "checks": checks},
