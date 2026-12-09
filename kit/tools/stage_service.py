@@ -164,6 +164,11 @@ async def stage(
             flush=True,
         )
 
+    # The capture app may still send "wash" (keeps the paper) on older builds.
+    # This deployment wants real removal, so treat wash as clean by default.
+    if requested == "wash" and os.environ.get("PIPELINE_STAGE_WASH_AS_CLEAN", "1") != "0":
+        requested = "clean"
+
     try:
         result = _run_stage(
             image, requested, bool(glass), bool(fast), protect_boxes=protect_boxes
