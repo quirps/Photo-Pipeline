@@ -12,6 +12,54 @@ object ServerClient {
 
     fun normalize(base: String): String = base.trim().trimEnd('/')
 
+    /** Send a raw JPEG to the home stage service and return the cleaned PNG bytes. */
+    fun stage(
+        base: String,
+        token: String,
+        jpeg: ByteArray,
+        mode: String = "wash"
+    ): ByteArray {
+        val boundary = "----Pipeline${UUID.randomUUID().toString().replace("-", "")}"
+        val body = ByteArrayOutputStream()
+        fun text(value: String) = body.write(value.toByteArray(Charsets.UTF_8))
+        text("--$boundary\r\n")
+        text("Content-Disposition: form-data; name=\"mode\"\r\n\r\n")
+        text("$mode\r\n")
+        text("--$boundary\r\n")
+        text("Content-Disposition: form-data; name=\"glass\"\r\n\r\n")
+        text("0\r\n")
+        text("--$boundary\r\n")
+        text("Content-Disposition: form-data; name=\"fast\"\r\n\r\n")
+        text("1\r\n")
+        text("--$boundary\r\n")
+        text("Content-Disposition: form-data; name=\"file\"; filename=\"capture.jpg\"\r\n")
+        text("Content-Type: image/jpeg\r\n\r\n")
+        body.write(jpeg)
+        text("\r\n--$boundary--\r\n")
+        val payload = body.toByteArray()
+        val connection = URL(normalize(base) + "/stage").openConnection() as HttpURLConnection
+        try {
+            connection.requestMethod = "POST"
+            connection.connectTimeout = 8000
+            connection.readTimeout = 60000
+            connection.doOutput = true
+            connection.setFixedLengthStreamingMode(payload.size)
+            connection.setRequestProperty("Content-Type", "multipart/form-data; boundary=$boundary")
+            connection.setRequestProperty("Accept", "application/json")
+            if (token.isNotBlank()) connection.setRequestProperty("X-Stage-Token", token)
+            connection.outputStream.use { it.write(payload) }
+            val code = connection.responseCode
+            val stream = if (code in 200..299) connection.inputStream else connection.errorStream
+            val response = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
+            if (code !in 200..299) throw IOException("stage HTTP $code: ${response.take(300)}")
+            val image = JSONObject(response).optString("image")
+            if (image.isBlank()) throw IOException("stage returned no image")
+            return java.util.Base64.getDecoder().decode(image)
+        } finally {
+            connection.disconnect()
+        }
+    }
+
     fun getJson(base: String, path: String, token: String = ""): JSONObject {
         val url = URL(normalize(base) + path)
         val connection = url.openConnection() as HttpURLConnection
@@ -65,7 +113,8 @@ object ServerClient {
         barcode: String,
         jpeg: ByteArray,
         context: String = "",
-        fast: Boolean = true
+        fast: Boolean = true,
+        prestaged: Boolean = false
     ): JSONObject {
         val boundary = "----Pipeline${UUID.randomUUID().toString().replace("-", "")}"
         val body = ByteArrayOutputStream()
@@ -79,6 +128,11 @@ object ServerClient {
         text("--$boundary\r\n")
         text("Content-Disposition: form-data; name=\"fast\"\r\n\r\n")
         text(if (fast) "1\r\n" else "0\r\n")
+        if (prestaged) {
+            text("--$boundary\r\n")
+            text("Content-Disposition: form-data; name=\"prestaged\"\r\n\r\n")
+            text("1\r\n")
+        }
         if (context.isNotBlank()) {
             text("--$boundary\r\n")
             text("Content-Disposition: form-data; name=\"context\"\r\n\r\n")

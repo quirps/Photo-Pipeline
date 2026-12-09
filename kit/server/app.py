@@ -311,7 +311,85 @@ def ensure_part_meta(barcode: str, force: bool = False) -> None:
     META_QUEUE.submit(barcode)
 
 
-def ingest_frame(path: Path, barcode: str | None, fast: bool = False) -> dict[str, Any]:
+def _write_prestaged(path: Path, item_key: str, frame: dict[str, Any], stage_id: str) -> dict[str, Any]:
+    """Record an already-cleaned image (washed on another machine) as staged.
+
+    The uploaded file IS the cleaned result; we write the artifacts the review
+    UI expects and mark the frame done so this PC never runs rembg.
+    """
+    import cv2
+
+    from batch import atomic_json, now, write_stage_artifacts
+
+    image = cv2.imread(str(path), cv2.IMREAD_COLOR)
+    if image is None:
+        raise ValueError("cannot decode cleaned image")
+    item_dir = CLEANUP_ROOT / stage_id
+    item_dir.mkdir(parents=True, exist_ok=True)
+    write_stage_artifacts(item_dir, {"original": image, "cleaned": image}, fast=True)
+    height, width = image.shape[:2]
+    metrics = {
+        "width": width,
+        "height": height,
+        "dimensions_match": True,
+        "object_mask_coverage": 1.0,
+        "defect_mask_coverage": 0.0,
+        "object_delta_mean": 0.0,
+        "object_delta_max": 0,
+        "defect_pixels": 0,
+        "defect_delta_mean": 0.0,
+        "changed_fraction": 0.0,
+        "seam_delta": 0.0,
+        "product_delta_mean": 0.0,
+        "product_delta_max": 0,
+        "lasso_diff_pixels": 0,
+        "lasso_diff_fraction": 0.0,
+        "lasso_diff_level": "none",
+    }
+    rule = {
+        "ok": True,
+        "verdict": "pass",
+        "checks": [
+            {"name": "relay", "ok": True, "detail": "Staged on the home PC and relayed."}
+        ],
+    }
+    hard = {"fail": False, "violations": []}
+    data = {
+        "id": stage_id,
+        "stem": path.stem,
+        "input": str(path),
+        "created": now(),
+        "mask_source": "relay",
+        "mode": "relay",
+        "barcode": item_key,
+        "part_number": item_key,
+        "frame_id": frame.get("frameId"),
+        "stage_info": {},
+        "params": {},
+        "metrics": metrics,
+        "rule": rule,
+        "hard_gate": hard,
+        "artifacts": ["cleaned.png", "original-preview.jpg", "cleaned-preview.jpg"],
+        "fast": True,
+        "timings": {},
+    }
+    atomic_json(item_dir / "result.json", data)
+    return {
+        "status": "done",
+        "id": stage_id,
+        "mode": "relay",
+        "rule": rule,
+        "metrics": metrics,
+        "hardGate": hard,
+        "hard_gate": hard,
+        "fast": True,
+        "updated": now(),
+    }
+
+
+def ingest_frame(
+    path: Path, barcode: str | None, fast: bool = False, prestaged: bool = False
+) -> dict[str, Any]:
     started = time.perf_counter()
     item_key = normalize_barcode(barcode or STORE.active())
     received = datetime.fromtimestamp(path.stat().st_mtime, timezone.utc).isoformat()
@@ -337,17 +415,21 @@ def ingest_frame(path: Path, barcode: str | None, fast: bool = False) -> dict[st
         },
     )
     stage_id = new_stage_id(item_key, frame["frameId"])
-    stage = {"status": "queued", "id": stage_id, "queuedAt": stamp_iso}
-    STORE.update_frame(item_key, frame["frameId"], stage=stage)
-    QUEUE.submit(
-        {
-            "barcode": item_key,
-            "frameId": frame["frameId"],
-            "path": str(path),
-            "stageId": stage_id,
-            "fast": bool(fast),
-        }
-    )
+    if prestaged:
+        stage = _write_prestaged(path, item_key, frame, stage_id)
+        STORE.update_frame(item_key, frame["frameId"], stage=stage, decision=None)
+    else:
+        stage = {"status": "queued", "id": stage_id, "queuedAt": stamp_iso}
+        STORE.update_frame(item_key, frame["frameId"], stage=stage)
+        QUEUE.submit(
+            {
+                "barcode": item_key,
+                "frameId": frame["frameId"],
+                "path": str(path),
+                "stageId": stage_id,
+                "fast": bool(fast),
+            }
+        )
     threading.Thread(
         target=_similarity_worker,
         args=(item_key, frame["frameId"], path),
@@ -400,7 +482,7 @@ def ingest_frame(path: Path, barcode: str | None, fast: bool = False) -> dict[st
         "barcode": item_key,
         "frameId": frame["frameId"],
         "stageId": stage_id,
-        "stageStatus": "queued",
+        "stageStatus": "done" if prestaged else "queued",
         "fast": bool(fast),
         "timings": {"ingestMs": round((time.perf_counter() - started) * 1000, 1)},
     }
@@ -435,6 +517,7 @@ async def upload(
     file: UploadFile = File(...),
     barcode: str | None = Form(default=None),
     fast: bool = Form(default=False),
+    prestaged: bool = Form(default=False),
     context: str | None = Form(default=None),
     x_pipeline_token: str | None = Header(default=None),
     x_pipeline_barcode: str | None = Header(default=None),
@@ -455,7 +538,9 @@ async def upload(
             handle.write(chunk)
     save_ms = round((time.perf_counter() - started) * 1000, 1)
     try:
-        result = ingest_frame(path, barcode or x_pipeline_barcode, fast=fast)
+        result = ingest_frame(
+            path, barcode or x_pipeline_barcode, fast=fast, prestaged=prestaged
+        )
     except ValueError as exc:
         path.unlink(missing_ok=True)
         return JSONResponse({"error": str(exc)}, status_code=422)

@@ -42,6 +42,8 @@ class UploadQueue(context: Context, private val listener: Listener) {
         val server: String,
         val token: String,
         val context: String,
+        val stageServer: String = "",
+        val stageToken: String = "",
         var attempts: Int = 0,
         var lastError: String? = null
     )
@@ -70,7 +72,15 @@ class UploadQueue(context: Context, private val listener: Listener) {
         notifyChanged()
     }
 
-    fun enqueue(jpeg: ByteArray, barcode: String, server: String, token: String, context: String) {
+    fun enqueue(
+        jpeg: ByteArray,
+        barcode: String,
+        server: String,
+        token: String,
+        context: String,
+        stageServer: String = "",
+        stageToken: String = ""
+    ) {
         if (closed) return
         val id = UUID.randomUUID().toString()
         val file = File(dir, "$id.jpg")
@@ -86,7 +96,9 @@ class UploadQueue(context: Context, private val listener: Listener) {
             barcode = barcode,
             server = server,
             token = token,
-            context = context
+            context = context,
+            stageServer = stageServer,
+            stageToken = stageToken
         )
         synchronized(lock) {
             entries.add(entry)
@@ -126,13 +138,23 @@ class UploadQueue(context: Context, private val listener: Listener) {
         }
         val started = SystemClock.elapsedRealtime()
         try {
+            var payload = file.readBytes()
+            val relayed = entry.stageServer.isNotBlank()
+            if (relayed) {
+                payload = ServerClient.stage(
+                    base = entry.stageServer,
+                    token = entry.stageToken,
+                    jpeg = payload
+                )
+            }
             val response = ServerClient.upload(
                 base = entry.server,
                 token = entry.token,
                 barcode = entry.barcode,
-                jpeg = file.readBytes(),
+                jpeg = payload,
                 context = entry.context,
-                fast = true
+                fast = true,
+                prestaged = relayed
             )
             file.delete()
             synchronized(lock) {
@@ -209,6 +231,8 @@ class UploadQueue(context: Context, private val listener: Listener) {
                             server = item.optString("server"),
                             token = item.optString("token"),
                             context = item.optString("context"),
+                            stageServer = item.optString("stage_server"),
+                            stageToken = item.optString("stage_token"),
                             attempts = item.optInt("attempts"),
                             lastError = item.optString("lastError").takeIf { it.isNotBlank() }
                         )
@@ -232,6 +256,8 @@ class UploadQueue(context: Context, private val listener: Listener) {
                         .put("server", entry.server)
                         .put("token", entry.token)
                         .put("context", entry.context)
+                        .put("stage_server", entry.stageServer)
+                        .put("stage_token", entry.stageToken)
                         .put("attempts", entry.attempts)
                         .put("lastError", entry.lastError ?: "")
                 )

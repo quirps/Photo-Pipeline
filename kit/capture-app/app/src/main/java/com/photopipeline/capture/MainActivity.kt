@@ -93,6 +93,8 @@ class MainActivity : Activity() {
     private var server = DiagUploader.DEFAULT_SERVER
     private var token = ""
     private var barcodeOverride = ""
+    private var stageServer = ""
+    private var stageToken = ""
 
     private var cameraReady = false
     private var cameraError: String? = null
@@ -565,7 +567,7 @@ class MainActivity : Activity() {
                         pending.guideSide
                     )
                 }.getOrElse { jpeg }
-                queue.enqueue(processed, barcode, server, token, context)
+                queue.enqueue(processed, barcode, server, token, context, stageServer, stageToken)
                 runOnUiThread { showToast("Queued ${processed.size / 1024} KB") }
             }
         }
@@ -639,6 +641,8 @@ class MainActivity : Activity() {
         server = (prefs.getString("server", DiagUploader.DEFAULT_SERVER) ?: DiagUploader.DEFAULT_SERVER)
             .trim().ifEmpty { DiagUploader.DEFAULT_SERVER }
         token = prefs.getString("token", "") ?: ""
+        stageServer = (prefs.getString("stage_server", "") ?: "").trim()
+        stageToken = prefs.getString("stage_token", "") ?: ""
         barcodeOverride = prefs.getString("barcode", "") ?: ""
         if (barcodeOverride.isNotBlank()) {
             activeBarcode = barcodeOverride

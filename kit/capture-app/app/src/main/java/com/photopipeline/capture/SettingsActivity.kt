@@ -21,6 +21,8 @@ class SettingsActivity : Activity() {
     private val prefs by lazy { getSharedPreferences("capture", Context.MODE_PRIVATE) }
     private lateinit var server: EditText
     private lateinit var token: EditText
+    private lateinit var stageServer: EditText
+    private lateinit var stageToken: EditText
     private lateinit var barcode: EditText
     private lateinit var status: TextView
 
@@ -66,6 +68,16 @@ class SettingsActivity : Activity() {
         token.hint = "Only when PIPELINE_TOKEN is set"
         root.addView(token)
 
+        root.addView(label("Stage server (home PC), optional"))
+        stageServer = field(prefs.getString("stage_server", "") ?: "")
+        stageServer.hint = "http://100.67.69.72:8789 — blank = clean on the main PC"
+        root.addView(stageServer)
+
+        root.addView(label("Stage token, optional"))
+        stageToken = field(prefs.getString("stage_token", "") ?: "")
+        stageToken.hint = "Matches the stage service --token"
+        root.addView(stageToken)
+
         root.addView(label("Barcode override, optional"))
         barcode = field(prefs.getString("barcode", "") ?: "")
         barcode.hint = "Use this when the PC selection is unavailable"
@@ -76,6 +88,8 @@ class SettingsActivity : Activity() {
             prefs.edit()
                 .putString("server", base)
                 .putString("token", token.text.toString().trim())
+                .putString("stage_server", stageServer.text.toString().trim())
+                .putString("stage_token", stageToken.text.toString().trim())
                 .putString("barcode", barcode.text.toString().trim())
                 .apply()
             finish()

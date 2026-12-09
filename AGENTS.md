@@ -183,6 +183,8 @@ This PC is too slow to run the CPU-heavy rembg wash inline, and it has no Tailsc
 - This PC: pull, `stage_bus.py import` copies artifacts into `cleanup\<stageId>\` and flips frames to `done` via `POST /api/items/{barcode}/frames/{frameId}/stage-done` (falls back to a direct `items.json` write if the server is down).
 - `render_to_dir()` in `batch.py` is shared by the in-process queue and the worker, so output/metrics are identical. Full walkthrough: `kit\docs\offload-home.md`. Set `PIPELINE_STAGE_EXTERNAL=0` to stage locally again.
 
+**Preferred: phone-relayed staging (no git, no photos leaving the machines).** The phone can reach both PCs, so it carries each photo through the home wash: capture app → home `kit\tools\stage_service.py` (Tailscale `100.67.69.72:8789`, `--token`) returns a cleaned image → app uploads it to the main server with `prestaged=1`, which stores artifacts and marks the frame `done` (`_write_prestaged` in `app.py`) without rembg. The capture app (`kit\capture-app`, now v0.2.0) has a **Stage server** + **Stage token** setting; the two-hop upload is in `UploadQueue.attempt` → `ServerClient.stage`. The repo is PUBLIC, so do not commit customer photos. Build the APK on the home PC (this PC has no Android SDK). Full steps: `kit\docs\phone-relay.md`.
+
 ## Data flow
 
 1. `POST /upload` (`app.py:137`) writes a timestamped file into `STORAGE` (UTC stamp), computes sharpness (`blur.py`) and focus (`focus.py`), caches the record, then, if an active barcode exists, adds a frame to `BatchStore` and submits a stage job.
