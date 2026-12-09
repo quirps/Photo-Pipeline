@@ -59,6 +59,13 @@ class SettingsActivity : Activity() {
         subtitle.setPadding(0, dp(4), 0, dp(14))
         root.addView(subtitle)
 
+        val versionInfo = TextView(this)
+        versionInfo.text = "Installed v${AppUpdater.currentVersionName(this)} (${AppUpdater.currentVersionCode(this)})"
+        versionInfo.setTextColor(Color.rgb(120, 130, 142))
+        versionInfo.textSize = 12f
+        versionInfo.setPadding(0, 0, 0, dp(6))
+        root.addView(versionInfo)
+
         root.addView(label("Server URL"))
         server = field(prefs.getString("server", DiagUploader.DEFAULT_SERVER) ?: DiagUploader.DEFAULT_SERVER)
         root.addView(server)
@@ -103,6 +110,12 @@ class SettingsActivity : Activity() {
             startActivity(Intent(this, ProbeActivity::class.java))
         }
         root.addView(probe, matchWrap())
+
+        val update = button("Check for app update") {
+            status.text = "Checking for update..."
+            AppUpdater.checkAndUpdate(this) { message -> status.text = message }
+        }
+        root.addView(update, matchWrap())
 
         status = TextView(this)
         status.setTextColor(Color.rgb(201, 247, 225))
