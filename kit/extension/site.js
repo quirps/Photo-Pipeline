@@ -178,6 +178,7 @@
           <div class="row"><span>Frames</span><b id="frames">0</b></div>
           <div class="row"><span>Approved</span><b id="approved">0</b></div>
           <div class="row"><span>Staged</span><b id="staged">0</b></div>
+          <label class="row" title="Fill with the un-edited original instead of the background-removed version"><span>Use original (no BG removal)</span><input type="checkbox" id="original"></label>
           <button id="fill" type="button">Fill this page</button>
           <button id="push" class="ghost" type="button">Push staged now</button>
           <button id="clear" class="ghost" type="button">Clear target</button>
@@ -262,6 +263,15 @@
   $("head").addEventListener("click", (event) => {
     if (dragJustEnded || event.target === $("min")) return;
     setDock(true);
+  });
+
+  function originalMode() {
+    try { return localStorage.getItem("pp-original") === "1"; } catch (_) { return false; }
+  }
+  const originalBox = $("original");
+  originalBox.checked = originalMode();
+  originalBox.addEventListener("change", () => {
+    try { localStorage.setItem("pp-original", originalBox.checked ? "1" : "0"); } catch (_) {}
   });
 
   function message(text, tone) {
@@ -377,7 +387,8 @@
       type: "pipeline:autopush",
       barcode: active,
       since: force ? "" : sessionStart,
-      pushed: Array.from(pushedFrames)
+      pushed: Array.from(pushedFrames),
+      original: originalMode()
     });
     if (response.ok) {
       console.log("[PP] autopush roundtrip_ms", Math.round(performance.now() - pushStarted), "pushed", (response.pushed || []).length);
@@ -492,7 +503,7 @@
     const button = $("fill");
     button.disabled = true;
     message("Fetching approved images...");
-    const response = await send({ type: "pipeline:fill" });
+    const response = await send({ type: "pipeline:fill", original: originalMode() });
     button.disabled = false;
     if (!response.ok) {
       message(response.error, "bad");

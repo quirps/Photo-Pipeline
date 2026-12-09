@@ -114,7 +114,8 @@ object ServerClient {
         jpeg: ByteArray,
         context: String = "",
         fast: Boolean = true,
-        prestaged: Boolean = false
+        prestaged: Boolean = false,
+        original: ByteArray? = null
     ): JSONObject {
         val boundary = "----Pipeline${UUID.randomUUID().toString().replace("-", "")}"
         val body = ByteArrayOutputStream()
@@ -142,7 +143,15 @@ object ServerClient {
         text("Content-Disposition: form-data; name=\"file\"; filename=\"capture.jpg\"\r\n")
         text("Content-Type: image/jpeg\r\n\r\n")
         body.write(jpeg)
-        text("\r\n--$boundary--\r\n")
+        text("\r\n")
+        if (original != null) {
+            text("--$boundary\r\n")
+            text("Content-Disposition: form-data; name=\"original\"; filename=\"original.jpg\"\r\n")
+            text("Content-Type: image/jpeg\r\n\r\n")
+            body.write(original)
+            text("\r\n")
+        }
+        text("--$boundary--\r\n")
         val payload = body.toByteArray()
 
         val connection = URL(normalize(base) + "/upload").openConnection() as HttpURLConnection

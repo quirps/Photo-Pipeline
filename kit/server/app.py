@@ -311,23 +311,33 @@ def ensure_part_meta(barcode: str, force: bool = False) -> None:
     META_QUEUE.submit(barcode)
 
 
-def _write_prestaged(path: Path, item_key: str, frame: dict[str, Any], stage_id: str) -> dict[str, Any]:
-    """Record an already-cleaned image (washed on another machine) as staged.
+def _write_prestaged(
+    cleaned_path: Path,
+    original_path: Path,
+    item_key: str,
+    frame: dict[str, Any],
+    stage_id: str,
+) -> dict[str, Any]:
+    """Record an image cleaned on another machine.
 
-    The uploaded file IS the cleaned result; we write the artifacts the review
-    UI expects and mark the frame done so this PC never runs rembg.
+    The cleaned upload becomes the staged artifact; the raw original is kept as
+    the frame photo so the extension can fall back to it ("no background
+    removal"). Running rembg here is skipped entirely.
     """
     import cv2
 
     from batch import atomic_json, now, write_stage_artifacts
 
-    image = cv2.imread(str(path), cv2.IMREAD_COLOR)
-    if image is None:
+    cleaned = cv2.imread(str(cleaned_path), cv2.IMREAD_COLOR)
+    if cleaned is None:
         raise ValueError("cannot decode cleaned image")
+    original = cv2.imread(str(original_path), cv2.IMREAD_COLOR)
+    if original is None:
+        original = cleaned
     item_dir = CLEANUP_ROOT / stage_id
     item_dir.mkdir(parents=True, exist_ok=True)
-    write_stage_artifacts(item_dir, {"original": image, "cleaned": image}, fast=True)
-    height, width = image.shape[:2]
+    write_stage_artifacts(item_dir, {"original": original, "cleaned": cleaned}, fast=True)
+    height, width = cleaned.shape[:2]
     metrics = {
         "width": width,
         "height": height,
@@ -356,8 +366,8 @@ def _write_prestaged(path: Path, item_key: str, frame: dict[str, Any], stage_id:
     hard = {"fail": False, "violations": []}
     data = {
         "id": stage_id,
-        "stem": path.stem,
-        "input": str(path),
+        "stem": original_path.stem,
+        "input": str(original_path),
         "created": now(),
         "mask_source": "relay",
         "mode": "relay",
@@ -388,26 +398,31 @@ def _write_prestaged(path: Path, item_key: str, frame: dict[str, Any], stage_id:
 
 
 def ingest_frame(
-    path: Path, barcode: str | None, fast: bool = False, prestaged: bool = False
+    path: Path,
+    barcode: str | None,
+    fast: bool = False,
+    prestaged: bool = False,
+    original_path: Path | None = None,
 ) -> dict[str, Any]:
     started = time.perf_counter()
+    frame_source = original_path or path
     item_key = normalize_barcode(barcode or STORE.active())
-    received = datetime.fromtimestamp(path.stat().st_mtime, timezone.utc).isoformat()
+    received = datetime.fromtimestamp(frame_source.stat().st_mtime, timezone.utc).isoformat()
     if not item_key:
-        result = dict(record(path))
+        result = dict(record(frame_source))
         result["timings"] = {"ingestMs": round((time.perf_counter() - started) * 1000, 1)}
         return result
 
-    stat = path.stat()
+    stat = frame_source.stat()
     stamp_iso = datetime.now(timezone.utc).isoformat()
     STORE.activate(item_key)
     ensure_part_meta(item_key)
     frame = STORE.add_frame(
         item_key,
         {
-            "name": path.name,
-            "path": str(path),
-            "url": f"/photos/{path.name}",
+            "name": frame_source.name,
+            "path": str(frame_source),
+            "url": f"/photos/{frame_source.name}",
             "focus": None,
             "verdict": "pending",
             "size": stat.st_size,
@@ -416,7 +431,7 @@ def ingest_frame(
     )
     stage_id = new_stage_id(item_key, frame["frameId"])
     if prestaged:
-        stage = _write_prestaged(path, item_key, frame, stage_id)
+        stage = _write_prestaged(path, frame_source, item_key, frame, stage_id)
         STORE.update_frame(item_key, frame["frameId"], stage=stage, decision=None)
     else:
         stage = {"status": "queued", "id": stage_id, "queuedAt": stamp_iso}
@@ -432,14 +447,14 @@ def ingest_frame(
         )
     threading.Thread(
         target=_similarity_worker,
-        args=(item_key, frame["frameId"], path),
+        args=(item_key, frame["frameId"], frame_source),
         name="similarity-worker",
         daemon=True,
     ).start()
     if fast:
         def quick_focus() -> None:
             try:
-                score = sharpness(path)
+                score = sharpness(frame_source)
                 verdict = "retake" if score < THRESHOLD else "keep"
                 STORE.update_frame(
                     item_key,
@@ -455,8 +470,8 @@ def ingest_frame(
 
         threading.Thread(target=quick_focus, daemon=True).start()
         result = {
-            "name": path.name,
-            "url": f"/photos/{path.name}",
+            "name": frame_source.name,
+            "url": f"/photos/{frame_source.name}",
             "sharpness": None,
             "verdict": "pending",
             "focus": None,
@@ -465,7 +480,7 @@ def ingest_frame(
         }
     else:
         try:
-            result = record(path)
+            result = record(frame_source)
         except ValueError:
             STORE.remove_frame(item_key, frame["frameId"])
             raise
@@ -515,6 +530,7 @@ def info() -> dict[str, Any]:
 @app.post("/upload")
 async def upload(
     file: UploadFile = File(...),
+    original: UploadFile | None = File(default=None),
     barcode: str | None = Form(default=None),
     fast: bool = Form(default=False),
     prestaged: bool = Form(default=False),
@@ -536,14 +552,33 @@ async def upload(
     with path.open("wb") as handle:
         while chunk := await file.read(1 << 20):
             handle.write(chunk)
+    # When relaying, the caller sends both the raw original and the cleaned
+    # result. Keep the raw original as the frame photo; the cleaned upload is
+    # only used to build the staged artifacts.
+    original_path: Path | None = None
+    if prestaged and original is not None:
+        osuffix = "".join(ch for ch in Path(original.filename or "").suffix if ch.isalnum() or ch == ".")[:10] or ".jpg"
+        original_path = STORAGE / f"{stamp}-orig{osuffix}"
+        with original_path.open("wb") as handle:
+            while chunk := await original.read(1 << 20):
+                handle.write(chunk)
+    media_path = original_path or path
     save_ms = round((time.perf_counter() - started) * 1000, 1)
     try:
         result = ingest_frame(
-            path, barcode or x_pipeline_barcode, fast=fast, prestaged=prestaged
+            path,
+            barcode or x_pipeline_barcode,
+            fast=fast,
+            prestaged=prestaged,
+            original_path=original_path,
         )
     except ValueError as exc:
         path.unlink(missing_ok=True)
+        if original_path is not None:
+            original_path.unlink(missing_ok=True)
         return JSONResponse({"error": str(exc)}, status_code=422)
+    if original_path is not None:
+        path.unlink(missing_ok=True)
     if context:
         try:
             LEARNING.record_capture_context(
@@ -555,7 +590,7 @@ async def upload(
         except Exception as exc:
             print(f"[learning] capture context failed {result.get('frameId')}: {exc}", flush=True)
     try:
-        quality_score = sharpness(path)
+        quality_score = sharpness(media_path)
         quality_verdict = "retake" if quality_score < THRESHOLD else "keep"
         result["quality"] = {
             "sharpness": round(quality_score, 2),
@@ -1167,6 +1202,9 @@ def item_staged(barcode: str, request: Request):
             continue
         url = f"/cleanup/{stage_id}/cleaned.png"
         preview = f"/cleanup/{stage_id}/cleaned-preview.jpg"
+        raw = frame.get("url") or (
+            f"/photos/{frame.get('name')}" if frame.get("name") else ""
+        )
         metrics = stage.get("metrics") or {}
         received = frame.get("received")
         received_ms = None
@@ -1184,6 +1222,8 @@ def item_staged(barcode: str, request: Request):
                 "absoluteUrl": base + url,
                 "preview": preview,
                 "previewAbsoluteUrl": base + preview,
+                "originalUrl": raw,
+                "originalAbsoluteUrl": (base + raw) if raw else "",
                 "width": metrics.get("width"),
                 "height": metrics.get("height"),
                 "received": received,

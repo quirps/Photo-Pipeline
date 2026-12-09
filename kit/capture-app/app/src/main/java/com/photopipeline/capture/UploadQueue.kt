@@ -138,13 +138,14 @@ class UploadQueue(context: Context, private val listener: Listener) {
         }
         val started = SystemClock.elapsedRealtime()
         try {
-            var payload = file.readBytes()
+            val raw = file.readBytes()
             val relayed = entry.stageServer.isNotBlank()
+            var payload = raw
             if (relayed) {
                 payload = ServerClient.stage(
                     base = entry.stageServer,
                     token = entry.stageToken,
-                    jpeg = payload
+                    jpeg = raw
                 )
             }
             val response = ServerClient.upload(
@@ -154,7 +155,8 @@ class UploadQueue(context: Context, private val listener: Listener) {
                 jpeg = payload,
                 context = entry.context,
                 fast = true,
-                prestaged = relayed
+                prestaged = relayed,
+                original = if (relayed) raw else null
             )
             file.delete()
             synchronized(lock) {

@@ -608,7 +608,7 @@ async function fetchDataUrl(url) {
   return "data:" + type + ";base64," + toBase64(buffer);
 }
 
-async function buildPayload(barcode) {
+async function buildPayload(barcode, original) {
   const manifest = await getManifest(barcode);
   if (!manifest || !Array.isArray(manifest.images) || !manifest.images.length) {
     throw new Error("No approved staged images for " + barcode + ".");
@@ -616,7 +616,10 @@ async function buildPayload(barcode) {
   const selected = manifest.images.slice(0, MAX_IMAGES);
   const images = [];
   for (const image of selected) {
-    const dataUrl = await fetchDataUrl(image.previewAbsoluteUrl || image.absoluteUrl);
+    const sourceUrl = original && image.originalAbsoluteUrl
+      ? image.originalAbsoluteUrl
+      : (image.previewAbsoluteUrl || image.absoluteUrl);
+    const dataUrl = await fetchDataUrl(sourceUrl);
     images.push({
       frameId: image.frameId,
       dataUrl,
@@ -1610,7 +1613,7 @@ function fetchPartConditionInPage(arg) {
   })();
 }
 
-async function autoPush(tabId, barcode, sinceIso, pushedIds) {
+async function autoPush(tabId, barcode, sinceIso, pushedIds, original) {
   if (!tabId) throw new Error("No tab to push into.");
   const t0 = performance.now();
   const manifest = await getStaged(barcode);
@@ -1640,7 +1643,10 @@ async function autoPush(tabId, barcode, sinceIso, pushedIds) {
   if (!wanted.length) return { pushed: [], result: null };
   const images = [];
   for (const image of wanted) {
-    const dataUrl = await fetchDataUrl(image.previewAbsoluteUrl || image.absoluteUrl);
+    const sourceUrl = original && image.originalAbsoluteUrl
+      ? image.originalAbsoluteUrl
+      : (image.previewAbsoluteUrl || image.absoluteUrl);
+    const dataUrl = await fetchDataUrl(sourceUrl);
     images.push({ frameId: image.frameId, dataUrl, width: image.width, height: image.height });
   }
   const t2 = performance.now();
@@ -1673,7 +1679,7 @@ async function autoPush(tabId, barcode, sinceIso, pushedIds) {
   return { pushed: pushedOut, result };
 }
 
-async function fillActiveTab(barcodeOverride) {
+async function fillActiveTab(barcodeOverride, original) {
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
   if (!tab || !tab.id) throw new Error("No active tab.");
   const url = tab.url || "";
@@ -1683,7 +1689,7 @@ async function fillActiveTab(barcodeOverride) {
   const status = await getStatus();
   const barcode = String(barcodeOverride || status.active || "").trim();
   if (!barcode) throw new Error("No scanned item. Scan a barcode in the local pipeline first.");
-  const payload = await buildPayload(barcode);
+  const payload = await buildPayload(barcode, original);
   const results = await chrome.scripting.executeScript({
     target: { tabId: tab.id },
     world: "MAIN",
@@ -1964,7 +1970,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     return true;
   }
   if (message.type === "pipeline:fill") {
-    fillActiveTab(message.barcode)
+    fillActiveTab(message.barcode, Boolean(message.original))
       .then((result) => sendResponse({ ok: true, result }))
       .catch((error) => sendResponse({ ok: false, error: String(error.message || error) }));
     return true;
@@ -1983,7 +1989,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   }
   if (message.type === "pipeline:autopush") {
     const tabId = sender && sender.tab && sender.tab.id;
-    autoPush(tabId, message.barcode, message.since, message.pushed)
+    autoPush(tabId, message.barcode, message.since, message.pushed, Boolean(message.original))
       .then((data) => sendResponse({ ok: true, pushed: data.pushed, result: data.result }))
       .catch((error) => sendResponse({ ok: false, error: String(error.message || error) }));
     return true;

@@ -385,6 +385,9 @@ class BatchStore:
                 stage_id = stage.get("id")
                 url = f"/cleanup/{stage_id}/cleaned.png"
                 preview = f"/cleanup/{stage_id}/cleaned-preview.jpg"
+                raw = frame.get("url") or (
+                    f"/photos/{frame.get('name')}" if frame.get("name") else ""
+                )
                 approved.append(
                     {
                         "frameId": frame.get("frameId"),
@@ -394,6 +397,8 @@ class BatchStore:
                         "absoluteUrl": base_url.rstrip("/") + url,
                         "preview": preview,
                         "previewAbsoluteUrl": base_url.rstrip("/") + preview,
+                        "originalUrl": raw,
+                        "originalAbsoluteUrl": (base_url.rstrip("/") + raw) if raw else "",
                         "width": (stage.get("metrics") or {}).get("width"),
                         "height": (stage.get("metrics") or {}).get("height"),
                         "productDeltaMax": (stage.get("metrics") or {}).get("product_delta_max"),
