@@ -81,6 +81,7 @@ object AppUpdater {
             } catch (e: Exception) {
                 "Update failed: ${e.message} ($url)"
             }
+            AppLog.i("update", result)
             activity.runOnUiThread { status(result) }
         }.start()
     }
