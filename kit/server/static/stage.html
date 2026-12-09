@@ -660,6 +660,24 @@ function maybePoll() {
 document.addEventListener("visibilitychange", () => {
   if (!document.hidden) refresh({ quiet: true });
 });
+
+// Live updates: the server streams a store version on every change (a photo
+// arriving, a frame staged, a decision). Refresh the staging board immediately
+// instead of waiting for the 4s poll.
+let stageEvents = null;
+let eventRefreshTimer = 0;
+function scheduleEventRefresh() {
+  clearTimeout(eventRefreshTimer);
+  eventRefreshTimer = setTimeout(() => {
+    if (!document.hidden && !pendingRelays.size) refresh({ quiet: true });
+  }, 180);
+}
+if ("EventSource" in window) {
+  try {
+    stageEvents = new EventSource("/api/events");
+    stageEvents.addEventListener("message", scheduleEventRefresh);
+  } catch (_) {}
+}
 setInterval(maybePoll, 4000);
 bindAndRefresh();
 setTimeout(ping, 300);
