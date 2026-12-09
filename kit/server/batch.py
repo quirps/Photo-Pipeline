@@ -15,6 +15,15 @@ SAFE = re.compile(r"[^A-Za-z0-9._-]+")
 BARCODE_MAX = 120
 FAST_STAGE_DIM = max(512, int(os.environ.get("PIPELINE_FAST_STAGE_DIM", "1600")))
 STAGE_MODE = os.environ.get("PIPELINE_STAGE_MODE", "wash").strip().lower()
+# When set, this server never runs the (CPU-heavy) rembg wash itself. Uploads
+# stay "queued"; kit/tools/stage_bus.py exports them for a worker on another
+# machine and imports the finished artifacts back. See kit/docs/offload-home.md.
+STAGE_EXTERNAL = os.environ.get("PIPELINE_STAGE_EXTERNAL", "").strip().lower() in (
+    "1",
+    "true",
+    "yes",
+    "on",
+)
 
 
 def now() -> str:
@@ -422,6 +431,178 @@ class BatchStore:
             return jobs
 
 
+def write_stage_artifacts(item_dir: Path, result: dict[str, Any], fast: bool = False) -> None:
+    import cv2
+
+    def png(key: str) -> None:
+        if not cv2.imwrite(str(item_dir / f"{key}.png"), result[key]):
+            raise OSError(f"could not write {key}.png")
+
+    def preview(name: str, key: str) -> None:
+        image = result[key]
+        height, width = image.shape[:2]
+        longest = max(height, width)
+        if longest > 1600:
+            scale = 1600 / longest
+            image = cv2.resize(
+                image,
+                (int(width * scale), int(height * scale)),
+                interpolation=cv2.INTER_AREA,
+            )
+        if not cv2.imwrite(
+            str(item_dir / name), image, [cv2.IMWRITE_JPEG_QUALITY, 88]
+        ):
+            raise OSError(f"could not write {name}")
+
+    if fast:
+        png("cleaned")
+        preview("original-preview.jpg", "original")
+        preview("cleaned-preview.jpg", "cleaned")
+        return
+    png("original")
+    png("cleaned")
+    png("diff")
+    png("masks")
+    png("outline")
+    png("lasso_diff")
+    preview("original-preview.jpg", "original")
+    preview("cleaned-preview.jpg", "cleaned")
+    preview("diff-preview.jpg", "diff")
+    preview("masks-preview.jpg", "masks")
+
+
+def render_to_dir(
+    source: Path,
+    item_dir: Path,
+    *,
+    mode: str,
+    glass: bool,
+    fast: bool,
+    barcode: str,
+    frame_id: str,
+    stage_id: str,
+    started_iso: str | None = None,
+) -> dict[str, Any]:
+    """Stage ``source`` and write artifacts + result.json into ``item_dir``.
+
+    Returns ``{"data": <result.json>, "stage": <frame stage dict>}``. Shared by
+    the in-process :class:`StageQueue` and the git-relayed external worker so
+    both paths produce identical output.
+    """
+    import cv2
+    from stage import (
+        clean_stage,
+        glass_stage,
+        hard_gate,
+        lightness_stage,
+        stage_image,
+        wash_stage,
+    )
+
+    requested_mode = mode if mode in ("wash", "clean", "light", "legacy") else "wash"
+    wash_mode = requested_mode == "wash"
+    clean_mode = requested_mode == "clean"
+    legacy_mode = requested_mode == "legacy"
+    light_mode = not legacy_mode
+    artifact_fast = fast or wash_mode or light_mode or glass
+
+    image = cv2.imread(str(source), cv2.IMREAD_COLOR)
+    if image is None:
+        raise ValueError("cannot decode source frame")
+    if fast or light_mode:
+        height, width = image.shape[:2]
+        longest = max(height, width)
+        if longest > FAST_STAGE_DIM:
+            scale = FAST_STAGE_DIM / longest
+            image = cv2.resize(
+                image,
+                (max(1, int(width * scale)), max(1, int(height * scale))),
+                interpolation=cv2.INTER_AREA,
+            )
+
+    stage_started = time.perf_counter()
+    if wash_mode:
+        result = wash_stage(image, glass=glass)
+    elif glass:
+        result = glass_stage(image)
+    elif clean_mode:
+        result = clean_stage(image)
+    elif legacy_mode:
+        result = stage_image(image, fast=fast)
+    else:
+        result = lightness_stage(image)
+    stage_ms = round((time.perf_counter() - stage_started) * 1000, 1)
+    mode_name = (
+        "wash"
+        if wash_mode
+        else (
+            "glass"
+            if glass
+            else ("clean" if clean_mode else ("stage" if legacy_mode else "light"))
+        )
+    )
+
+    item_dir.mkdir(parents=True, exist_ok=True)
+    write_started = time.perf_counter()
+    write_stage_artifacts(item_dir, result, fast=artifact_fast)
+    write_ms = round((time.perf_counter() - write_started) * 1000, 1)
+
+    artifacts = (
+        ["cleaned.png", "original-preview.jpg", "cleaned-preview.jpg"]
+        if artifact_fast
+        else [
+            "original.png",
+            "cleaned.png",
+            "diff.png",
+            "masks.png",
+            "outline.png",
+            "lasso_diff.png",
+            "original-preview.jpg",
+            "cleaned-preview.jpg",
+            "diff-preview.jpg",
+            "masks-preview.jpg",
+        ]
+    )
+    hard_gate_info = hard_gate(result["metrics"])
+    created = now()
+    data = {
+        "id": stage_id,
+        "stem": source.stem,
+        "input": str(source),
+        "created": created,
+        "mask_source": result["mask_source"],
+        "mode": mode_name,
+        "barcode": barcode,
+        "part_number": barcode,
+        "frame_id": frame_id,
+        "stage_info": result.get("lasso_info", {}),
+        "params": result["params"],
+        "metrics": result["metrics"],
+        "rule": result["rule"],
+        "hard_gate": hard_gate_info,
+        "artifacts": artifacts,
+        "fast": fast,
+        "timings": {"stageMs": stage_ms, "writeMs": write_ms},
+    }
+    atomic_json(item_dir / "result.json", data)
+    done_iso = now()
+    stage = {
+        "status": "done",
+        "id": stage_id,
+        "mode": mode_name,
+        "rule": result["rule"],
+        "metrics": result["metrics"],
+        "hardGate": hard_gate_info,
+        "hard_gate": hard_gate_info,
+        "fast": fast,
+        "stageMs": stage_ms,
+        "writeMs": write_ms,
+        "startedAt": started_iso or created,
+        "updated": done_iso,
+    }
+    return {"data": data, "stage": stage}
+
+
 class StageQueue:
     def __init__(self, store: BatchStore, cleanup_root: Path, workers: int = 1):
         self.store = store
@@ -483,16 +664,10 @@ class StageQueue:
             pass
 
     def _stage(self, job: dict[str, Any]) -> None:
-        import cv2
-
-        from stage import (
-            clean_stage,
-            glass_stage,
-            hard_gate,
-            lightness_stage,
-            stage_image,
-            wash_stage,
-        )
+        if STAGE_EXTERNAL:
+            # Offloaded: leave the frame "queued" for kit/tools/stage_bus.py to
+            # export to the remote worker. Never burn local CPU on the wash.
+            return
 
         barcode = job.get("barcode") or ""
         frame_id = job.get("frameId") or ""
@@ -506,12 +681,7 @@ class StageQueue:
             if item_mode in ("wash", "clean", "light", "legacy")
             else STAGE_MODE
         )
-        wash_mode = requested_mode == "wash"
-        clean_mode = requested_mode == "clean"
-        legacy_mode = requested_mode == "legacy"
-        light_mode = not legacy_mode
         glass_mode = bool((item or {}).get("glass"))
-        artifact_fast = fast or wash_mode or light_mode or glass_mode
         if not source.is_file() or not stage_id:
             raise ValueError("missing source frame or stage id")
 
@@ -526,149 +696,24 @@ class StageQueue:
                 "fast": fast,
             },
         )
-
-        image = cv2.imread(str(source), cv2.IMREAD_COLOR)
-        if image is None:
-            raise ValueError("cannot decode source frame")
-        if fast or light_mode:
-            height, width = image.shape[:2]
-            longest = max(height, width)
-            if longest > FAST_STAGE_DIM:
-                scale = FAST_STAGE_DIM / longest
-                image = cv2.resize(
-                    image,
-                    (max(1, int(width * scale)), max(1, int(height * scale))),
-                    interpolation=cv2.INTER_AREA,
-                )
-
-        stage_started = time.perf_counter()
-        if wash_mode:
-            result = wash_stage(image, glass=glass_mode)
-        elif glass_mode:
-            result = glass_stage(image)
-        elif clean_mode:
-            result = clean_stage(image)
-        elif legacy_mode:
-            result = stage_image(image, fast=fast)
-        else:
-            result = lightness_stage(image)
-        stage_ms = round((time.perf_counter() - stage_started) * 1000, 1)
-        mode_name = (
-            "wash"
-            if wash_mode
-            else (
-                "glass"
-                if glass_mode
-                else ("clean" if clean_mode else ("stage" if legacy_mode else "light"))
-            )
+        out = render_to_dir(
+            source,
+            self.cleanup_root / stage_id,
+            mode=requested_mode,
+            glass=glass_mode,
+            fast=fast,
+            barcode=barcode,
+            frame_id=frame_id,
+            stage_id=stage_id,
+            started_iso=started_iso,
         )
-        item_dir = self.cleanup_root / stage_id
-        item_dir.mkdir(parents=True, exist_ok=True)
-        write_started = time.perf_counter()
-        self._write_artifacts(item_dir, result, fast=artifact_fast)
-        write_ms = round((time.perf_counter() - write_started) * 1000, 1)
-
-        artifacts = (
-            ["cleaned.png", "original-preview.jpg", "cleaned-preview.jpg"]
-            if artifact_fast
-            else [
-                "original.png",
-                "cleaned.png",
-                "diff.png",
-                "masks.png",
-                "outline.png",
-                "lasso_diff.png",
-                "original-preview.jpg",
-                "cleaned-preview.jpg",
-                "diff-preview.jpg",
-                "masks-preview.jpg",
-            ]
-        )
-        hard_gate_info = hard_gate(result["metrics"])
-        data = {
-            "id": stage_id,
-            "stem": source.stem,
-            "input": str(source),
-            "created": now(),
-            "mask_source": result["mask_source"],
-            "mode": mode_name,
-            "barcode": barcode,
-            "part_number": barcode,
-            "frame_id": frame_id,
-            "stage_info": result.get("lasso_info", {}),
-            "params": result["params"],
-            "metrics": result["metrics"],
-            "rule": result["rule"],
-            "hard_gate": hard_gate_info,
-            "artifacts": artifacts,
-            "fast": fast,
-            "timings": {"stageMs": stage_ms, "writeMs": write_ms},
-        }
-        atomic_json(item_dir / "result.json", data)
-
-        done_iso = now()
-        self.store.update_frame(
-            barcode,
-            frame_id,
-            stage={
-                "status": "done",
-                "id": stage_id,
-                "mode": mode_name,
-                "rule": result["rule"],
-                "metrics": result["metrics"],
-                "hardGate": hard_gate_info,
-                "hard_gate": hard_gate_info,
-                "fast": fast,
-                "stageMs": stage_ms,
-                "writeMs": write_ms,
-                "startedAt": started_iso,
-                "updated": done_iso,
-            },
-        )
+        self.store.update_frame(barcode, frame_id, stage=out["stage"])
         print(
-            f"[stage] {barcode} {frame_id} mode={mode_name} "
-            f"fast={fast} stage_ms={stage_ms} write_ms={write_ms}",
+            f"[stage] {barcode} {frame_id} mode={out['stage']['mode']} "
+            f"fast={fast} stage_ms={out['stage']['stageMs']} "
+            f"write_ms={out['stage']['writeMs']}",
             flush=True,
         )
-
-    def _write_artifacts(self, item_dir: Path, result: dict[str, Any], fast: bool = False) -> None:
-        import cv2
-
-        def png(key: str) -> None:
-            if not cv2.imwrite(str(item_dir / f"{key}.png"), result[key]):
-                raise OSError(f"could not write {key}.png")
-
-        def preview(name: str, key: str) -> None:
-            image = result[key]
-            height, width = image.shape[:2]
-            longest = max(height, width)
-            if longest > 1600:
-                scale = 1600 / longest
-                image = cv2.resize(
-                    image,
-                    (int(width * scale), int(height * scale)),
-                    interpolation=cv2.INTER_AREA,
-                )
-            if not cv2.imwrite(
-                str(item_dir / name), image, [cv2.IMWRITE_JPEG_QUALITY, 88]
-            ):
-                raise OSError(f"could not write {name}")
-
-        if fast:
-            png("cleaned")
-            preview("original-preview.jpg", "original")
-            preview("cleaned-preview.jpg", "cleaned")
-            return
-        png("original")
-        png("cleaned")
-        png("diff")
-        png("masks")
-        png("outline")
-        png("lasso_diff")
-        preview("original-preview.jpg", "original")
-        preview("cleaned-preview.jpg", "cleaned")
-        preview("diff-preview.jpg", "diff")
-        preview("masks-preview.jpg", "masks")
 
 
 def new_stage_id(barcode: str, frame_id: str) -> str:
