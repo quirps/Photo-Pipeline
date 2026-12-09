@@ -232,13 +232,15 @@ class CaptureController(
         val viewW = textureView.width.toFloat()
         val viewH = textureView.height.toFloat()
         if (viewW <= 0f || viewH <= 0f) return
-        val scale = max(viewW / preview.width, viewH / preview.height)
-        val visibleW = viewW / scale
-        val visibleH = viewH / scale
-        val contentX = (preview.width - visibleW) / 2f + viewX / scale
-        val contentY = (preview.height - visibleH) / 2f + viewY / scale
-        val nx = (contentX / preview.width).coerceIn(0f, 1f)
-        val ny = (contentY / preview.height).coerceIn(0f, 1f)
+        val dispW = preview.height.toFloat()
+        val dispH = preview.width.toFloat()
+        val scale = min(viewW / dispW, viewH / dispH)
+        val offsetX = (viewW - dispW * scale) / 2f
+        val offsetY = (viewH - dispH * scale) / 2f
+        val contentX = (viewX - offsetX) / scale
+        val contentY = (viewY - offsetY) / scale
+        val nx = (contentX / dispW).coerceIn(0f, 1f)
+        val ny = (contentY / dispH).coerceIn(0f, 1f)
 
         val crop = cropRect()
         val regionW = (crop.width() * 0.18f).toInt().coerceAtLeast(1)
@@ -576,13 +578,19 @@ class CaptureController(
             matrix.postScale(scale, scale, centerX, centerY)
             matrix.postRotate((90 * (rotation - 2)).toFloat(), centerX, centerY)
         } else {
-            bufferRect.offset(centerX - bufferRect.centerX(), centerY - bufferRect.centerY())
-            matrix.setRectToRect(viewRect, bufferRect, Matrix.ScaleToFit.FILL)
-            val scale = max(
-                viewHeight.toFloat() / previewSize.height,
-                viewWidth.toFloat() / previewSize.width
+            // Option A: fit the whole frame (letterbox) instead of cover-cropping it.
+            val dispW = previewSize.height.toFloat()
+            val dispH = previewSize.width.toFloat()
+            val scale = min(viewWidth.toFloat() / dispW, viewHeight.toFloat() / dispH)
+            val fitW = dispW * scale
+            val fitH = dispH * scale
+            val placement = RectF(
+                centerX - fitW / 2f,
+                centerY - fitH / 2f,
+                centerX + fitW / 2f,
+                centerY + fitH / 2f
             )
-            matrix.postScale(scale, scale, centerX, centerY)
+            matrix.setRectToRect(viewRect, placement, Matrix.ScaleToFit.FILL)
             if (rotation == Surface.ROTATION_180) {
                 matrix.postRotate(180f, centerX, centerY)
             }

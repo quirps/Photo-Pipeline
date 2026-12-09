@@ -36,11 +36,11 @@ object ImageProcessor {
         var top: Int
         var side: Int
         if (viewWidth > 0 && viewHeight > 0 && guideSide > 0f) {
-            val scale = max(viewWidth.toFloat() / width, viewHeight.toFloat() / height)
-            val offsetX = (width * scale - viewWidth) / 2f
-            val offsetY = (height * scale - viewHeight) / 2f
-            left = ((guideLeft + offsetX) / scale).roundToInt().coerceIn(0, width - 1)
-            top = ((guideTop + offsetY) / scale).roundToInt().coerceIn(0, height - 1)
+            val scale = min(viewWidth.toFloat() / width, viewHeight.toFloat() / height)
+            val offsetX = (viewWidth - width * scale) / 2f
+            val offsetY = (viewHeight - height * scale) / 2f
+            left = ((guideLeft - offsetX) / scale).roundToInt().coerceIn(0, width - 1)
+            top = ((guideTop - offsetY) / scale).roundToInt().coerceIn(0, height - 1)
             val maxSide = min(width - left, height - top)
             if (maxSide < 64) {
                 side = min(width, height) * 9 / 10

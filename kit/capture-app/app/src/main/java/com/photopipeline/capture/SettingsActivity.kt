@@ -1,10 +1,13 @@
 package com.photopipeline.capture
 
 import android.app.Activity
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.graphics.Color
 import android.graphics.Typeface
+import android.os.Build
 import android.os.Bundle
 import android.text.InputType
 import android.view.ViewGroup
@@ -13,6 +16,7 @@ import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import android.widget.Toast
 import java.util.concurrent.Executors
 
 class SettingsActivity : Activity() {
@@ -117,6 +121,12 @@ class SettingsActivity : Activity() {
         }
         root.addView(update, matchWrap())
 
+        val copyLog = button("Copy log") { copyLog() }
+        root.addView(copyLog, matchWrap())
+
+        val shareLog = button("Share log") { shareLog() }
+        root.addView(shareLog, matchWrap())
+
         status = TextView(this)
         status.setTextColor(Color.rgb(201, 247, 225))
         status.textSize = 13f
@@ -125,8 +135,41 @@ class SettingsActivity : Activity() {
         return scroll
     }
 
-    private fun testServer() {
-        val base = server.text.toString().trim().ifEmpty { DiagUploader.DEFAULT_SERVER }
+    private fun buildLog(): String {
+        val sb = StringBuilder()
+        sb.append("Pipeline Capture ")
+        sb.append(AppUpdater.currentVersionName(this))
+        sb.append(" (")
+        sb.append(AppUpdater.currentVersionCode(this))
+        sb.append(")\n")
+        sb.append("android ").append(Build.VERSION.RELEASE).append(" ").append(Build.MODEL).append("\n")
+        sb.append("server ").append(prefs.getString("server", "")).append("\n")
+        sb.append("stage_server ").append(prefs.getString("stage_server", "")).append("\n")
+        sb.append("stage_token ").append(if ((prefs.getString("stage_token", "") ?: "").isBlank()) "blank" else "set").append("\n")
+        sb.append("barcode ").append(prefs.getString("barcode", "")).append("\n")
+        sb.append("---- log ----\n")
+        sb.append(AppLog.snapshot())
+        return sb.toString()
+    }
+
+    private fun copyLog() {
+        val text = buildLog()
+        val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        clipboard.setPrimaryClip(ClipData.newPlainText("Pipeline log", text))
+        Toast.makeText(this, "Log copied to clipboard", Toast.LENGTH_SHORT).show()
+        status.text = "Log copied."
+    }
+
+    private fun shareLog() {
+        val intent = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_SUBJECT, "Pipeline Capture log")
+            putExtra(Intent.EXTRA_TEXT, buildLog())
+        }
+        startActivity(Intent.createChooser(intent, "Share log"))
+    }
+
+    private fun testServer() {        val base = server.text.toString().trim().ifEmpty { DiagUploader.DEFAULT_SERVER }
         val secret = token.text.toString().trim()
         status.text = "Testing $base ..."
         executor.execute {

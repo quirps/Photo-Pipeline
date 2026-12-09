@@ -531,6 +531,11 @@ class MainActivity : Activity() {
                 cameraReady = true
                 cameraError = null
                 cameraInfo = info
+                AppLog.i(
+                    "camera",
+                    "ready id=${info.cameraId} preview=${info.previewSize} jpeg=${info.jpegSize} " +
+                        "sensor=${info.sensorOrientation} maxZoom=${info.maxZoom}"
+                )
                 applyCameraInfo(info)
             }
         }
@@ -539,6 +544,7 @@ class MainActivity : Activity() {
             runOnUiThread {
                 cameraReady = false
                 cameraError = message
+                AppLog.e("camera", message)
                 showToast(message)
                 updateTargetUi()
             }
@@ -589,9 +595,11 @@ class MainActivity : Activity() {
                 else -> " • $verdict"
             }
             showToast("Sent $frame in ${elapsedMs}ms$suffix", warn = verdict == "retake")
+            AppLog.i("upload", "sent frame=$frame in ${elapsedMs}ms$suffix")
         }
 
         override fun onUploadFailed(message: String) {
+            AppLog.e("upload", message)
             val now = SystemClock.elapsedRealtime()
             if (now - lastUploadErrorAt > 4000) {
                 lastUploadErrorAt = now
