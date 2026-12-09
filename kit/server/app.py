@@ -317,12 +317,14 @@ def _write_prestaged(
     item_key: str,
     frame: dict[str, Any],
     stage_id: str,
+    stage_info: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Record an image cleaned on another machine.
 
     The cleaned upload becomes the staged artifact; the raw original is kept as
     the frame photo so the extension can fall back to it ("no background
-    removal"). Running rembg here is skipped entirely.
+    removal"). Running rembg here is skipped entirely. ``stage_info`` (from the
+    home stage service) records what it actually did: mode, AI decision, params.
     """
     import cv2
 
@@ -356,26 +358,41 @@ def _write_prestaged(
         "lasso_diff_fraction": 0.0,
         "lasso_diff_level": "none",
     }
-    rule = {
+    info = stage_info or {}
+    mode = str(info.get("mode") or "relay")
+    mask_source = str(info.get("mask_source") or "relay")
+    params = info.get("params") or {}
+    ai = info.get("ai")
+    home_metrics = info.get("metrics") or {}
+    for key, value in home_metrics.items():
+        if value is not None:
+            metrics[key] = value
+    metrics["width"] = width
+    metrics["height"] = height
+    default_rule = {
         "ok": True,
         "verdict": "pass",
         "checks": [
             {"name": "relay", "ok": True, "detail": "Staged on the home PC and relayed."}
         ],
     }
+    rule = info.get("rule")
+    if not isinstance(rule, dict) or not rule.get("verdict"):
+        rule = default_rule
     hard = {"fail": False, "violations": []}
     data = {
         "id": stage_id,
         "stem": original_path.stem,
         "input": str(original_path),
         "created": now(),
-        "mask_source": "relay",
-        "mode": "relay",
+        "mask_source": mask_source,
+        "mode": mode,
         "barcode": item_key,
         "part_number": item_key,
         "frame_id": frame.get("frameId"),
-        "stage_info": {},
-        "params": {},
+        "stage_info": info,
+        "params": params,
+        "ai": ai,
         "metrics": metrics,
         "rule": rule,
         "hard_gate": hard,
@@ -384,10 +401,23 @@ def _write_prestaged(
         "timings": {},
     }
     atomic_json(item_dir / "result.json", data)
+    atomic_json(
+        item_dir / "trace.json",
+        {
+            "stageId": stage_id,
+            "barcode": item_key,
+            "frameId": frame.get("frameId"),
+            "mode": mode,
+            "mask_source": mask_source,
+            "params": params,
+            "ai": ai,
+            "home": info or None,
+        },
+    )
     return {
         "status": "done",
         "id": stage_id,
-        "mode": "relay",
+        "mode": mode,
         "rule": rule,
         "metrics": metrics,
         "hardGate": hard,
@@ -403,6 +433,7 @@ def ingest_frame(
     fast: bool = False,
     prestaged: bool = False,
     original_path: Path | None = None,
+    stage_info: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     started = time.perf_counter()
     frame_source = original_path or path
@@ -431,7 +462,9 @@ def ingest_frame(
     )
     stage_id = new_stage_id(item_key, frame["frameId"])
     if prestaged:
-        stage = _write_prestaged(path, frame_source, item_key, frame, stage_id)
+        stage = _write_prestaged(
+            path, frame_source, item_key, frame, stage_id, stage_info=stage_info
+        )
         STORE.update_frame(item_key, frame["frameId"], stage=stage, decision=None)
     else:
         stage = {"status": "queued", "id": stage_id, "queuedAt": stamp_iso}
@@ -513,6 +546,38 @@ def health() -> dict[str, Any]:
     }
 
 
+def _trace(event: dict[str, Any]) -> None:
+    """Append one JSON line describing a step in a photo's flow (best effort)."""
+    try:
+        record = {"at": datetime.now(timezone.utc).isoformat(), **event}
+        with (DATA_ROOT / "trace.jsonl").open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps(record, default=str) + "\n")
+    except Exception:  # noqa: BLE001 - tracing must never break the request
+        pass
+
+
+@app.get("/api/trace")
+def trace_events(limit: int = 200, part: str = ""):
+    path = DATA_ROOT / "trace.jsonl"
+    if not path.is_file():
+        return {"events": []}
+    try:
+        lines = path.read_text(encoding="utf-8", errors="ignore").splitlines()
+    except OSError:
+        return {"events": []}
+    want = (part or "").strip()
+    events: list[dict[str, Any]] = []
+    for line in lines[-max(1, min(limit, 2000)):]:
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if want and str(event.get("barcode") or event.get("part") or "") != want:
+            continue
+        events.append(event)
+    return {"events": events}
+
+
 @app.get("/api/info")
 def info() -> dict[str, Any]:
     ip = local_ip()
@@ -534,6 +599,7 @@ async def upload(
     barcode: str | None = Form(default=None),
     fast: bool = Form(default=False),
     prestaged: bool = Form(default=False),
+    stageinfo: str | None = Form(default=None),
     context: str | None = Form(default=None),
     x_pipeline_token: str | None = Header(default=None),
     x_pipeline_barcode: str | None = Header(default=None),
@@ -545,6 +611,14 @@ async def upload(
             {"error": "missing or invalid X-Pipeline-Token"}, status_code=401
         )
     fast = bool(fast) or (x_pipeline_fast or "").strip() in ("1", "true", "yes")
+    stage_info: dict[str, Any] | None = None
+    if stageinfo:
+        try:
+            parsed_info = json.loads(stageinfo)
+            if isinstance(parsed_info, dict):
+                stage_info = parsed_info
+        except ValueError:
+            stage_info = None
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%f")
     raw_suffix = Path(file.filename or "").suffix
     suffix = "".join(ch for ch in raw_suffix if ch.isalnum() or ch == ".")[:10] or ".jpg"
@@ -571,14 +645,27 @@ async def upload(
             fast=fast,
             prestaged=prestaged,
             original_path=original_path,
+            stage_info=stage_info,
         )
     except ValueError as exc:
         path.unlink(missing_ok=True)
         if original_path is not None:
             original_path.unlink(missing_ok=True)
+        _trace({"event": "upload-error", "barcode": barcode or x_pipeline_barcode, "error": str(exc)})
         return JSONResponse({"error": str(exc)}, status_code=422)
     if original_path is not None:
         path.unlink(missing_ok=True)
+    _trace(
+        {
+            "event": "upload",
+            "barcode": result.get("barcode"),
+            "frameId": result.get("frameId"),
+            "stageId": result.get("stageId"),
+            "prestaged": bool(prestaged),
+            "stageStatus": result.get("stageStatus"),
+            "home": stage_info,
+        }
+    )
     if context:
         try:
             LEARNING.record_capture_context(
@@ -900,6 +987,15 @@ def decide_frame(
         LEARNING.on_decision(barcode, frame_id, str(frame.get("decision") or ""), STORE)
     except Exception as exc:
         print(f"[learning] decision sample failed {barcode} {frame_id}: {exc}", flush=True)
+    _trace(
+        {
+            "event": "decision",
+            "barcode": barcode,
+            "frameId": frame_id,
+            "decision": frame.get("decision"),
+            "stageId": (frame.get("stage") or {}).get("id"),
+        }
+    )
     return {"frame": frame}
 
 
@@ -923,6 +1019,7 @@ def _queue_restage(barcode: str, frame_id: str) -> dict[str, Any] | None:
     QUEUE.submit(
         {"barcode": barcode, "frameId": frame_id, "path": str(source), "stageId": stage_id}
     )
+    _trace({"event": "restage", "barcode": barcode, "frameId": frame_id, "stageId": stage_id})
     return {"frameId": frame_id, "stageId": stage_id}
 
 

@@ -168,6 +168,7 @@ Note the naming mismatch: source/dev uses `.venv`; the installed tree uses `venv
 | `PIPELINE_WASH_PAPER_MAX_SAT` | 30 | max median saturation for a backdrop to count as paper |
 | `PIPELINE_STAGE_AI` | 1 | in `stage_service.py`: vision-check whether to wash and which regions to keep |
 | `PIPELINE_STAGE_AI_PROFILE` | openrouter | judge profile for the vision check (Gemini 2.5 Lite; DeepSeek is text-only) |
+| `PIPELINE_STAGE_AI_VETO` | 0 | let the vision model cancel the wash (off: it can only add keep_regions) |
 | `PIPELINE_CLEAN_WHITE` | 250 | optional `clean` mode flat-white level |
 | `PIPELINE_TOKEN` | empty | if set, `/upload` requires `X-Pipeline-Token` |
 | `PIPELINE_STAGE_EXTERNAL` | `1` in launchers | don't run rembg locally; leave frames `queued` for the git stage bus |

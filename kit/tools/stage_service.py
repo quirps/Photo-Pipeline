@@ -28,8 +28,10 @@ from __future__ import annotations
 
 import argparse
 import base64
+import json
 import os
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -53,6 +55,15 @@ MODES = ("wash", "light", "glass", "clean")
 # reachable the deterministic paper gate in stage.py still protects product.
 AI_ENABLED = os.environ.get("PIPELINE_STAGE_AI", "1") != "0"
 AI_PROFILE = os.environ.get("PIPELINE_STAGE_AI_PROFILE", "openrouter")
+# The vision model may VETO the wash (remove_background=false) only when this is
+# on. Off by default: Gemini-Lite is too eager to say "no removal needed" on
+# legitimate paper shots, which leaves blemishes. The deterministic paper gate
+# in stage.py already refuses to rebuild non-paper backdrops, so the AI's safe
+# default use is adding keep_regions, not cancelling the clean.
+AI_VETO = os.environ.get("PIPELINE_STAGE_AI_VETO", "0") != "0"
+TRACE_PATH = Path(
+    os.environ.get("PIPELINE_STAGE_TRACE", str(KIT / "tools" / "stage_service.trace.jsonl"))
+)
 
 app = FastAPI(title="Photo Pipeline Stage Service", version=VERSION)
 
@@ -143,12 +154,10 @@ async def stage(
         except Exception as exc:  # noqa: BLE001 - never block staging on the LLM
             ai = {"status": "error", "remove": True, "keep_regions": [], "reason": str(exc)[:200]}
         if ai.get("status") == "ok":
-            if not ai.get("remove", True):
-                # Vision says the "background" is product (e.g. a tag on a
-                # shirt): keep the real background instead of replacing it.
+            protect_boxes = ai.get("keep_regions") or None
+            # Vetoing the wash is opt-in; by default only keep_regions applies.
+            if not ai.get("remove", True) and AI_VETO:
                 requested = "light"
-            else:
-                protect_boxes = ai.get("keep_regions") or None
         print(
             f"[stage-service] ai={ai.get('status')} remove={ai.get('remove')} "
             f"regions={len(ai.get('keep_regions') or [])} reason={str(ai.get('reason') or '')[:60]}",
@@ -172,13 +181,42 @@ async def stage(
         mode_name = requested
     else:
         mode_name = "light"
+    metrics = result.get("metrics", {})
+    trace = {
+        "at": datetime.now(timezone.utc).isoformat(),
+        "file": file.filename,
+        "part": part,
+        "requested_mode": mode,
+        "final_mode": mode_name,
+        "ai": ai,
+        "params": result.get("params", {}),
+        "metrics": {
+            key: metrics.get(key)
+            for key in (
+                "changed_fraction",
+                "object_mask_coverage",
+                "wash_guard_rescued_fraction",
+                "wash_protected_regions",
+                "wash_protected_pixels",
+                "lightness_before_mean",
+                "lightness_after_mean",
+            )
+        },
+    }
+    try:
+        TRACE_PATH.parent.mkdir(parents=True, exist_ok=True)
+        with TRACE_PATH.open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps(trace) + "\n")
+    except Exception:  # noqa: BLE001 - tracing must never break staging
+        pass
     return {
         "mode": mode_name,
         "mask_source": result.get("mask_source", ""),
-        "metrics": result.get("metrics", {}),
+        "metrics": metrics,
         "params": result.get("params", {}),
         "rule": result.get("rule", {}),
         "ai": ai,
+        "trace": trace,
         "image": base64.b64encode(encoded.tobytes()).decode("ascii"),
     }
 

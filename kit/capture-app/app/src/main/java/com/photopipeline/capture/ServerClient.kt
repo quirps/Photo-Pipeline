@@ -12,13 +12,15 @@ object ServerClient {
 
     fun normalize(base: String): String = base.trim().trimEnd('/')
 
-    /** Send a raw JPEG to the home stage service and return the cleaned PNG bytes. */
+    data class StageOutput(val bytes: ByteArray, val info: String)
+
+    /** Send a raw JPEG to the home stage service; return cleaned bytes + its trace JSON. */
     fun stage(
         base: String,
         token: String,
         jpeg: ByteArray,
         mode: String = "wash"
-    ): ByteArray {
+    ): StageOutput {
         val boundary = "----Pipeline${UUID.randomUUID().toString().replace("-", "")}"
         val body = ByteArrayOutputStream()
         fun text(value: String) = body.write(value.toByteArray(Charsets.UTF_8))
@@ -52,9 +54,11 @@ object ServerClient {
             val stream = if (code in 200..299) connection.inputStream else connection.errorStream
             val response = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
             if (code !in 200..299) throw IOException("stage HTTP $code: ${response.take(300)}")
-            val image = JSONObject(response).optString("image")
+            val json = JSONObject(response)
+            val image = json.optString("image")
             if (image.isBlank()) throw IOException("stage returned no image")
-            return java.util.Base64.getDecoder().decode(image)
+            json.remove("image")
+            return StageOutput(java.util.Base64.getDecoder().decode(image), json.toString())
         } finally {
             connection.disconnect()
         }
@@ -115,7 +119,8 @@ object ServerClient {
         context: String = "",
         fast: Boolean = true,
         prestaged: Boolean = false,
-        original: ByteArray? = null
+        original: ByteArray? = null,
+        stageinfo: String = ""
     ): JSONObject {
         val boundary = "----Pipeline${UUID.randomUUID().toString().replace("-", "")}"
         val body = ByteArrayOutputStream()
@@ -138,6 +143,11 @@ object ServerClient {
             text("--$boundary\r\n")
             text("Content-Disposition: form-data; name=\"context\"\r\n\r\n")
             text("$context\r\n")
+        }
+        if (stageinfo.isNotBlank()) {
+            text("--$boundary\r\n")
+            text("Content-Disposition: form-data; name=\"stageinfo\"\r\n\r\n")
+            text("$stageinfo\r\n")
         }
         text("--$boundary\r\n")
         text("Content-Disposition: form-data; name=\"file\"; filename=\"capture.jpg\"\r\n")
