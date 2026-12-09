@@ -27,6 +27,7 @@ class SettingsActivity : Activity() {
     private lateinit var token: EditText
     private lateinit var stageServer: EditText
     private lateinit var stageToken: EditText
+    private lateinit var updateUrl: EditText
     private lateinit var barcode: EditText
     private lateinit var status: TextView
 
@@ -89,6 +90,14 @@ class SettingsActivity : Activity() {
         stageToken.hint = "Matches the stage service --token"
         root.addView(stageToken)
 
+        root.addView(label("App update URL"))
+        updateUrl = field(
+            prefs.getString("update_url", AppUpdater.DEFAULT_UPDATE_URL)
+                ?: AppUpdater.DEFAULT_UPDATE_URL
+        )
+        updateUrl.hint = "Full URL to the latest capture APK"
+        root.addView(updateUrl)
+
         root.addView(label("Barcode override, optional"))
         barcode = field(prefs.getString("barcode", "") ?: "")
         barcode.hint = "Use this when the PC selection is unavailable"
@@ -101,6 +110,7 @@ class SettingsActivity : Activity() {
                 .putString("token", token.text.toString().trim())
                 .putString("stage_server", stageServer.text.toString().trim())
                 .putString("stage_token", stageToken.text.toString().trim())
+                .putString("update_url", updateUrl.text.toString().trim())
                 .putString("barcode", barcode.text.toString().trim())
                 .apply()
             finish()
