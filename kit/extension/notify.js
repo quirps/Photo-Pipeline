@@ -1,4 +1,4 @@
-﻿(() => {
+(() => {
   const PP_NOTIFY_VERSION = "0.6.1";
   if (window.__ppNotifyVersion === PP_NOTIFY_VERSION) return;
   if (window.__ppNotify) {
