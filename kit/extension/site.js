@@ -1,5 +1,5 @@
 ﻿(() => {
-  const PP_VERSION = "0.4.7";
+  const PP_VERSION = "0.4.8";
   if (window.__ppVersion === PP_VERSION) return;
   window.__ppVersion = PP_VERSION;
   window.__ppSelect = true;
@@ -95,33 +95,51 @@
   // Dock (shadow DOM so the site's CSS cannot touch it).
   // ---------------------------------------------------------------------
   const host = document.createElement("div");
-  host.style.cssText = "position:fixed;right:18px;bottom:18px;z-index:2147483600;display:none;";
+  host.style.cssText = "position:fixed;right:18px;top:18px;z-index:2147483600;display:none;";
   const shadow = host.attachShadow({ mode: "open" });
   shadow.innerHTML = `
     <style>
       :host { all: initial; }
-      .dock {
-        font: 13px/1.4 system-ui, -apple-system, Segoe UI, sans-serif;
-        color: #e8eaee;
-        background: #12151a;
-        border: 1px solid #333b47;
-        border-radius: 12px;
-        box-shadow: 0 16px 44px rgba(0,0,0,.5);
-        width: 252px;
-        overflow: hidden;
+      .dock { font: 13px/1.4 system-ui, -apple-system, Segoe UI, sans-serif; color: #e8eaee; }
+      .dock.collapsed > .panel { display: none; }
+      .dock:not(.collapsed) > .fab { display: none; }
+      .fab {
+        position: relative;
+        width: 46px; height: 46px; border-radius: 50%;
+        border: 1px solid #b58cff; cursor: grab;
+        background: linear-gradient(115deg, #4c1d95, #7c3aed, #a855f7, #d946ef);
+        color: #f7ecff; font: 700 13px/1 system-ui, sans-serif;
+        display: flex; align-items: center; justify-content: center;
+        box-shadow: 0 8px 24px rgba(124,58,237,.45);
       }
-      .head { display: flex; align-items: center; gap: 8px; padding: 10px 12px; cursor: pointer; }
+      .fab:active { cursor: grabbing; }
+      .fab-dot {
+        position: absolute; top: 2px; right: 2px; width: 10px; height: 10px;
+        border-radius: 50%; background: #6b7280; border: 1.5px solid #12151a;
+      }
+      .fab-dot.ok { background: #34d399; box-shadow: 0 0 6px rgba(52,211,153,.9); }
+      .fab-dot.bad { background: #f87171; }
+      .panel {
+        background: #12151a; border: 1px solid #333b47; border-radius: 12px;
+        box-shadow: 0 16px 44px rgba(0,0,0,.5); width: 252px; overflow: hidden;
+      }
+      .head { display: flex; align-items: center; gap: 8px; padding: 10px 12px; cursor: grab; }
+      .head:active { cursor: grabbing; }
       .dot { width: 8px; height: 8px; border-radius: 50%; background: #6b7280; }
       .dot.ok { background: #c4a6ff; box-shadow: 0 0 8px rgba(196,166,255,.8); }
       .dot.bad { background: #f87171; }
       .head strong { flex: 1; font-size: 12.5px; letter-spacing: .02em; }
       .code { font-family: ui-monospace, Consolas, monospace; color: #c4a6ff; font-size: 12px; font-weight: 700; }
-      .body { padding: 0 12px 12px; display: none; }
-      .dock.open .body { display: block; }
+      .min {
+        margin-left: auto; width: auto; background: none; border: none;
+        color: #9aa2ad; font-size: 16px; line-height: 1; cursor: pointer; padding: 0 2px;
+      }
+      .min:hover { color: #e8eaee; }
+      .body { padding: 0 12px 12px; }
       .row { display: flex; justify-content: space-between; gap: 8px; color: #9aa2ad; font-size: 12px; padding: 2px 0; }
       .row b { color: #e8eaee; font-weight: 600; }
       .hint { color: #6b7280; font-size: 11px; margin-top: 6px; }
-      button {
+      .body button {
         width: 100%;
         margin-top: 8px;
         font: inherit;
@@ -133,41 +151,109 @@
         padding: 7px 10px;
         cursor: pointer;
       }
-      button.ghost {
+      .body button.ghost {
         color: #e9dcff;
         background: #241b38;
         border: 1px solid #6d4bb0;
         margin-top: 6px;
       }
-      button:disabled { opacity: .5; cursor: default; }
+      .body button:disabled { opacity: .5; cursor: default; }
       .message { margin-top: 8px; color: #9aa2ad; font-size: 11.5px; white-space: pre-wrap; }
       .message.bad { color: #fca5a5; }
       .message.ok { color: #86efac; }
     </style>
-    <div class="dock open" id="dock">
-      <div class="head" id="head">
-        <span class="dot" id="dot"></span>
-        <strong>Pipeline fill</strong>
-        <span class="code" id="code">-</span>
-      </div>
-      <div class="body">
-        <div class="row"><span>Target</span><b id="active">none</b></div>
-        <div class="row"><span>Frames</span><b id="frames">0</b></div>
-        <div class="row"><span>Approved</span><b id="approved">0</b></div>
-        <div class="row"><span>Staged</span><b id="staged">0</b></div>
-        <button id="fill" type="button">Fill this page</button>
-        <button id="push" class="ghost" type="button">Push staged now</button>
-        <button id="clear" class="ghost" type="button">Clear target</button>
-        <button id="sessions" class="ghost" type="button">Sessions</button>
-        <button id="staging" class="ghost" type="button">Open staging</button>
-        <div class="hint">Click any part card on the page to make it the next-photo target.</div>
-        <div class="message" id="message"></div>
+    <div class="dock collapsed" id="dock">
+      <button class="fab" id="fab" type="button" title="Pipeline fill (drag to move)">
+        <span class="fab-dot" id="fabdot"></span>PP
+      </button>
+      <div class="panel" id="panel">
+        <div class="head" id="head">
+          <span class="dot" id="dot"></span>
+          <strong>Pipeline fill</strong>
+          <span class="code" id="code">-</span>
+          <button class="min" id="min" type="button" title="Minimize to icon">–</button>
+        </div>
+        <div class="body">
+          <div class="row"><span>Target</span><b id="active">none</b></div>
+          <div class="row"><span>Frames</span><b id="frames">0</b></div>
+          <div class="row"><span>Approved</span><b id="approved">0</b></div>
+          <div class="row"><span>Staged</span><b id="staged">0</b></div>
+          <button id="fill" type="button">Fill this page</button>
+          <button id="push" class="ghost" type="button">Push staged now</button>
+          <button id="clear" class="ghost" type="button">Clear target</button>
+          <button id="sessions" class="ghost" type="button">Sessions</button>
+          <button id="staging" class="ghost" type="button">Open staging</button>
+          <div class="hint">Click any part card on the page to make it the next-photo target.</div>
+          <div class="message" id="message"></div>
+        </div>
       </div>
     </div>
   `;
 
   const $ = (id) => shadow.getElementById(id);
-  $("head").addEventListener("click", () => $("dock").classList.toggle("open"));
+
+  // Collapse/expand + remember the choice. A small icon is far less intrusive
+  // than the full panel, and it can be dragged anywhere out of the way.
+  const DOCK_KEY = "pp-dock-open";
+  function setDock(open) {
+    $("dock").classList.toggle("collapsed", !open);
+    try { localStorage.setItem(DOCK_KEY, open ? "1" : "0"); } catch (_) {}
+  }
+  let startOpen = false;
+  try { startOpen = localStorage.getItem(DOCK_KEY) === "1"; } catch (_) {}
+  setDock(startOpen);
+
+  let dragJustEnded = false;
+  function makeDraggable(handle) {
+    let sx = 0, sy = 0, ox = 0, oy = 0, dragging = false, moved = false;
+    handle.addEventListener("pointerdown", (event) => {
+      if (event.button !== 0) return;
+      const rect = host.getBoundingClientRect();
+      dragging = true;
+      moved = false;
+      sx = event.clientX;
+      sy = event.clientY;
+      ox = rect.left;
+      oy = rect.top;
+      try { handle.setPointerCapture(event.pointerId); } catch (_) {}
+    });
+    handle.addEventListener("pointermove", (event) => {
+      if (!dragging) return;
+      const dx = event.clientX - sx;
+      const dy = event.clientY - sy;
+      if (!moved && Math.abs(dx) + Math.abs(dy) > 4) {
+        moved = true;
+        host.style.left = ox + "px";
+        host.style.top = oy + "px";
+        host.style.right = "auto";
+      }
+      if (moved) {
+        host.style.left = ox + dx + "px";
+        host.style.top = oy + dy + "px";
+      }
+    });
+    const finish = (event) => {
+      if (!dragging) return;
+      dragging = false;
+      if (moved) {
+        dragJustEnded = true;
+        setTimeout(() => { dragJustEnded = false; }, 0);
+      }
+      try { handle.releasePointerCapture(event.pointerId); } catch (_) {}
+    };
+    handle.addEventListener("pointerup", finish);
+    handle.addEventListener("pointercancel", finish);
+  }
+  makeDraggable($("fab"));
+  makeDraggable($("head"));
+
+  $("fab").addEventListener("click", () => { if (!dragJustEnded) setDock(true); });
+  $("min").addEventListener("click", () => setDock(false));
+  $("head").addEventListener("click", (event) => {
+    if (dragJustEnded) return;
+    if (event.target === $("min")) return;
+    setDock(true);
+  });
 
   function message(text, tone) {
     $("message").textContent = text || "";
@@ -238,6 +324,7 @@
   function setOnline(value) {
     online = value;
     $("dot").className = "dot " + (value ? "ok" : "bad");
+    $("fabdot").className = "fab-dot " + (value ? "ok" : "bad");
     if (!value) {
       message("Cannot reach the local pipeline server.", "bad");
     }
