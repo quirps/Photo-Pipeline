@@ -1,5 +1,5 @@
-(() => {
-  const PP_NOTIFY_VERSION = "0.6.0";
+﻿(() => {
+  const PP_NOTIFY_VERSION = "0.6.1";
   if (window.__ppNotifyVersion === PP_NOTIFY_VERSION) return;
   if (window.__ppNotify) {
     console.warn("[PP-fix] older watcher is already running; reload the page to load", PP_NOTIFY_VERSION);
@@ -282,27 +282,57 @@
   }
 
   // ---------------------------------------------------------------------
-  // Item conditions from the station → shown as rows inside the card's
+  // Item conditions from the station â†’ shown as rows inside the card's
   // existing "Photo check" notifications (.ai-agent).
   // ---------------------------------------------------------------------
-  function conditionSignature(conditions) {
-    return JSON.stringify((conditions || []).map((entry) => (entry.text || "").toLowerCase()));
+  function conditionSignature(needs) {
+    return JSON.stringify((needs || []).map((need) => (need.label || "").toLowerCase()));
   }
 
-  function prettyLabel(label) {
-    const value = String(label || "").trim();
-    if (!value || /^condition$/i.test(value)) return "";
-    return value.replace(/([a-z])([A-Z])/g, "$1 $2") + ": ";
+  // Only surface a notification for a real, photographable defect, and say what
+  // to shoot. Generic condition text ("good pre-owned condition") is dropped.
+  const DEFECT_RULES = [
+    [/(discolou?r|stain|yellow|foxing|water damage|tarnish)/i, "Discoloration", "close-up of the stains/discoloration"],
+    [/(scuff|scratch|rubbed|edge wear|surface wear)/i, "Scuffs", "close-up of the scuffs and wear"],
+    [/(\bring\b|binder|spine|hinge|alignment)/i, "Spine/rings", "shot showing rings, spine and alignment"],
+    [/(tear|rip|crease|folded|bent)/i, "Tears/creases", "close-up of the tear or crease"],
+    [/(chip|crack|broken|missing|loose|detach|split)/i, "Damage", "close-up of the damage or missing part"],
+    [/(fad|sun[- ]?faded|bleach)/i, "Fading", "shot of the faded area"],
+    [/(writ|ink|pencil|mark|sticker|residue|label)/i, "Markings", "close-up of the markings/labels"],
+    [/(dent|ding|crush|puncture)/i, "Dents", "close-up of the dent or puncture"],
+  ];
+
+  function defectNeeds(text) {
+    const value = String(text || "");
+    const out = [];
+    for (const [pattern, label, prompt] of DEFECT_RULES) {
+      if (out.some((need) => need.label === label)) continue;
+      if (pattern.test(value)) out.push({ label, prompt });
+    }
+    return out;
+  }
+
+  function conditionsToNeeds(conditions) {
+    const needs = [];
+    for (const condition of conditions || []) {
+      const text = [condition && condition.label, condition && condition.text]
+        .filter(Boolean)
+        .join(" ");
+      for (const need of defectNeeds(text)) {
+        if (!needs.some((entry) => entry.label === need.label)) needs.push(need);
+      }
+    }
+    return needs.slice(0, 3);
   }
 
   function injectConditionNotifications(card, data) {
-    const conditions = (data && data.conditions) || [];
+    const needs = conditionsToNeeds((data && data.conditions) || []);
     const existing = card.querySelector(".pp-condition-rows");
-    if (!conditions.length) {
+    if (!needs.length) {
       if (existing) existing.remove();
       return;
     }
-    const signature = conditionSignature(conditions);
+    const signature = conditionSignature(needs);
     if (existing && existing.getAttribute("data-pp-sig") === signature) return;
     if (existing) existing.remove();
 
@@ -327,24 +357,24 @@
     rows.setAttribute("data-pp-sig", signature);
 
     const title = document.createElement("div");
-    title.textContent = "Item condition";
+    title.textContent = "Needs a photo";
     title.style.cssText = "font:700 11px/1.4 system-ui,-apple-system,Segoe UI,sans-serif;letter-spacing:.08em;text-transform:uppercase;color:#5eead4;margin:2px 0 2px;";
     rows.appendChild(title);
 
-    conditions.slice(0, 4).forEach((condition) => {
+    needs.forEach((need) => {
       const row = document.createElement("div");
       row.className = "ai-agent-row pp-condition-row";
       row.style.cssText = "display:flex;gap:8px;align-items:flex-start;margin:3px 0;padding:6px 8px;border-radius:8px;border-left:3px solid #2dd4bf;background:rgba(13,148,136,.12);color:#ccfbf1;";
       const icon = document.createElement("i");
-      icon.className = "bi bi-info-circle ai-agent-row-icon";
+      icon.className = "bi bi-camera ai-agent-row-icon";
       icon.style.cssText = "color:#2dd4bf;margin-top:2px;flex:none;";
       const text = document.createElement("span");
       text.className = "ai-agent-row-text";
-      text.textContent = prettyLabel(condition.label) + condition.text;
+      text.textContent = need.label + " â€” " + need.prompt;
       row.append(icon, text);
       rows.appendChild(row);
     });
-    console.log("[PP-fix] conditions shown", data && data.partNumber, conditions);
+    console.log("[PP-fix] needs shown", data && data.partNumber, needs);
   }
 
   async function ensureCardCondition(card) {
