@@ -27,6 +27,9 @@
   .parts { display:grid; grid-template-columns:repeat(auto-fill,minmax(430px,1fr)); gap:14px; }
   .part { background:var(--panel); border:1px solid var(--line); border-radius:14px; overflow:hidden; }
   .part.pending { border-color:#6b4a1f; }
+  .part.drop { border-color:#34d399; box-shadow:0 0 0 2px #34d399 inset; }
+  .frame { cursor: grab; }
+  .frame:active { cursor: grabbing; }
   .part.updated { border-color:#2f7a55; }
   .part.active { border-color:#b58cff; box-shadow:0 0 0 2px rgba(168,85,247,.35), 0 0 22px rgba(168,85,247,.16); }
   .targetbadge { font-size:9.5px; font-weight:800; letter-spacing:.06em; color:#f3e8ff; background:linear-gradient(115deg,#4c1d95,#7c3aed,#a855f7); border:1px solid #b58cff; border-radius:999px; padding:3px 8px; }
@@ -103,6 +106,7 @@ let contextRetry = 0;
 let lastActiveBarcode = "";
 let lastContextAt = 0;
 let extReady = false;
+let dragFrame = null;
 const params = new URLSearchParams(location.search);
 
 function esc(value) {
@@ -294,7 +298,17 @@ function updateCounts(part) {
 function frameEl(part, frame) {
   const el = document.createElement("div");
   el.className = "frame";
-  el.title = "Photo #" + (frame.order || frame.frameId);
+  el.title = "Photo #" + (frame.order || frame.frameId) + " \u2014 drag onto another part to file it there";
+  el.draggable = true;
+  el.dataset.frameId = frame.frameId;
+  el.addEventListener("dragstart", (event) => {
+    dragFrame = { barcode: part.barcode, frameId: frame.frameId };
+    try {
+      event.dataTransfer.effectAllowed = "move";
+      event.dataTransfer.setData("text/plain", part.barcode + "/" + frame.frameId);
+    } catch (_) {}
+  });
+  el.addEventListener("dragend", () => { dragFrame = null; });
   const img = document.createElement("img");
   img.loading = "lazy";
   img.src = frame.previewUrl;
@@ -321,6 +335,28 @@ function frameEl(part, frame) {
   });
   el.appendChild(remove);
   return el;
+}
+
+async function moveFrameTo(targetPart, drag) {
+  if (!drag) return;
+  if (String(drag.barcode || "").toLowerCase() === String(targetPart.barcode || "").toLowerCase()) return;
+  toast("Moving photo to " + (targetPart.partNumber || targetPart.barcode) + "...");
+  try {
+    const response = await fetch(
+      "/api/items/" + encodeURIComponent(drag.barcode) + "/frames/" + encodeURIComponent(drag.frameId) + "/move",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ to: targetPart.barcode })
+      }
+    );
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(data.error || ("move returned " + response.status));
+    toast("Moved to " + (targetPart.partNumber || targetPart.barcode) + ".");
+    await refresh({ quiet: true });
+  } catch (error) {
+    toast("Move failed: " + (error.message || error), true);
+  }
 }
 
 async function toggleGlass(part) {
@@ -358,6 +394,22 @@ function renderPart(part) {
   const el = document.createElement("section");
   el.className = "part";
   el.setAttribute("data-barcode", part.barcode);
+  const samePart = (a, b) => String(a || "").toLowerCase() === String(b || "").toLowerCase();
+  el.addEventListener("dragover", (event) => {
+    if (!dragFrame || samePart(dragFrame.barcode, part.barcode)) return;
+    event.preventDefault();
+    try { event.dataTransfer.dropEffect = "move"; } catch (_) {}
+    el.classList.add("drop");
+  });
+  el.addEventListener("dragleave", (event) => {
+    if (!el.contains(event.relatedTarget)) el.classList.remove("drop");
+  });
+  el.addEventListener("drop", (event) => {
+    el.classList.remove("drop");
+    if (!dragFrame || samePart(dragFrame.barcode, part.barcode)) return;
+    event.preventDefault();
+    moveFrameTo(part, dragFrame);
+  });
 
   const head = document.createElement("div");
   head.className = "head";

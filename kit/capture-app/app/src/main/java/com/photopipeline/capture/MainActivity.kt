@@ -565,7 +565,9 @@ class MainActivity : Activity() {
             val pending = synchronized(pendingCaptures) {
                 if (pendingCaptures.isEmpty()) null else pendingCaptures.removeFirst()
             } ?: currentPendingCapture()
-            val barcode = pending.barcode
+            // Attach the item the camera is focused on right now (the freshest
+            // target), not a possibly-stale value captured at shutter press.
+            val barcode = (activeBarcode.ifBlank { pending.barcode }).trim()
             if (barcode.isBlank()) {
                 runOnUiThread { showToast("Frame dropped: no barcode") }
                 return
@@ -712,7 +714,7 @@ class MainActivity : Activity() {
                     updateServerView()
                 }
                 updateTargetUi()
-                if (resumed) handler.postDelayed(pollRunnable, 1200)
+                if (resumed) handler.postDelayed(pollRunnable, 700)
             }
         }
     }
