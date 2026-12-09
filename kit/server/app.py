@@ -1170,6 +1170,51 @@ def move_frame(
 
     new_frame = moved["frame"]
     old_stage = frame.get("stage") or {}
+    old_id = old_stage.get("id")
+    keep_done = bool(
+        old_stage.get("status") == "done"
+        and old_id
+        and (CLEANUP_ROOT / str(old_id)).is_dir()
+    )
+    if keep_done:
+        # Keep the already-staged (cleaned) result instead of re-queuing. This
+        # app stages externally, so a requeued frame would never finish and the
+        # moved photo would lose its cleaned image. Reuse the artifacts and just
+        # relabel the stage record for the new part.
+        from batch import atomic_json, now
+
+        stage_dir = CLEANUP_ROOT / str(old_id)
+        try:
+            data = json.loads((stage_dir / "result.json").read_text(encoding="utf-8"))
+            data["barcode"] = moved["to"]
+            data["part_number"] = moved["to"]
+            data["frame_id"] = new_frame["frameId"]
+            atomic_json(stage_dir / "result.json", data)
+        except (OSError, ValueError):
+            pass
+        STORE.update_frame(
+            moved["to"],
+            new_frame["frameId"],
+            stage={**old_stage, "updated": now()},
+            decision=None,
+        )
+        _trace(
+            {
+                "event": "move",
+                "from": moved["from"],
+                "to": moved["to"],
+                "frameId": new_frame["frameId"],
+                "stageId": old_id,
+                "keptStaged": True,
+            }
+        )
+        return {
+            "from": moved["from"],
+            "to": moved["to"],
+            "frameId": new_frame["frameId"],
+            "stageId": old_id,
+            "status": "done",
+        }
     stage_key = new_stage_id(moved["to"], new_frame["frameId"])
     STORE.update_frame(
         moved["to"],
@@ -1189,10 +1234,20 @@ def move_frame(
             "stageId": stage_key,
         }
     )
-    if old_stage.get("status") in ("done", "error") and old_stage.get("id"):
-        directory = cleanup_dir(str(old_stage["id"]))
+    if old_stage.get("status") in ("done", "error") and old_id:
+        directory = cleanup_dir(str(old_id))
         if directory is not None:
             shutil.rmtree(directory, ignore_errors=True)
+    _trace(
+        {
+            "event": "move",
+            "from": moved["from"],
+            "to": moved["to"],
+            "frameId": new_frame["frameId"],
+            "stageId": stage_key,
+            "keptStaged": False,
+        }
+    )
     return {
         "from": moved["from"],
         "to": moved["to"],

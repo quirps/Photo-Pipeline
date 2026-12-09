@@ -195,22 +195,27 @@ function scrollToActive() {
   }
 }
 
-// The tab's session can rotate (new scan sets/clears pp-session-id). Re-read it
-// so the staging list keeps following the main page.
-async function followSession() {
-  if (!extReady) return false;
-  if (Date.now() - lastContextAt < 2500) return false;
-  lastContextAt = Date.now();
-  const ctx = await requestContext();
-  if (ctx && ctx.ok && ctx.context) {
-    const next = String(ctx.context.sessionId || "");
-    if (next && next !== sessionId) {
-      sessionId = next;
-      sessionMeta = null;
-      renderSessionMeta();
-      return true;
+// Follow the newest saved session that actually contains the active part. This
+// keeps the staging list on the operator's current session even when the
+// extension rotates session ids or the tab that opened this page is stale.
+async function bindSessionForActive() {
+  if (!activeBarcode) return false;
+  try {
+    const res = await fetch("/api/sessions", { cache: "no-store" }).then((r) => r.json());
+    const list = (res && res.sessions) || [];
+    for (let i = list.length - 1; i >= 0; i -= 1) {
+      const candidate = list[i];
+      const hasActive = (candidate.cards || []).some(
+        (card) => String(card.partNumber || "").toLowerCase() === activeBarcode
+      );
+      if (hasActive && candidate.id && candidate.id !== sessionId) {
+        sessionId = candidate.id;
+        sessionMeta = null;
+        renderSessionMeta();
+        return true;
+      }
     }
-  }
+  } catch (_) { /* ignore */ }
   return false;
 }
 
@@ -616,7 +621,7 @@ async function refresh(options) {
     if (quiet && signature === lastSignature) {
       setSync("synced " + fmtTime(new Date().toISOString()), "ok");
       scrollToActive();
-      if (activeBarcode && !findActivePart() && (await followSession())) {
+      if (activeBarcode && !findActivePart() && (await bindSessionForActive())) {
         return refresh({ quiet: true });
       }
       return;
@@ -673,7 +678,7 @@ async function refresh(options) {
     $("stats").textContent = parts.length + " parts | " + ready + " ready (" + MIN + "-" + MAX + ") | " + pending + " pending";
     setSync("synced " + fmtTime(new Date().toISOString()), "ok");
     scrollToActive();
-    if (activeBarcode && !findActivePart() && (await followSession())) {
+    if (activeBarcode && !findActivePart() && (await bindSessionForActive())) {
       return refresh({ quiet: true });
     }
   } catch (error) {
