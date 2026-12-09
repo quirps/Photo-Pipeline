@@ -139,7 +139,7 @@ async def stage(
     requested = mode if mode in MODES else "wash"
     ai = None
     protect_boxes = None
-    if AI_ENABLED and requested in ("wash", "glass"):
+    if AI_ENABLED and requested in ("wash", "glass", "clean"):
         try:
             from judge import decide_stage
 
