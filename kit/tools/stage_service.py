@@ -139,7 +139,7 @@ async def stage(
     requested = mode if mode in MODES else "wash"
     ai = None
     protect_boxes = None
-    if AI_ENABLED and requested in ("wash", "glass"):
+    if AI_ENABLED and requested in ("wash", "glass", "clean"):
         try:
             from judge import decide_stage
 
@@ -163,6 +163,11 @@ async def stage(
             f"regions={len(ai.get('keep_regions') or [])} reason={str(ai.get('reason') or '')[:60]}",
             flush=True,
         )
+
+    # The capture app may still send "wash" (keeps the paper) on older builds.
+    # This deployment wants real removal, so treat wash as clean by default.
+    if requested == "wash" and os.environ.get("PIPELINE_STAGE_WASH_AS_CLEAN", "1") != "0":
+        requested = "clean"
 
     try:
         result = _run_stage(

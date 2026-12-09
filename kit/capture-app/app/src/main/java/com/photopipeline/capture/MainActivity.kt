@@ -422,6 +422,17 @@ class MainActivity : Activity() {
         settingsParams.marginStart = dp(8)
         shutterRow.addView(settings, settingsParams)
 
+        val statusChip = chip("Status", false) {
+            startActivity(Intent(this, StatusActivity::class.java))
+        }
+        val statusParams = FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            dp(44),
+            Gravity.END or Gravity.CENTER_VERTICAL
+        )
+        statusParams.marginEnd = dp(8)
+        shutterRow.addView(statusChip, statusParams)
+
         shutter = View(this)
         shutter.background = GradientDrawable().apply {
             shape = GradientDrawable.OVAL

@@ -146,7 +146,8 @@ class UploadQueue(context: Context, private val listener: Listener) {
                 val staged = ServerClient.stage(
                     base = entry.stageServer,
                     token = entry.stageToken,
-                    jpeg = raw
+                    jpeg = raw,
+                    mode = "clean"
                 )
                 payload = staged.bytes
                 stageInfo = staged.info
