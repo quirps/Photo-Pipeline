@@ -100,6 +100,9 @@ let activeBarcode = "";
 let lastSignature = "";
 let lastSaveAt = 0;
 let contextRetry = 0;
+let lastActiveBarcode = "";
+let lastContextAt = 0;
+let extReady = false;
 const params = new URLSearchParams(location.search);
 
 function esc(value) {
@@ -132,6 +135,7 @@ function requestContext() {
       const data = event.data;
       if (!data || data.source !== "pp-stage" || data.type !== "context-result" || data.requestId !== requestId) return;
       cleanup();
+      if (data && data.ok) extReady = true;
       resolve(data);
     }
     function cleanup() {
@@ -168,6 +172,46 @@ function applyContext(context) {
   }
   renderSessionMeta();
   return Boolean(sessionId);
+}
+
+function findActivePart() {
+  if (!activeBarcode) return null;
+  for (const part of state.values()) {
+    if (String(part.barcode || "").toLowerCase() === activeBarcode ||
+        String(part.partNumber || "").toLowerCase() === activeBarcode) {
+      return part;
+    }
+  }
+  return null;
+}
+
+// Bring the newly scanned (active) part into view so a scan visibly syncs.
+function scrollToActive() {
+  if (!activeBarcode || activeBarcode === lastActiveBarcode) return;
+  const part = findActivePart();
+  if (part && part.el && part.el.scrollIntoView) {
+    lastActiveBarcode = activeBarcode;
+    part.el.scrollIntoView({ behavior: "smooth", block: "center" });
+  }
+}
+
+// The tab's session can rotate (new scan sets/clears pp-session-id). Re-read it
+// so the staging list keeps following the main page.
+async function followSession() {
+  if (!extReady) return false;
+  if (Date.now() - lastContextAt < 2500) return false;
+  lastContextAt = Date.now();
+  const ctx = await requestContext();
+  if (ctx && ctx.ok && ctx.context) {
+    const next = String(ctx.context.sessionId || "");
+    if (next && next !== sessionId) {
+      sessionId = next;
+      sessionMeta = null;
+      renderSessionMeta();
+      return true;
+    }
+  }
+  return false;
 }
 
 function isActive(part) {
@@ -571,6 +615,10 @@ async function refresh(options) {
     const signature = signatureOf(data);
     if (quiet && signature === lastSignature) {
       setSync("synced " + fmtTime(new Date().toISOString()), "ok");
+      scrollToActive();
+      if (activeBarcode && !findActivePart() && (await followSession())) {
+        return refresh({ quiet: true });
+      }
       return;
     }
     lastSignature = signature;
@@ -624,6 +672,10 @@ async function refresh(options) {
     }
     $("stats").textContent = parts.length + " parts | " + ready + " ready (" + MIN + "-" + MAX + ") | " + pending + " pending";
     setSync("synced " + fmtTime(new Date().toISOString()), "ok");
+    scrollToActive();
+    if (activeBarcode && !findActivePart() && (await followSession())) {
+      return refresh({ quiet: true });
+    }
   } catch (error) {
     $("stats").textContent = "Cannot reach the pipeline server.";
     setSync("offline", "bad");
@@ -637,10 +689,8 @@ if (params.get("session")) sessionId = params.get("session");
 renderSessionMeta();
 
 async function bindAndRefresh() {
-  if (!sessionId) {
-    const context = await requestContext();
-    if (context && context.ok) applyContext(context.context || {});
-  }
+  const context = await requestContext();
+  if (context && context.ok) applyContext(context.context || {});
   await refresh();
   if (!sessionId) {
     contextRetry += 1;
