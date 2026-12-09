@@ -164,6 +164,8 @@ Note the naming mismatch: source/dev uses `.venv`; the installed tree uses `venv
 | `PIPELINE_WASH_GLASS_FEATHER` | 6.0 | glass wash blend feather (px) |
 | `PIPELINE_WASH_PROP_MIN_INK` | 0.02 | printed-ink fraction to treat a bright component as a paper prop |
 | `PIPELINE_WASH_PROPS` | 1 | set `0` to disable paper-prop suppression |
+| `PIPELINE_WASH_REQUIRE_PAPER` | 1 | only rebuild the background on a neutral uniform paper backdrop; otherwise fall back to `light` and keep the real background (fixes tag-on-garment erasure) |
+| `PIPELINE_WASH_PAPER_MAX_SAT` | 30 | max median saturation for a backdrop to count as paper |
 | `PIPELINE_CLEAN_WHITE` | 250 | optional `clean` mode flat-white level |
 | `PIPELINE_TOKEN` | empty | if set, `/upload` requires `X-Pipeline-Token` |
 | `PIPELINE_STAGE_EXTERNAL` | `1` in launchers | don't run rembg locally; leave frames `queued` for the git stage bus |

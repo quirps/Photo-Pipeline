@@ -52,6 +52,12 @@ WASH_GUARD_TONE = float(os.environ.get("PIPELINE_WASH_GUARD_TONE", "18"))
 WASH_GUARD_CHROMA = float(os.environ.get("PIPELINE_WASH_GUARD_CHROMA", "12"))
 WASH_GUARD_TEXTURE = float(os.environ.get("PIPELINE_WASH_GUARD_TEXTURE", "6"))
 WASH_GUARD_MIN_AREA = float(os.environ.get("PIPELINE_WASH_GUARD_MIN_AREA", "0.004"))
+# Only rebuild the background when the shot is really a neutral, uniform paper
+# backdrop. On anything else (a tag lying on a garment, a wall, a table) washing
+# would erase product, so fall back to a gentle lightness pass that keeps the
+# real background. This is the backstop for "the remover deleted the shirt".
+WASH_REQUIRE_PAPER = os.environ.get("PIPELINE_WASH_REQUIRE_PAPER", "1") != "0"
+WASH_PAPER_MAX_SAT = float(os.environ.get("PIPELINE_WASH_PAPER_MAX_SAT", "30"))
 
 # Weak background healing (heal mode). Unlike wash, which rebuilds the whole
 # backdrop from a synthetic paper field, heal keeps the real paper and repairs
@@ -1123,13 +1129,21 @@ def _background_summary(
     p10 = float(np.percentile(values, 10))
     p90 = float(np.percentile(values, 90))
     std = float(values.std())
+    hsv = cv2.cvtColor(image, cv2.COLOR_BGR2HSV)
+    sat_values = hsv[:, :, 1][seed]
+    sat_median = float(np.median(sat_values)) if sat_values.size else 0.0
     return {
         "available": True,
         "primary_luminance": round(median, 2),
         "luminance_std": round(std, 2),
         "range": round(p90 - p10, 2),
+        "saturation_median": round(sat_median, 2),
         "coverage": round(float(seed.mean()), 6),
-        "uniform": bool(std <= 6.0 and (p90 - p10) <= 60.0),
+        # Paper is neutral and flat; a colored (saturated) or uneven surface is
+        # not a paper backdrop, so the destructive wash must not run on it.
+        "uniform": bool(
+            std <= 6.0 and (p90 - p10) <= 60.0 and sat_median <= WASH_PAPER_MAX_SAT
+        ),
     }
 
 
@@ -1965,6 +1979,24 @@ def wash_stage(
     field = field + _paper_texture(image, seed)
     background_summary = _background_summary(image, mask, seed)
     paper_uniform = bool(background_summary.get("uniform", True))
+
+    if WASH_REQUIRE_PAPER and not paper_uniform:
+        # Not a neutral paper backdrop (garment/wall/table). Rebuilding the field
+        # here is what erased the shirt around the tag, so keep the real
+        # background and just balance it with a gentle lightness pass.
+        fallback = lightness_stage(image)
+        fallback["mask_source"] = "lightness-nonpaper"
+        fallback["params"]["mode"] = "wash-skipped-nonpaper"
+        fallback["params"]["wash_skip_reason"] = (
+            "background is not uniform neutral paper (sat %.0f, std %.1f, range %.0f); "
+            "kept the real background instead of rebuilding it"
+            % (
+                background_summary.get("saturation_median", 0.0),
+                background_summary.get("luminance_std", 0.0),
+                background_summary.get("range", 0.0),
+            )
+        )
+        return fallback
 
     margin = max(2, int(round(min(height, width) * margin_pct / 100.0)))
     keep = cv2.dilate(mask, _ellipse(margin))
