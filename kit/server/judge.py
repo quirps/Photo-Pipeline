@@ -776,3 +776,117 @@ def analyze_condition_text(
             "profile": cfg["name"],
             "error": str(exc),
         }
+
+
+# ---------------------------------------------------------------------------
+# Vision stage decision: should the background be replaced at all, and which
+# regions are product that must never be erased? Used by the home stage service
+# (kit/tools/stage_service.py) before running the wash.
+# ---------------------------------------------------------------------------
+_STAGE_PROMPT = (
+    "You are a product-photo retoucher deciding whether to replace the background.\n"
+    "The target look is a clean white/grey paper backdrop for a catalog photo. Look at the image.\n"
+    'Return JSON only: {"remove_background": true|false, "reason": "short", "keep_regions": [[x0,y0,x1,y1], ...]}\n'
+    "Set remove_background = false when the background is a coloured or textured surface, a garment, a wall or a table,"
+    " or when what looks like background is actually part of the product (a hang tag on a shirt, a printed item,"
+    " a square object filling the frame, fabric around a label). Replacing it would erase product.\n"
+    "Set remove_background = true ONLY when the backdrop is a plain, uniform, neutral paper/sweep and the product is"
+    " clearly separate from it.\n"
+    "keep_regions: optional tight boxes (x0,y0,x1,y1 in 0..1, origin top-left) around product that a mask might miss"
+    " (garments, handles, straps, tags on fabric). Leave it empty if unsure.\n"
+)
+
+
+def _stage_prompt(part: str, title: str, condition: str, description: str) -> str:
+    lines = [_STAGE_PROMPT]
+    if part:
+        lines.append(f"Part: {part}")
+    if title:
+        lines.append(f"Title: {title}")
+    if condition:
+        lines.append(f"Condition: {condition}")
+    if description:
+        lines.append(f"Description: {description}")
+    return "\n".join(lines)
+
+
+def _encode_array(image: Any, quality: int = 85) -> str:
+    ok, buffer = cv2.imencode(".jpg", image, [cv2.IMWRITE_JPEG_QUALITY, quality])
+    if not ok:
+        raise JudgeError("cannot encode stage image")
+    return base64.b64encode(buffer).decode("ascii")
+
+
+def _normalize_boxes(value: Any) -> list[list[float]]:
+    out: list[list[float]] = []
+    for box in value or []:
+        if not isinstance(box, (list, tuple)) or len(box) != 4:
+            continue
+        try:
+            x0, y0, x1, y1 = (float(v) for v in box)
+        except (TypeError, ValueError):
+            continue
+        x0, x1 = sorted((max(0.0, min(1.0, x0)), max(0.0, min(1.0, x1))))
+        y0, y1 = sorted((max(0.0, min(1.0, y0)), max(0.0, min(1.0, y1))))
+        if x1 - x0 <= 0.001 or y1 - y0 <= 0.001:
+            continue
+        out.append([round(x0, 4), round(y0, 4), round(x1, 4), round(y1, 4)])
+    return out[:6]
+
+
+def decide_stage(
+    image: Any,
+    part: str = "",
+    title: str = "",
+    condition: str = "",
+    description: str = "",
+    profile: str | None = None,
+) -> dict[str, Any]:
+    """Ask a vision model whether to replace the background (and what to keep).
+
+    Returns ``{"remove": bool, "keep_regions": [[x0,y0,x1,y1], ...], "reason": ...}``.
+    When no vision profile is ready this returns ``remove=True`` (leave the
+    deterministic paper guard in charge) so behaviour is unchanged.
+    """
+    name = profile or _env("PIPELINE_STAGE_AI_PROFILE") or "openrouter"
+    cfg = profile_config(name)
+    if not cfg.get("ready"):
+        return {
+            "status": "skipped",
+            "analyzer": "none",
+            "remove": True,
+            "keep_regions": [],
+            "reason": cfg.get("reason") or "stage AI profile not ready",
+        }
+    prompt = _stage_prompt(part, title, condition, description)
+    try:
+        encoded = [_encode_array(image)]
+        if cfg["provider"] == "gemini":
+            raw, usage = _call_gemini(cfg, prompt, encoded, 30)
+        elif cfg["provider"] == "ollama":
+            raw, usage = _call_ollama(cfg, prompt, encoded, 30)
+        else:
+            raw, usage = _call_openai_compatible(cfg, prompt, encoded, 30)
+        parsed = _extract_json(raw)
+        remove = _as_bool(parsed.get("remove_background", parsed.get("remove", True)))
+        regions = _normalize_boxes(
+            parsed.get("keep_regions") or parsed.get("regions") or []
+        )
+        return {
+            "status": "ok",
+            "analyzer": cfg["name"],
+            "provider": cfg["provider"],
+            "model": cfg["model"],
+            "remove": remove,
+            "reason": str(parsed.get("reason") or "")[:240],
+            "keep_regions": regions,
+            "usage": usage,
+        }
+    except Exception as exc:  # noqa: BLE001 - never block staging on the LLM
+        return {
+            "status": "error",
+            "analyzer": "none",
+            "remove": True,
+            "keep_regions": [],
+            "reason": str(exc)[:240],
+        }

@@ -1916,6 +1916,7 @@ def wash_stage(
     feather: float | None = None,
     mask_threshold: int = 96,
     glass: bool = False,
+    protect_boxes: list[list[float]] | None = None,
 ) -> dict[str, Any]:
     """Default flow: wash blemishes away with the *same* paper background.
 
@@ -2021,6 +2022,24 @@ def wash_stage(
         # and lighting patches. Those shots are out of scope; keep the old wash.
         guard_info["enabled"] = False
         guard_info["reason"] = "background is not a uniform paper field"
+    # Optional vision-model keep regions: protect product a mask might miss.
+    protected_regions = 0
+    protected_pixels = 0
+    for box in protect_boxes or []:
+        try:
+            bx0, by0, bx1, by1 = (float(v) for v in box)
+        except (TypeError, ValueError):
+            continue
+        px0 = max(0, min(width - 1, int(round(bx0 * width))))
+        px1 = max(0, min(width, int(round(bx1 * width))))
+        py0 = max(0, min(height - 1, int(round(by0 * height))))
+        py1 = max(0, min(height, int(round(by1 * height))))
+        if px1 - px0 < 2 or py1 - py0 < 2:
+            continue
+        keep[py0:py1, px0:px1] = 255
+        protected_regions += 1
+        protected_pixels += (px1 - px0) * (py1 - py0)
+
     alpha = cv2.GaussianBlur(
         keep.astype(np.float32) / 255.0, (0, 0), max(1.0, feather)
     )
@@ -2088,6 +2107,8 @@ def wash_stage(
             float(guard_info.get("rescued_fraction", 0.0)), 6
         ),
         "wash_guard_components": int(guard_info.get("components", 0)),
+        "wash_protected_regions": int(protected_regions),
+        "wash_protected_pixels": int(protected_pixels),
     }
     checks = [
         {"name": "dimensions", "ok": True, "detail": "Keeps the original size."},

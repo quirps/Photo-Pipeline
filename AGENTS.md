@@ -166,6 +166,8 @@ Note the naming mismatch: source/dev uses `.venv`; the installed tree uses `venv
 | `PIPELINE_WASH_PROPS` | 1 | set `0` to disable paper-prop suppression |
 | `PIPELINE_WASH_REQUIRE_PAPER` | 1 | only rebuild the background on a neutral uniform paper backdrop; otherwise fall back to `light` and keep the real background (fixes tag-on-garment erasure) |
 | `PIPELINE_WASH_PAPER_MAX_SAT` | 30 | max median saturation for a backdrop to count as paper |
+| `PIPELINE_STAGE_AI` | 1 | in `stage_service.py`: vision-check whether to wash and which regions to keep |
+| `PIPELINE_STAGE_AI_PROFILE` | openrouter | judge profile for the vision check (Gemini 2.5 Lite; DeepSeek is text-only) |
 | `PIPELINE_CLEAN_WHITE` | 250 | optional `clean` mode flat-white level |
 | `PIPELINE_TOKEN` | empty | if set, `/upload` requires `X-Pipeline-Token` |
 | `PIPELINE_STAGE_EXTERNAL` | `1` in launchers | don't run rembg locally; leave frames `queued` for the git stage bus |
@@ -186,6 +188,8 @@ This PC is too slow to run the CPU-heavy rembg wash inline, and it has no Tailsc
 - `render_to_dir()` in `batch.py` is shared by the in-process queue and the worker, so output/metrics are identical. Full walkthrough: `kit\docs\offload-home.md`. Set `PIPELINE_STAGE_EXTERNAL=0` to stage locally again.
 
 **Preferred: phone-relayed staging (no git, no photos leaving the machines).** The phone can reach both PCs, so it carries each photo through the home wash: capture app → home `kit\tools\stage_service.py` (Tailscale `100.67.69.72:8789`, `--token`) returns a cleaned image → app uploads it to the main server with `prestaged=1`, which stores artifacts and marks the frame `done` (`_write_prestaged` in `app.py`) without rembg. The capture app (`kit\capture-app`, now v0.2.0) has a **Stage server** + **Stage token** setting; the two-hop upload is in `UploadQueue.attempt` → `ServerClient.stage`. The repo is PUBLIC, so do not commit customer photos. Build the APK on the home PC (this PC has no Android SDK). Full steps: `kit\docs\phone-relay.md`.
+
+**Prevention: don't erase product.** `wash_stage` only rebuilds a neutral uniform paper backdrop (`PIPELINE_WASH_REQUIRE_PAPER`, saturation check); any other scene falls back to `light` and keeps the real background. On top of that, `stage_service.py` can ask a **vision model** (`judge.decide_stage`, profile `PIPELINE_STAGE_AI_PROFILE=openrouter` → Gemini 2.5 Lite) whether removal is safe and for `keep_regions` boxes that are forced into the product mask (`wash_stage(protect_boxes=...)`). The vision call runs on the home PC (where the OpenRouter key and the wash live); if the model is unreachable the deterministic gate still protects. Setup for the home PC: `kit\docs\ai-stage-setup.md`. DeepSeek is text-only, so use OpenRouter/Gemini for the image check.
 
 ## Data flow
 

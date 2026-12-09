@@ -44,9 +44,15 @@ import numpy as np  # noqa: E402
 from fastapi import FastAPI, File, Form, Header, UploadFile  # noqa: E402
 from fastapi.responses import JSONResponse  # noqa: E402
 
-VERSION = "0.1.0"
+VERSION = "0.2.0"
 TOKEN = ""
 MODES = ("wash", "light", "glass", "clean")
+# Vision check: decide whether the background should be replaced at all, and
+# which regions are product that must be kept. Runs on this (home) PC where the
+# OpenRouter/Gemini (or other vision) key lives. Best-effort: if the model isn't
+# reachable the deterministic paper gate in stage.py still protects product.
+AI_ENABLED = os.environ.get("PIPELINE_STAGE_AI", "1") != "0"
+AI_PROFILE = os.environ.get("PIPELINE_STAGE_AI_PROFILE", "openrouter")
 
 app = FastAPI(title="Photo Pipeline Stage Service", version=VERSION)
 
@@ -57,12 +63,18 @@ def _require_token(header_token: str | None) -> bool:
     return (header_token or "").strip() == TOKEN
 
 
-def _run_stage(image: np.ndarray, mode: str, glass: bool, fast: bool) -> dict[str, Any]:
+def _run_stage(
+    image: np.ndarray,
+    mode: str,
+    glass: bool,
+    fast: bool,
+    protect_boxes: list[list[float]] | None = None,
+) -> dict[str, Any]:
     from stage import clean_stage, glass_stage, lightness_stage, stage_image, wash_stage
 
     requested = mode if mode in MODES else "wash"
     if requested == "wash":
-        return wash_stage(image, glass=glass)
+        return wash_stage(image, glass=glass, protect_boxes=protect_boxes)
     if requested == "glass":
         return glass_stage(image)
     if requested == "clean":
@@ -74,7 +86,12 @@ def _run_stage(image: np.ndarray, mode: str, glass: bool, fast: bool) -> dict[st
 
 @app.get("/health")
 def health() -> dict[str, Any]:
-    return {"ok": True, "version": VERSION, "modes": list(MODES)}
+    return {
+        "ok": True,
+        "version": VERSION,
+        "modes": list(MODES),
+        "ai": {"enabled": AI_ENABLED, "profile": AI_PROFILE},
+    }
 
 
 @app.post("/stage")
@@ -83,6 +100,10 @@ async def stage(
     mode: str = Form("wash"),
     glass: int = Form(0),
     fast: int = Form(1),
+    part: str = Form(""),
+    title: str = Form(""),
+    condition: str = Form(""),
+    description: str = Form(""),
     x_stage_token: str | None = Header(default=None, alias="X-Stage-Token"),
 ):
     if not _require_token(x_stage_token):
@@ -104,8 +125,40 @@ async def stage(
             interpolation=cv2.INTER_AREA,
         )
 
+    requested = mode if mode in MODES else "wash"
+    ai = None
+    protect_boxes = None
+    if AI_ENABLED and requested in ("wash", "glass"):
+        try:
+            from judge import decide_stage
+
+            ai = decide_stage(
+                image,
+                part=part,
+                title=title,
+                condition=condition,
+                description=description,
+                profile=AI_PROFILE,
+            )
+        except Exception as exc:  # noqa: BLE001 - never block staging on the LLM
+            ai = {"status": "error", "remove": True, "keep_regions": [], "reason": str(exc)[:200]}
+        if ai.get("status") == "ok":
+            if not ai.get("remove", True):
+                # Vision says the "background" is product (e.g. a tag on a
+                # shirt): keep the real background instead of replacing it.
+                requested = "light"
+            else:
+                protect_boxes = ai.get("keep_regions") or None
+        print(
+            f"[stage-service] ai={ai.get('status')} remove={ai.get('remove')} "
+            f"regions={len(ai.get('keep_regions') or [])} reason={str(ai.get('reason') or '')[:60]}",
+            flush=True,
+        )
+
     try:
-        result = _run_stage(image, mode, bool(glass), bool(fast))
+        result = _run_stage(
+            image, requested, bool(glass), bool(fast), protect_boxes=protect_boxes
+        )
     except Exception as exc:  # noqa: BLE001 - report cause to caller
         return JSONResponse({"error": f"stage failed: {exc}"}, status_code=500)
 
@@ -113,27 +166,40 @@ async def stage(
     ok, encoded = cv2.imencode(".png", cleaned)
     if not ok:
         return JSONResponse({"error": "could not encode result"}, status_code=500)
-    mode_name = "glass" if glass else (mode if mode in ("wash", "clean") else "light")
+    if requested == "glass":
+        mode_name = "glass"
+    elif requested in ("wash", "clean"):
+        mode_name = requested
+    else:
+        mode_name = "light"
     return {
         "mode": mode_name,
         "mask_source": result.get("mask_source", ""),
         "metrics": result.get("metrics", {}),
+        "params": result.get("params", {}),
         "rule": result.get("rule", {}),
+        "ai": ai,
         "image": base64.b64encode(encoded.tobytes()).decode("ascii"),
     }
 
 
 def main(argv: list[str] | None = None) -> int:
-    global TOKEN
+    global TOKEN, AI_ENABLED
     ap = argparse.ArgumentParser(description="HTTP background-removal stage service")
     ap.add_argument("--host", default="0.0.0.0")
     ap.add_argument("--port", type=int, default=8789)
     ap.add_argument("--token", default=os.environ.get("STAGE_TOKEN", ""))
+    ap.add_argument("--no-ai", action="store_true", help="disable the vision keep/wash check")
     args = ap.parse_args(argv)
     TOKEN = args.token.strip()
+    if args.no_ai:
+        AI_ENABLED = False
     import uvicorn
 
-    print(f"[stage-service] http://{args.host}:{args.port}/  token={'set' if TOKEN else 'NONE'}")
+    print(
+        f"[stage-service] http://{args.host}:{args.port}/  token={'set' if TOKEN else 'NONE'} "
+        f"ai={'on (' + AI_PROFILE + ')' if AI_ENABLED else 'off'}"
+    )
     uvicorn.run(app, host=args.host, port=args.port, log_level="info")
     return 0
 
