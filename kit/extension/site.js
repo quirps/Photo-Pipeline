@@ -215,14 +215,16 @@
       sy = event.clientY;
       ox = rect.left;
       oy = rect.top;
-      try { handle.setPointerCapture(event.pointerId); } catch (_) {}
     });
     handle.addEventListener("pointermove", (event) => {
       if (!dragging) return;
       const dx = event.clientX - sx;
       const dy = event.clientY - sy;
       if (!moved && Math.abs(dx) + Math.abs(dy) > 4) {
+        // Capture only once a real drag starts, so plain clicks (e.g. the
+        // minimize button) are not retargeted away from their own handler.
         moved = true;
+        try { handle.setPointerCapture(event.pointerId); } catch (_) {}
         host.style.left = ox + "px";
         host.style.top = oy + "px";
         host.style.right = "auto";
@@ -239,7 +241,11 @@
         dragJustEnded = true;
         setTimeout(() => { dragJustEnded = false; }, 0);
       }
-      try { handle.releasePointerCapture(event.pointerId); } catch (_) {}
+      try {
+        if (handle.hasPointerCapture && handle.hasPointerCapture(event.pointerId)) {
+          handle.releasePointerCapture(event.pointerId);
+        }
+      } catch (_) {}
     };
     handle.addEventListener("pointerup", finish);
     handle.addEventListener("pointercancel", finish);
@@ -248,10 +254,13 @@
   makeDraggable($("head"));
 
   $("fab").addEventListener("click", () => { if (!dragJustEnded) setDock(true); });
-  $("min").addEventListener("click", () => setDock(false));
+  $("min").addEventListener("pointerdown", (event) => event.stopPropagation());
+  $("min").addEventListener("click", (event) => {
+    event.stopPropagation();
+    setDock(false);
+  });
   $("head").addEventListener("click", (event) => {
-    if (dragJustEnded) return;
-    if (event.target === $("min")) return;
+    if (dragJustEnded || event.target === $("min")) return;
     setDock(true);
   });
 
