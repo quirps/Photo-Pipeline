@@ -20,6 +20,7 @@ import java.net.URL
  */
 object AppUpdater {
     private const val APK_PATH = "/capture-app.apk"
+    const val DEFAULT_UPDATE_URL = "http://100.67.69.72:8787/capture-app.apk"
 
     fun currentVersionCode(context: Context): Int = try {
         val info = context.packageManager.getPackageInfo(context.packageName, 0)
@@ -54,32 +55,41 @@ object AppUpdater {
         }
 
         val prefs = app.getSharedPreferences("capture", Context.MODE_PRIVATE)
-        val base = (prefs.getString("server", DiagUploader.DEFAULT_SERVER)
+        val configured = (prefs.getString("update_url", "") ?: "").trim()
+        val serverBase = (prefs.getString("server", DiagUploader.DEFAULT_SERVER)
             ?: DiagUploader.DEFAULT_SERVER).trim().trimEnd('/')
-        val url = base + APK_PATH
+        val candidates = LinkedHashSet<String>()
+        candidates.add(configured.ifBlank { DEFAULT_UPDATE_URL })
+        if (serverBase.isNotBlank()) candidates.add(serverBase + APK_PATH)
         status("Checking for update...")
 
         Thread {
-            val result = try {
-                val file = File(app.cacheDir, "capture-app-update.apk")
-                download(url, file)
-                val remote = app.packageManager.getPackageArchiveInfo(file.absolutePath, 0)
-                if (remote == null) {
-                    "Update failed: downloaded file is not a valid APK"
-                } else if (remote.packageName != app.packageName) {
-                    "Update failed: server APK is ${remote.packageName}, not ${app.packageName}"
-                } else {
-                    val remoteCode = if (Build.VERSION.SDK_INT >= 28)
-                        remote.longVersionCode.toInt() else remote.versionCode
-                    if (remoteCode <= currentVersionCode(app)) {
-                        "Already up to date (v${currentVersionName(app)})"
-                    } else {
-                        install(app, file)
-                        "Installing update v${remote.versionName ?: remoteCode} ($remoteCode)"
+            val file = File(app.cacheDir, "capture-app-update.apk")
+            var result = "Update failed: no download URL"
+            for (url in candidates) {
+                result = try {
+                    download(url, file)
+                    val remote = app.packageManager.getPackageArchiveInfo(file.absolutePath, 0)
+                    when {
+                        remote == null ->
+                            "Update failed: downloaded file is not a valid APK ($url)"
+                        remote.packageName != app.packageName ->
+                            "Update failed: server APK is ${remote.packageName}, not ${app.packageName} ($url)"
+                        else -> {
+                            val remoteCode = if (Build.VERSION.SDK_INT >= 28)
+                                remote.longVersionCode.toInt() else remote.versionCode
+                            if (remoteCode <= currentVersionCode(app)) {
+                                "Already up to date (v${currentVersionName(app)})"
+                            } else {
+                                install(app, file)
+                                "Installing update v${remote.versionName ?: remoteCode} ($remoteCode)"
+                            }
+                        }
                     }
+                } catch (e: Exception) {
+                    "Update failed: ${e.message} ($url)"
                 }
-            } catch (e: Exception) {
-                "Update failed: ${e.message} ($url)"
+                if (!result.startsWith("Update failed")) break
             }
             AppLog.i("update", result)
             activity.runOnUiThread { status(result) }
