@@ -819,6 +819,35 @@ def restage_frame(barcode: str, frame_id: str):
     return {**result, "status": "queued"}
 
 
+@app.post("/api/items/{barcode}/frames/{frame_id}/stage-done")
+def import_stage_done(
+    barcode: str, frame_id: str, payload: dict[str, Any] | None = Body(default=None)
+):
+    """Record a stage result produced off-machine.
+
+    The git-relayed worker (kit/tools/stage_bus.py) copies artifacts into
+    ``cleanup/<stageId>/`` and then calls this endpoint with the finished stage
+    dict so the frame flips to ``done`` without this server running rembg.
+    """
+    body = payload or {}
+    stage = body.get("stage")
+    if not isinstance(stage, dict) or not stage.get("id"):
+        return JSONResponse({"error": "stage payload with id required"}, status_code=422)
+    stage = dict(stage)
+    stage.setdefault("status", "done")
+    if stage.get("status") == "done":
+        directory = (CLEANUP_ROOT / str(stage["id"])).resolve()
+        if directory.parent != CLEANUP_ROOT or not directory.is_dir():
+            return JSONResponse(
+                {"error": "staged artifacts missing; copy them into cleanup/<id>/ first"},
+                status_code=409,
+            )
+    frame = STORE.update_frame(barcode, frame_id, stage=stage)
+    if frame is None:
+        return JSONResponse({"error": "unknown frame"}, status_code=404)
+    return {"barcode": barcode, "frameId": frame_id, "stage": frame.get("stage")}
+
+
 @app.post("/api/items/{barcode}/glass")
 def set_item_glass(barcode: str, payload: dict[str, Any] | None = Body(default=None)):
     body = payload or {}

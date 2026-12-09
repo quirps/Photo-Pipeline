@@ -166,10 +166,22 @@ Note the naming mismatch: source/dev uses `.venv`; the installed tree uses `venv
 | `PIPELINE_WASH_PROPS` | 1 | set `0` to disable paper-prop suppression |
 | `PIPELINE_CLEAN_WHITE` | 250 | optional `clean` mode flat-white level |
 | `PIPELINE_TOKEN` | empty | if set, `/upload` requires `X-Pipeline-Token` |
+| `PIPELINE_STAGE_EXTERNAL` | `1` in launchers | don't run rembg locally; leave frames `queued` for the git stage bus |
+| `PIPELINE_STAGEBUS` | `<repo>\stagebus` | git transport dir for `kit\tools\stage_bus.py` |
 | `PIPELINE_JUDGE_PROFILE` / `_PROVIDER` | first ready profile | default judge |
 | `PIPELINE_GEMINI_*`, `PIPELINE_DEEPSEEK_*`, `PIPELINE_OPENROUTER_*`, `PIPELINE_OLLAMA_*`, `PIPELINE_OPENAI_*` | — | judge models/URLs/keys |
 
 Important: `server\app.py:21-29` computes storage/data/cleanup defaults from its own directory. The installed launchers override them to the **install root** via env. If you start uvicorn manually from `...\PhotoPipeline\server` without those env vars, it uses `server\storage` and `server\data` instead — that is how the stray files in the installed `server\storage` / `server\data` likely appeared.
+
+## Offloading the rembg wash to a second PC (git relay)
+
+This PC is too slow to run the CPU-heavy rembg wash inline, and it has no Tailscale to reach the home PC (`100.67.69.72`); the two PCs only share git. So staging is **asynchronous over git**:
+
+- Launchers set `PIPELINE_STAGE_EXTERNAL=1`, so the server never runs rembg; uploads stay `queued`.
+- `kit\tools\stage_bus.py export` copies queued frames into `stagebus\in\<stageId>\` (job.json + raw jpg). Push.
+- Home PC (Windows, has the kit venv + rembg): pull, `stage_bus.py worker --push` runs the wash and writes `stagebus\out\<stageId>\`.
+- This PC: pull, `stage_bus.py import` copies artifacts into `cleanup\<stageId>\` and flips frames to `done` via `POST /api/items/{barcode}/frames/{frameId}/stage-done` (falls back to a direct `items.json` write if the server is down).
+- `render_to_dir()` in `batch.py` is shared by the in-process queue and the worker, so output/metrics are identical. Full walkthrough: `kit\docs\offload-home.md`. Set `PIPELINE_STAGE_EXTERNAL=0` to stage locally again.
 
 ## Data flow
 

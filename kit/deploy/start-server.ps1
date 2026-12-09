@@ -9,6 +9,9 @@ try {
     }
     $env:PIPELINE_STORAGE = Join-Path $Install "storage"
     $env:PIPELINE_CLEANUP_ROOT = Join-Path $Install "cleanup"
+    # Offload the rembg wash to the home PC via git (kit/tools/stage_bus.py).
+    # Set to "0" to stage locally again. See kit/docs/offload-home.md.
+    $env:PIPELINE_STAGE_EXTERNAL = "1"
     $env:PORT = "8787"
     Set-Location (Join-Path $Install "server")
     "[$(Get-Date -Format o)] starting server on port $env:PORT" | Out-File -Append -Encoding utf8 $Log

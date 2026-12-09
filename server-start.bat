@@ -16,6 +16,8 @@ if not exist "%PYTHON%" (
 
 set "PIPELINE_STORAGE=%INSTALL%\storage"
 set "PIPELINE_CLEANUP_ROOT=%INSTALL%\cleanup"
+rem Offload rembg wash to the home PC via git (kit/tools/stage_bus.py). Set to 0 to stage locally.
+set "PIPELINE_STAGE_EXTERNAL=1"
 set "PORT=8787"
 
 if not exist "%INSTALL%\server" (
