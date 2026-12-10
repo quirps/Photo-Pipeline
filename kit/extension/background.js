@@ -674,6 +674,10 @@ async function injectMatchingTabs() {
 
 chrome.runtime.onInstalled.addListener(() => { injectMatchingTabs(); });
 chrome.runtime.onStartup.addListener(() => { injectMatchingTabs(); });
+// Best effort: when the service worker (re)starts after an extension reload,
+// re-inject into open tabs so the page overlay + Sessions icon come back
+// without needing a manual page refresh.
+injectMatchingTabs().catch(() => {});
 
 function toBase64(buffer) {
   const bytes = new Uint8Array(buffer);

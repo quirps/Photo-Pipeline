@@ -702,6 +702,9 @@
   async function init() {
     if (started) return;
     started = true;
+    // Remove any stale/dead instance left after an extension reload so the
+    // Sessions icon always re-mounts fresh (no duplicate, no dead button).
+    document.querySelectorAll("[data-pp-sessions]").forEach((node) => node.remove());
     (document.body || document.documentElement).appendChild(host);
     window.__ppSessionsLoaded = true;
     console.log("[PP-sess] sessions button mounted");
