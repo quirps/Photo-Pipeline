@@ -107,6 +107,23 @@ object ServerClient {
         }
     }
 
+    /** Fetch raw bytes (e.g. a cleaned preview thumbnail). */
+    fun getBytes(base: String, path: String, token: String = ""): ByteArray {
+        val connection = URL(normalize(base) + path).openConnection() as HttpURLConnection
+        try {
+            connection.requestMethod = "GET"
+            connection.connectTimeout = 5000
+            connection.readTimeout = 15000
+            connection.setRequestProperty("Accept", "image/jpeg,image/png,*/*")
+            if (token.isNotBlank()) connection.setRequestProperty("X-Pipeline-Token", token)
+            val code = connection.responseCode
+            if (code !in 200..299) throw IOException("HTTP $code")
+            return connection.inputStream.use { it.readBytes() }
+        } finally {
+            connection.disconnect()
+        }
+    }
+
     fun postJson(
         base: String,
         path: String,
