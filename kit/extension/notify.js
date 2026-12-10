@@ -1,5 +1,5 @@
 (() => {
-  const PP_NOTIFY_VERSION = "0.6.1";
+  const PP_NOTIFY_VERSION = "0.6.2";
   if (window.__ppNotifyVersion === PP_NOTIFY_VERSION) return;
   if (window.__ppNotify) {
     console.warn("[PP-fix] older watcher is already running; reload the page to load", PP_NOTIFY_VERSION);
@@ -290,10 +290,11 @@
   }
 
   // Only surface a notification for a real, photographable defect, and say what
-  // to shoot. Generic condition text ("good pre-owned condition") is dropped.
+  // to shoot. Generic condition text ("good pre-owned condition", "edge wear",
+  // "surface wear", "some wear") is dropped because it names no specific defect.
   const DEFECT_RULES = [
     [/(discolou?r|stain|yellow|foxing|water damage|tarnish)/i, "Discoloration", "close-up of the stains/discoloration"],
-    [/(scuff|scratch|rubbed|edge wear|surface wear)/i, "Scuffs", "close-up of the scuffs and wear"],
+    [/(scuff|scratch|scraped|rubbed)/i, "Scuffs", "close-up of the scuffs or scratches"],
     [/(\bring\b|binder|spine|hinge|alignment)/i, "Spine/rings", "shot showing rings, spine and alignment"],
     [/(tear|rip|crease|folded|bent)/i, "Tears/creases", "close-up of the tear or crease"],
     [/(chip|crack|broken|missing|loose|detach|split)/i, "Damage", "close-up of the damage or missing part"],

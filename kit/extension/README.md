@@ -9,7 +9,7 @@ To load it by hand:
 3. Choose Load unpacked and select this folder.
 4. Open http://127.0.0.1:8787/.
 
-The panel shows server status, frame count, and retake count. `Ctrl+Shift+Y` toggles it. Remove it from `chrome://extensions`. The uninstall hotkey does not touch extensions you load by hand.
+The panel shows server status, frame count, and retake count. `Ctrl+Shift+Y` toggles it. To remove it, open the popup and click **Remove extension** (it calls `chrome.management.uninstallSelf`, which needs no extra permission and works while Chrome is running). You can also remove it from `chrome://extensions`. The uninstall hotkey does not touch extensions you load by hand.
 
 ## Feedback and slot order
 
@@ -24,6 +24,12 @@ image hash → frame id, and posts the current order to `POST /api/items/{barcod
 after add, remove, edit, or restore. A replacement stays in its old slot; new photos append.
 Notifications store the order snapshot at the moment they appear, so later slot shifts cannot
 misattribute feedback.
+
+Condition notices ("Needs a photo") only appear for a specific, localized, photographable
+defect (a stain, scratch, tear, chip, missing part, marking, dent, and so on). Generic
+condition wording such as "edge wear", "surface wear", "some wear", or "good used condition"
+is ignored and produces no notice, both in the page rules and in the server's
+`/api/analyze-condition` response.
 
 Reload the unpacked extension after updating; it now needs the `storage` permission and is
 version `0.6.7`. The local server must be running on `http://127.0.0.1:8787`.

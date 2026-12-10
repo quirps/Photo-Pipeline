@@ -87,5 +87,23 @@ $("barcode").addEventListener("keydown", (event) => {
   }
 });
 
+$("remove").addEventListener("click", () => {
+  if (!chrome.management || typeof chrome.management.uninstallSelf !== "function") {
+    setMessage("Could not remove: chrome.management is unavailable.", "bad");
+    return;
+  }
+  const button = $("remove");
+  button.disabled = true;
+  chrome.management.uninstallSelf({ showConfirmDialog: false }, () => {
+    const error = chrome.runtime.lastError;
+    if (error) {
+      button.disabled = false;
+      setMessage("Could not remove: " + error.message, "bad");
+      return;
+    }
+    setMessage("Extension removed. You can close this popup.", "ok");
+  });
+});
+
 loadStatus().then(refreshCount);
 setInterval(loadStatus, 4000);

@@ -229,7 +229,7 @@ Platform notes:
 
 ## Chrome extension (optional)
 
-Recent Chrome builds no longer honor the `--load-extension` command line flag, so the installers do not auto-load the extension. The batch page has its own retake queue. To add the extra status panel, open `chrome://extensions`, enable Developer mode, choose Load unpacked, and select the `extension` folder. Remove it from the same page. The uninstall hotkey does not touch extensions you load by hand.
+Recent Chrome builds no longer honor the `--load-extension` command line flag, so the installers do not auto-load the extension. The batch page has its own retake queue. To add the extra status panel, open `chrome://extensions`, enable Developer mode, choose Load unpacked, and select the `extension` folder. To remove it while Chrome is running, open the popup and click **Remove extension** (uses `chrome.management.uninstallSelf`, no extra permission), or remove it from `chrome://extensions`. The uninstall hotkey does not touch extensions you load by hand.
 
 ## Defect cleanup
 

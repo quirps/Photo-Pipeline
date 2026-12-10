@@ -597,7 +597,7 @@ def judge_profiles(item_dir: str | Path, profiles: list[str]) -> dict[str, dict[
 
 CONDITION_RULES = (
     (r"discolou?r|stain|yellow|foxing|water damage|tarnish", "Discoloration/stains", "Close-up of the discoloration or stains"),
-    (r"scuff|scratch|rubbed|edge wear|surface wear|worn", "Surface scuffs/wear", "Close-up of the scuffs and edge wear"),
+    (r"scuff|scratch|scraped|rubbed", "Scuffs/scratches", "Close-up of the scuffs or scratches"),
     (r"ring|binder|spine|hinge|lined up|alignment", "Ring/spine alignment", "Photo showing the rings, spine, and alignment"),
     (r"tear|rip|crease|folded|bent", "Tears/creases", "Close-up of the tears or creases"),
     (r"chip|crack|broken|missing|loose|detach|split", "Damage/missing parts", "Close-up of the damage or missing part"),
@@ -605,6 +605,40 @@ CONDITION_RULES = (
     (r"writ|ink|pencil|mark|sticker|residue|label", "Markings/labels", "Close-up of the markings, labels, or residue"),
     (r"dent|ding|crush|puncture", "Dents", "Close-up of the dent or puncture"),
 )
+
+# Generic condition wording ("edge wear", "some wear", "signs of use", "good used
+# condition") is NOT specific enough to justify a photo. Only keep a need when it
+# names a concrete, localized, photographable defect.
+_GENERIC_WEAR_RE = re.compile(
+    r"\b(wear|worn|wearing|wear\s*(?:and|&)\s*tear|signs?\s+of\s+(?:use|wear)|"
+    r"used|pre-?owned|age[- ]?appropriate)\b",
+    re.IGNORECASE,
+)
+_SPECIFIC_DEFECT_RE = re.compile(
+    r"(scuff|scratch|scraped|stain|discolou?r|water\s*damage|foxing|tarnish|"
+    r"tear|\brip\b|\brips?\b|creased?|folded|bent|"
+    r"chip|chipped|crack(?:ed)?|broken|missing|loose|detach(?:ed)?|\bsplit\b|"
+    r"dent|ding|crush|puncture|fad(?:ed|ing)?|sun[- ]?fad|bleach(?:ed|ing)?|"
+    r"writ(?:ing|ten)?|\bink\b|pencil|marker|marking|sticker|residue|label|"
+    r"\brings?\b|binder|spine|hinge|misalign|alignment)",
+    re.IGNORECASE,
+)
+
+
+def _is_generic_wear(text: str) -> bool:
+    if not _GENERIC_WEAR_RE.search(text):
+        return False
+    return not _SPECIFIC_DEFECT_RE.search(text)
+
+
+def _strip_generic_wear(needs: list[dict[str, str]]) -> list[dict[str, str]]:
+    kept: list[dict[str, str]] = []
+    for need in needs or []:
+        text = " ".join(str(need.get(key) or "") for key in ("label", "prompt"))
+        if _is_generic_wear(text):
+            continue
+        kept.append(need)
+    return kept
 
 
 def _condition_rules(text: str) -> list[dict[str, str]]:
@@ -616,7 +650,7 @@ def _condition_rules(text: str) -> list[dict[str, str]]:
         if re.search(pattern, text, re.IGNORECASE):
             seen.add(label)
             found.append({"label": label, "prompt": prompt})
-    return found[:5]
+    return _strip_generic_wear(found)[:5]
 
 
 def _condition_prompt(part: str, title: str, condition: str, description: str) -> str:
@@ -624,12 +658,16 @@ def _condition_prompt(part: str, title: str, condition: str, description: str) -
         "You help a product photographer decide which extra photos to take for an item, "
         "based on its condition description.\n"
         'Return JSON only: {"needs":[{"label":"short issue","prompt":"what to photograph"}]}.\n'
-        "Include only visible, imagable defects or conditions worth documenting: discoloration, "
-        "stains, scuffs, scratches, chips, cracks, tears, creases, missing/broken/loose parts, "
-        "fading, markings, alignment issues, dents, heavy wear.\n"
-        "Ignore general statements like 'good pre-owned condition' unless a specific visible issue "
-        "is named. Ignore smells or anything that cannot be photographed.\n"
-        "Keep 1-5 needs. If nothing specific is worth photographing, return {\"needs\":[]}.\n\n"
+        "Include ONLY specific, localized, photographable defects: discoloration, stains, "
+        "scuffs, scratches, chips, cracks, tears, creases, missing/broken/loose parts, "
+        "fading, markings, alignment issues, dents, punctures.\n"
+        "Do NOT include generic condition wording: wear, worn, 'edge/surface wear', "
+        "'signs of use', 'good used condition', 'pre-owned', 'age-appropriate'. "
+        "Each need must say WHERE the defect is and what it is (for example "
+        "'scratch on the left edge', 'stain on the cover').\n"
+        "If the condition only says the item is used or shows wear with no specific "
+        "defect, return {\"needs\":[]}. Ignore smells or anything that cannot be photographed.\n"
+        "Keep 1-5 needs.\n\n"
         f"Part: {part}\nTitle: {title}\nCondition: {condition}\nDescription: {description}\n"
     )
 
@@ -754,7 +792,7 @@ def analyze_condition_text(
         else:
             raw, usage = _call_text_openai(cfg, prompt, 30)
         parsed = _extract_json(raw)
-        needs = _normalize_condition(parsed)
+        needs = _strip_generic_wear(_normalize_condition(parsed))
         if not needs:
             needs = rules
         return {
