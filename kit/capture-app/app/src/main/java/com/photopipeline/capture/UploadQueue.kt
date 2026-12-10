@@ -35,6 +35,15 @@ class UploadQueue(context: Context, private val listener: Listener) {
         val lastServerMs: Long
     )
 
+    /** One queued photo as shown in the Status screen. */
+    data class Item(
+        val id: String,
+        val barcode: String,
+        val attempts: Int,
+        val lastError: String,
+        val permanent: Boolean
+    )
+
     private data class Entry(
         val id: String,
         val file: String,
@@ -122,6 +131,48 @@ class UploadQueue(context: Context, private val listener: Listener) {
         notifyChanged()
     }
 
+    /** Photos currently waiting or failed, for the Status screen. */
+    fun snapshot(): List<Item> = synchronized(lock) {
+        entries.map {
+            Item(
+                id = it.id,
+                barcode = it.barcode,
+                attempts = it.attempts,
+                lastError = it.lastError ?: "",
+                permanent = it.permanent
+            )
+        }
+    }
+
+    /** Drop one queued photo and its file. Returns true if it was present. */
+    fun cancel(id: String): Boolean {
+        val found = synchronized(lock) {
+            val present = entries.any { it.id == id }
+            if (present) {
+                entries.removeAll { it.id == id }
+                persistLocked()
+            }
+            present
+        }
+        File(dir, "$id.jpg").delete()
+        if (found) notifyChanged()
+        return found
+    }
+
+    /** Reset retry state for one photo and try it again immediately. */
+    fun retry(id: String) {
+        val entry = synchronized(lock) {
+            entries.firstOrNull { it.id == id }?.also {
+                it.attempts = 0
+                it.lastError = null
+                it.permanent = false
+                persistLocked()
+            }
+        } ?: return
+        schedule(entry)
+        notifyChanged()
+    }
+
     fun shutdown() {
         closed = true
         workers.shutdownNow()
@@ -143,6 +194,33 @@ class UploadQueue(context: Context, private val listener: Listener) {
         val text = error.message ?: return false
         val code = Regex("HTTP (\\d{3})").find(text)?.groupValues?.get(1)?.toIntOrNull() ?: return false
         return code == 400 || code == 401 || code == 403 || code == 404 || code == 409 || code == 422
+    }
+
+    /** Record a permanently failed upload on the server so it is not a mystery. */
+    private fun logToServer(entry: Entry, message: String) {
+        if (entry.server.isBlank()) return
+        val attempts = entry.attempts
+        try {
+            retry.schedule({
+                try {
+                    ServerClient.postJson(
+                        base = entry.server,
+                        path = "/api/log",
+                        token = entry.token,
+                        body = JSONObject()
+                            .put("stage", "capture")
+                            .put("event", "upload-failed")
+                            .put("level", "error")
+                            .put("barcode", entry.barcode)
+                            .put("uploadId", entry.id)
+                            .put("attempts", attempts)
+                            .put("error", message.take(400))
+                    )
+                } catch (_: Exception) {
+                }
+            }, 0, TimeUnit.SECONDS)
+        } catch (_: Exception) {
+        }
     }
 
     private fun attempt(entry: Entry) {
@@ -239,31 +317,34 @@ class UploadQueue(context: Context, private val listener: Listener) {
         } catch (error: Exception) {
             val message = error.message ?: error.javaClass.simpleName
             val clientError = isPermanent(error)
-            var removed = false
+            var permanent = false
             synchronized(lock) {
                 entry.attempts += 1
                 entry.lastError = message
-                val giveUp = clientError || entry.attempts >= MAX_ATTEMPTS
-                if (giveUp) {
-                    // Fail and remove the photo after the retry budget is spent
-                    // (or on a client error that retrying cannot fix). This keeps
-                    // the queue draining instead of looping on a dead endpoint.
-                    entries.removeAll { it.id == entry.id }
-                    removed = true
+                // Never delete a photo we failed to upload. After the retry
+                // budget (or a client error retrying cannot fix) stop retrying
+                // but keep it in the queue so the Status screen shows the exact
+                // error; the operator can Retry or Cancel it by hand.
+                if (clientError || entry.attempts >= MAX_ATTEMPTS) {
+                    entry.permanent = true
+                    permanent = true
                 }
                 persistLocked()
             }
-            if (removed) file.delete()
+            if (permanent) {
+                AppLog.e("upload", "gave up on ${entry.barcode.ifBlank { entry.id }}: $message")
+                logToServer(entry, message)
+            }
             main.post {
                 val text = when {
-                    removed && clientError -> "Dropped (will not retry): $message"
-                    removed -> "Dropped after ${entry.attempts} failed upload(s): $message"
+                    permanent && clientError -> "Upload stopped (will not retry): $message"
+                    permanent -> "Upload failed ${entry.attempts}× — kept in Status to Retry/Remove: $message"
                     else -> "Upload retry ${entry.attempts}/$MAX_ATTEMPTS: $message"
                 }
                 listener.onUploadFailed(text)
                 listener.onQueueChanged(state())
             }
-            if (!removed) {
+            if (!permanent) {
                 val delay = min(30L, 1L shl min(entry.attempts, 5))
                 retry.schedule(
                     { schedule(entry) },
@@ -446,6 +527,82 @@ class UploadQueue(context: Context, private val listener: Listener) {
             dir.listFiles()?.forEach { it.delete() }
             indexFile(context).delete()
             return count
+        }
+
+        /** Photos waiting/failed on the phone, whether or not the camera is open. */
+        fun queueItems(context: Context): List<Item> {
+            active?.let { return it.snapshot() }
+            val array = readIndex(context).optJSONArray("entries") ?: return emptyList()
+            val out = ArrayList<Item>()
+            for (i in 0 until array.length()) {
+                val item = array.optJSONObject(i) ?: continue
+                val id = item.optString("id")
+                if (id.isBlank()) continue
+                out.add(
+                    Item(
+                        id = id,
+                        barcode = item.optString("barcode"),
+                        attempts = item.optInt("attempts"),
+                        lastError = item.optString("lastError"),
+                        permanent = item.optBoolean("permanent", false)
+                    )
+                )
+            }
+            return out
+        }
+
+        /** Cancel one queued photo by id (live queue or saved index). */
+        fun cancelQueued(context: Context, id: String): Boolean {
+            active?.let { return it.cancel(id) }
+            val image = File(File(context.filesDir, "upload-queue"), "$id.jpg")
+            val file = indexFile(context)
+            if (!file.isFile) {
+                image.delete()
+                return false
+            }
+            return try {
+                val root = JSONObject(file.readText())
+                val array = root.optJSONArray("entries") ?: return false
+                val kept = JSONArray()
+                var removed = false
+                for (i in 0 until array.length()) {
+                    val item = array.optJSONObject(i) ?: continue
+                    if (item.optString("id") == id) {
+                        removed = true
+                        continue
+                    }
+                    kept.put(item)
+                }
+                if (removed) {
+                    root.put("entries", kept)
+                    file.writeText(root.toString())
+                    image.delete()
+                }
+                removed
+            } catch (_: Exception) {
+                false
+            }
+        }
+
+        /** Reset one queued photo so it retries (now if live, else next launch). */
+        fun retryQueued(context: Context, id: String) {
+            active?.let { it.retry(id); return }
+            val file = indexFile(context)
+            if (!file.isFile) return
+            try {
+                val root = JSONObject(file.readText())
+                val array = root.optJSONArray("entries") ?: return
+                for (i in 0 until array.length()) {
+                    val item = array.optJSONObject(i) ?: continue
+                    if (item.optString("id") == id) {
+                        item.put("attempts", 0)
+                        item.put("lastError", "")
+                        item.put("permanent", false)
+                    }
+                }
+                file.writeText(root.toString())
+            } catch (_: Exception) {
+            }
         }
 
         private fun indexFile(context: Context) = File(context.filesDir, "upload-queue.json")

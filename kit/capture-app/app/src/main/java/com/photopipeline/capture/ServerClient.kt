@@ -85,6 +85,28 @@ object ServerClient {
         }
     }
 
+    fun delete(
+        base: String,
+        path: String,
+        token: String = ""
+    ): JSONObject {
+        val connection = URL(normalize(base) + path).openConnection() as HttpURLConnection
+        try {
+            connection.requestMethod = "DELETE"
+            connection.connectTimeout = 4000
+            connection.readTimeout = 8000
+            connection.setRequestProperty("Accept", "application/json")
+            if (token.isNotBlank()) connection.setRequestProperty("X-Pipeline-Token", token)
+            val code = connection.responseCode
+            val stream = if (code in 200..299) connection.inputStream else connection.errorStream
+            val body = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
+            if (code !in 200..299) throw IOException("HTTP $code: ${body.take(200)}")
+            return if (body.isBlank()) JSONObject() else JSONObject(body)
+        } finally {
+            connection.disconnect()
+        }
+    }
+
     fun postJson(
         base: String,
         path: String,

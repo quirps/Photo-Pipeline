@@ -5,39 +5,72 @@ import android.app.AlertDialog
 import android.content.Context
 import android.graphics.Color
 import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.net.Uri
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.view.ViewGroup
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import android.widget.Toast
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.Executors
 
-/** Lists every captured image across all items: incomplete first, newest on top. */
+/**
+ * Live job board. Every part is a section; every photo is its own card, whether
+ * it is still on the phone upload queue or already on the server being staged.
+ * The board polls, so status updates itself. Each photo can be retried, or
+ * cancelled/removed, and the whole phone queue can be cleared in one tap.
+ */
 class StatusActivity : Activity() {
 
     private lateinit var prefs: android.content.SharedPreferences
     private lateinit var list: LinearLayout
-    private lateinit var status: TextView
-    private lateinit var queueStatus: TextView
+    private lateinit var scroll: ScrollView
+    private lateinit var summary: TextView
+    private lateinit var queueLine: TextView
+    private lateinit var errorLine: TextView
     private val worker = Executors.newSingleThreadExecutor()
+    private val main = Handler(Looper.getMainLooper())
 
-    private class FrameRow(
+    @Volatile
+    private var loading = false
+    private var lastSignature = ""
+
+    private data class Card(
+        val key: String,
         val part: String,
         val title: String,
-        val order: Int,
-        val received: String,
-        val stageStatus: String,
-        val stageMode: String,
-        val requestedMode: String,
-        val fallback: Boolean,
-        val stageError: String,
-        val decision: String,
-        val verdict: String,
-        val completed: Boolean
+        val label: String,
+        val statusText: String,
+        val statusColor: Int,
+        val error: String,
+        val meta: String,
+        val kind: String,      // "server" | "queue"
+        val pending: Boolean,
+        val order: Int = 0,
+        val barcode: String = "",
+        val frameId: String = "",
+        val queueId: String = ""
     )
+
+    private data class Board(
+        val cards: List<Card>,
+        val summary: String,
+        val queueLine: String,
+        val signature: String
+    )
+
+    private val poll = object : Runnable {
+        override fun run() {
+            load()
+            main.postDelayed(this, POLL_MS)
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -49,40 +82,56 @@ class StatusActivity : Activity() {
         root.setPadding(dp(16), dp(18), dp(16), dp(12))
 
         val title = TextView(this)
-        title.text = "Images"
+        title.text = "Jobs"
         title.setTextColor(Color.rgb(235, 238, 245))
         title.textSize = 22f
         title.setTypeface(Typeface.DEFAULT_BOLD)
         root.addView(title)
 
         val subtitle = TextView(this)
-        subtitle.text = "Every shot, incomplete items first, newest on top"
+        subtitle.text = "Every photo on its own card, grouped by part. Live."
         subtitle.setTextColor(Color.rgb(140, 150, 165))
         subtitle.textSize = 12f
         subtitle.setPadding(0, dp(2), 0, dp(10))
         root.addView(subtitle)
 
-        val refresh = Button(this)
-        refresh.text = "Refresh"
-        refresh.textSize = 14f
-        refresh.setBackgroundColor(Color.rgb(36, 42, 54))
-        refresh.setTextColor(Color.rgb(235, 238, 245))
+        val row = LinearLayout(this)
+        row.orientation = LinearLayout.HORIZONTAL
+        val refresh = smallButton("Refresh", Color.rgb(36, 42, 54), Color.rgb(235, 238, 245))
         refresh.setOnClickListener { load() }
-        root.addView(refresh, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, dp(46)
-        ).apply { setMargins(0, 0, 0, dp(10)) })
-
-        status = TextView(this)
-        status.setTextColor(Color.rgb(150, 160, 175))
-        status.textSize = 12f
-        status.setPadding(0, 0, 0, dp(8))
-        root.addView(status)
-
-        root.addView(buildQueueBox(), LinearLayout.LayoutParams(
+        row.addView(refresh, LinearLayout.LayoutParams(0, dp(44), 1f).apply { marginEnd = dp(8) })
+        val resend = smallButton("Resend queue", Color.rgb(44, 52, 66), Color.rgb(235, 238, 245))
+        resend.setOnClickListener { resendQueue() }
+        row.addView(resend, LinearLayout.LayoutParams(0, dp(44), 1f))
+        root.addView(row, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-        ).apply { setMargins(0, 0, 0, dp(10)) })
+        ))
 
-        val scroll = ScrollView(this)
+        val clear = smallButton("Clear phone queue", Color.rgb(58, 34, 40), Color.rgb(240, 200, 205))
+        clear.setOnClickListener { confirmClearQueue() }
+        root.addView(clear, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, dp(46)
+        ).apply { setMargins(0, dp(8), 0, dp(10)) })
+
+        summary = TextView(this)
+        summary.setTextColor(Color.rgb(150, 160, 175))
+        summary.textSize = 12f
+        summary.setPadding(0, 0, 0, dp(4))
+        root.addView(summary)
+
+        queueLine = TextView(this)
+        queueLine.setTextColor(Color.rgb(180, 190, 205))
+        queueLine.textSize = 12f
+        queueLine.setPadding(0, 0, 0, dp(6))
+        root.addView(queueLine)
+
+        errorLine = TextView(this)
+        errorLine.setTextColor(Color.rgb(255, 160, 160))
+        errorLine.textSize = 12f
+        errorLine.setPadding(0, 0, 0, dp(8))
+        root.addView(errorLine)
+
+        scroll = ScrollView(this)
         list = LinearLayout(this)
         list.orientation = LinearLayout.VERTICAL
         scroll.addView(list, ViewGroup.LayoutParams(
@@ -92,250 +141,376 @@ class StatusActivity : Activity() {
             ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f
         ))
         setContentView(root)
+    }
 
-        load()
+    override fun onResume() {
+        super.onResume()
+        main.post(poll)
+    }
+
+    override fun onPause() {
+        main.removeCallbacks(poll)
+        super.onPause()
     }
 
     override fun onDestroy() {
+        main.removeCallbacksAndMessages(null)
         worker.shutdownNow()
         super.onDestroy()
     }
 
     private fun load() {
-        val server = (prefs.getString("server", DiagUploader.DEFAULT_SERVER)
-            ?: DiagUploader.DEFAULT_SERVER).trim()
+        if (loading) return
+        loading = true
+        val server = serverUrl()
         val token = prefs.getString("token", "") ?: ""
-        status.text = "Loading from $server ..."
-        refreshQueueStatus()
         worker.execute {
-            val outcome = try {
-                val json = ServerClient.getJson(server, "/api/items", token)
-                val items = json.optJSONArray("items") ?: JSONArray()
-                val rows = ArrayList<FrameRow>()
-                for (i in 0 until items.length()) {
-                    val item = items.optJSONObject(i) ?: continue
-                    val barcode = item.optString("barcode")
-                    val part = item.optString("partNumber").ifBlank { barcode }
-                    if (part.isBlank()) continue
-                    val title = item.optString("title")
-                    val completed = item.optBoolean("completed", false)
-                    val frames = item.optJSONArray("frames") ?: JSONArray()
-                    for (j in 0 until frames.length()) {
-                        val frame = frames.optJSONObject(j) ?: continue
-                        val stage = frame.optJSONObject("stage") ?: JSONObject()
-                        rows.add(
-                            FrameRow(
-                                part = part,
-                                title = title,
-                                order = frame.optInt("order", j + 1),
-                                received = frame.optString("received"),
-                                stageStatus = stage.optString("status"),
-                                stageMode = stage.optString("mode"),
-                                requestedMode = stage.optString("requestedMode"),
-                                fallback = stage.optBoolean("fallback", false),
-                                stageError = stage.optString("error"),
-                                decision = frame.optString("decision"),
-                                verdict = frame.optString("verdict"),
-                                completed = completed
-                            )
-                        )
-                    }
-                }
-                rows.sortWith(
-                    compareBy<FrameRow> { if (it.completed) 1 else 0 }
-                        .thenBy { if (it.stageStatus == "done") 1 else 0 }
-                        .thenByDescending { it.received }
-                )
-                Pair(true, rows)
+            val board = try {
+                fetchBoard(server, token)
             } catch (e: Exception) {
                 AppLog.e("status", "load failed: ${e.message}")
-                Pair(false, ArrayList<FrameRow>())
+                null
             }
             runOnUiThread {
-                if (outcome.first) render(outcome.second)
-                else status.text = "Could not reach $server. Check Server URL in Settings."
+                loading = false
+                if (board == null) {
+                    errorLine.text = "Can't reach $server. Check Server URL in Settings."
+                } else {
+                    errorLine.text = ""
+                    render(board)
+                }
             }
         }
     }
 
-    private fun buildQueueBox(): LinearLayout {
-        val box = LinearLayout(this)
-        box.orientation = LinearLayout.VERTICAL
-        val bg = android.graphics.drawable.GradientDrawable()
-        bg.cornerRadius = dp(10).toFloat()
-        bg.setColor(Color.rgb(24, 28, 36))
-        box.background = bg
-        box.setPadding(dp(12), dp(10), dp(12), dp(10))
-
-        val head = TextView(this)
-        head.text = "Phone upload queue"
-        head.setTextColor(Color.rgb(235, 238, 245))
-        head.textSize = 14f
-        head.setTypeface(Typeface.DEFAULT_BOLD)
-        box.addView(head)
-
-        queueStatus = TextView(this)
-        queueStatus.setTextColor(Color.rgb(180, 190, 205))
-        queueStatus.textSize = 12f
-        queueStatus.setPadding(0, dp(3), 0, dp(4))
-        box.addView(queueStatus)
-
-        val resend = Button(this)
-        resend.text = "Resend with current settings"
-        resend.textSize = 14f
-        resend.setBackgroundColor(Color.rgb(44, 52, 66))
-        resend.setTextColor(Color.rgb(235, 238, 245))
-        resend.setOnClickListener { resendQueue() }
-        box.addView(resend, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, dp(46)
-        ))
-
-        val delete = Button(this)
-        delete.text = "Delete queue (files too)"
-        delete.textSize = 14f
-        delete.setBackgroundColor(Color.rgb(58, 34, 40))
-        delete.setTextColor(Color.rgb(240, 200, 205))
-        delete.setOnClickListener { confirmDelete() }
-        box.addView(delete, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, dp(46)
-        ).apply { setMargins(0, dp(6), 0, 0) })
-        return box
-    }
-
-    private fun confirmDelete() {
-        val count = UploadQueue.pendingCount(this)
-        AlertDialog.Builder(this)
-            .setTitle("Delete upload queue?")
-            .setMessage("Remove $count photo(s) from the phone queue and delete their files. This cannot be undone.")
-            .setNegativeButton("Cancel", null)
-            .setPositiveButton("Delete") { _, _ ->
-                val removed = UploadQueue.deleteAll(this)
-                refreshQueueStatus()
-                status.text = "Deleted $removed photo(s) from the queue."
+    private fun fetchBoard(server: String, token: String): Board {
+        val cards = ArrayList<Card>()
+        val json = ServerClient.getJson(server, "/api/items", token)
+        val items = json.optJSONArray("items") ?: JSONArray()
+        for (i in 0 until items.length()) {
+            val item = items.optJSONObject(i) ?: continue
+            val barcode = item.optString("barcode")
+            val part = item.optString("partNumber").ifBlank { barcode }
+            if (part.isBlank()) continue
+            val title = item.optString("title")
+            val frames = item.optJSONArray("frames") ?: JSONArray()
+            for (j in 0 until frames.length()) {
+                val frame = frames.optJSONObject(j) ?: continue
+                val stage = frame.optJSONObject("stage") ?: JSONObject()
+                val status = stage.optString("status").lowercase()
+                val mode = stage.optString("mode")
+                val requested = stage.optString("requestedMode")
+                val fallback = stage.optBoolean("fallback", false)
+                val order = frame.optInt("order", j + 1)
+                val statusText = when (status) {
+                    "done" -> "Staged" +
+                        (if (mode.isNotBlank()) " · $mode" else "") +
+                        (if (requested.isNotBlank() && requested != mode) " (asked $requested)" else "") +
+                        (if (fallback) " · fallback" else "")
+                    "running" -> "Staging now…"
+                    "queued" -> "Waiting for the staging worker (queued)"
+                    "error", "failed" -> "STAGE FAILED"
+                    "" -> "Not staged yet"
+                    else -> status
+                }
+                val statusColor = when (status) {
+                    "done" -> Color.rgb(150, 220, 170)
+                    "running" -> Color.rgb(150, 200, 255)
+                    "queued", "" -> Color.rgb(240, 190, 110)
+                    "error", "failed" -> Color.rgb(255, 150, 150)
+                    else -> Color.rgb(180, 190, 205)
+                }
+                val metaParts = ArrayList<String>()
+                if (frame.optString("verdict").isNotBlank()) metaParts.add("verdict " + frame.optString("verdict"))
+                if (frame.optString("decision").isNotBlank()) metaParts.add("decision " + frame.optString("decision"))
+                if (frame.optString("received").isNotBlank()) metaParts.add(frame.optString("received"))
+                val frameId = frame.optString("frameId")
+                cards.add(
+                    Card(
+                        key = "srv|$barcode|$frameId",
+                        part = part,
+                        title = title,
+                        label = "Photo $order",
+                        statusText = statusText,
+                        statusColor = statusColor,
+                        error = stage.optString("error"),
+                        meta = metaParts.joinToString(" · "),
+                        kind = "server",
+                        pending = status != "done",
+                        order = order,
+                        barcode = barcode,
+                        frameId = frameId
+                    )
+                )
             }
-            .show()
-    }
+        }
+        // Photos still on the phone (never uploaded, or failed) get their own cards.
+        for (item in UploadQueue.queueItems(this)) {
+            val part = item.barcode.ifBlank { "(no part)" }
+            val statusText = when {
+                item.permanent -> "Upload FAILED — will not retry"
+                item.attempts > 0 -> "Upload retrying (attempt ${item.attempts})"
+                else -> "On phone — waiting to upload"
+            }
+            val statusColor = when {
+                item.permanent -> Color.rgb(255, 150, 150)
+                item.attempts > 0 -> Color.rgb(240, 190, 110)
+                else -> Color.rgb(180, 190, 205)
+            }
+            cards.add(
+                Card(
+                    key = "q|${item.id}",
+                    part = part,
+                    title = "",
+                    label = "Queued photo · " + item.id.take(6),
+                    statusText = statusText,
+                    statusColor = statusColor,
+                    error = item.lastError,
+                    meta = if (item.attempts > 0) "${item.attempts} failed attempt(s)" else "",
+                    kind = "queue",
+                    pending = true,
+                    barcode = item.barcode,
+                    queueId = item.id
+                )
+            )
+        }
 
-    private fun refreshQueueStatus() {
-        val server = (prefs.getString("server", DiagUploader.DEFAULT_SERVER)
-            ?: DiagUploader.DEFAULT_SERVER).trim()
-        val stage = (prefs.getString("stage_server", "") ?: "").trim()
-        val count = UploadQueue.pendingCount(this)
-        val target = if (stage.isNotBlank()) "stage $stage" else "no stage"
-        queueStatus.text = if (count == 0) {
-            "Nothing queued • target $server ($target)"
+        val staged = cards.count { it.kind == "server" && !it.pending }
+        val running = cards.count { it.kind == "server" && it.statusText.startsWith("Staging") }
+        val queued = cards.count { it.kind == "server" && it.statusText.contains("queued", true) }
+        val failed = cards.count { it.statusText.contains("FAILED", true) }
+        val phone = cards.count { it.kind == "queue" }
+        val summaryText = "${cards.size} photo(s) · $staged staged · $running staging · " +
+            "$queued queued · $failed failed · $phone on phone"
+        val queueText = if (phone == 0) {
+            "Phone upload queue is empty."
         } else {
-            "$count photo(s) queued • resend sends to $server ($target)"
+            "$phone photo(s) on the phone upload queue."
         }
+        val signature = buildString {
+            for (card in cards) {
+                append(card.key).append('|').append(card.label).append('|')
+                    .append(card.statusText).append('|').append(card.error).append('|')
+                    .append(card.meta).append('\n')
+            }
+            append(summaryText).append('\n').append(queueText)
+        }
+        return Board(cards, summaryText, queueText, signature)
     }
 
-    private fun resendQueue() {
-        val server = (prefs.getString("server", DiagUploader.DEFAULT_SERVER)
-            ?: DiagUploader.DEFAULT_SERVER).trim()
-        val token = prefs.getString("token", "") ?: ""
-        val stageServer = (prefs.getString("stage_server", "") ?: "").trim()
-        val stageToken = prefs.getString("stage_token", "") ?: ""
-        val live = UploadQueue.hasLiveQueue()
-        val count = UploadQueue.resendWithConfig(this, server, token, stageServer, stageToken)
-        refreshQueueStatus()
-        status.text = when {
-            count == 0 -> "Nothing queued to resend."
-            live -> "Re-queued $count photo(s) to $server."
-            else -> "Re-pointed $count photo(s) to $server; they send when the camera screen opens."
-        }
-    }
+    private fun render(board: Board) {
+        summary.text = board.summary
+        queueLine.text = board.queueLine
+        if (board.signature == lastSignature) return
+        lastSignature = board.signature
 
-    private fun render(rows: List<FrameRow>) {
+        val y = scroll.scrollY
         list.removeAllViews()
-        val staged = rows.count { it.stageStatus.equals("done", true) }
-        val running = rows.count { it.stageStatus.equals("running", true) }
-        val queued = rows.count { it.stageStatus.isBlank() || it.stageStatus.equals("queued", true) }
-        val failed = rows.count { it.stageStatus.equals("failed", true) || it.stageStatus.equals("error", true) }
-        status.text = when {
-            rows.isEmpty() -> "No images yet."
-            else -> "${rows.size} image(s) • $staged staged • $running staging • $queued queued • $failed failed"
+        if (board.cards.isEmpty()) {
+            val empty = TextView(this)
+            empty.text = "No images captured and nothing queued."
+            empty.setTextColor(Color.rgb(150, 160, 175))
+            empty.textSize = 13f
+            empty.setPadding(dp(2), dp(8), dp(2), dp(8))
+            list.addView(empty)
+            return
         }
-        for (row in rows) {
-            list.addView(rowView(row), LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { setMargins(0, 0, 0, dp(8)) })
+
+        val groups = board.cards.groupBy { it.part }.toList().sortedWith(
+            compareBy<Pair<String, List<Card>>> { if (it.second.any { c -> c.pending }) 0 else 1 }
+                .thenBy { it.first.lowercase() }
+        )
+        for ((part, partCards) in groups) {
+            addGroupHeader(part, partCards.firstOrNull { it.title.isNotBlank() }?.title ?: "")
+            val ordered = partCards.sortedWith(
+                compareBy<Card>({ if (it.kind == "server") 0 else 1 }, { it.order })
+            )
+            for (card in ordered) {
+                list.addView(cardView(card), LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { setMargins(0, 0, 0, dp(8)) })
+            }
         }
+        scroll.post { scroll.scrollTo(0, y) }
     }
 
-    private fun rowView(row: FrameRow): LinearLayout {
+    private fun addGroupHeader(part: String, title: String) {
+        val head = TextView(this)
+        head.text = part + if (title.isNotBlank()) "  ·  $title" else ""
+        head.setTextColor(Color.rgb(200, 210, 230))
+        head.textSize = 16f
+        head.setTypeface(Typeface.DEFAULT_BOLD)
+        head.setPadding(dp(2), dp(8), dp(2), dp(4))
+        list.addView(head)
+    }
+
+    private fun cardView(card: Card): LinearLayout {
         val box = LinearLayout(this)
         box.orientation = LinearLayout.VERTICAL
         box.setPadding(dp(12), dp(10), dp(12), dp(10))
-        val bg = android.graphics.drawable.GradientDrawable()
+        val bg = GradientDrawable()
         bg.cornerRadius = dp(10).toFloat()
-        bg.setColor(if (row.completed) Color.rgb(26, 30, 38) else Color.rgb(34, 30, 48))
+        bg.setColor(if (card.statusText.startsWith("Staged")) Color.rgb(24, 34, 28) else Color.rgb(30, 33, 42))
         box.background = bg
 
         val head = TextView(this)
-        val label = row.part + if (row.title.isNotBlank()) "  " + row.title else ""
-        head.text = "#" + row.order + "  " + label + if (row.completed) "  ✓" else ""
+        head.text = card.label
         head.setTextColor(Color.rgb(240, 242, 248))
         head.textSize = 15f
         head.setTypeface(Typeface.DEFAULT_BOLD)
         box.addView(head)
 
-        val st = row.stageStatus.lowercase()
-        val mode = row.stageMode.ifBlank { "(null)" }
-        val asked = if (row.requestedMode.isNotBlank() && row.requestedMode != row.stageMode) {
-            " / asked ${row.requestedMode}"
-        } else ""
-        val stateText = when (st) {
-            "done" -> "STAGED · mode $mode$asked" + (if (row.fallback) " (fallback)" else "")
-            "running" -> "Staging now…"
-            "queued" -> "Queued for stage"
-            "error", "failed" -> "STAGE FAILED"
-            "" -> "Not staged yet (null)"
-            else -> st
-        }
-        val stateColor = when (st) {
-            "done", "running" -> Color.rgb(150, 200, 255)
-            "queued", "" -> Color.rgb(240, 190, 110)
-            "error", "failed" -> Color.rgb(255, 150, 150)
-            else -> Color.rgb(180, 190, 205)
-        }
         val stateView = TextView(this)
-        stateView.text = stateText
-        stateView.setTextColor(stateColor)
+        stateView.text = card.statusText
+        stateView.setTextColor(card.statusColor)
         stateView.textSize = 13f
         stateView.setTypeface(Typeface.DEFAULT_BOLD)
         stateView.setPadding(0, dp(3), 0, 0)
         box.addView(stateView)
 
-        if (row.stageError.isNotBlank()) {
+        if (card.error.isNotBlank()) {
             val errView = TextView(this)
-            errView.text = row.stageError
+            errView.text = card.error
             errView.setTextColor(Color.rgb(255, 150, 150))
             errView.textSize = 11f
             errView.setPadding(0, dp(2), 0, 0)
             box.addView(errView)
         }
 
-        val meta = StringBuilder()
-        if (row.verdict.isNotBlank()) meta.append("verdict ").append(row.verdict)
-        if (row.decision.isNotBlank()) {
-            if (meta.isNotEmpty()) meta.append(" · ")
-            meta.append("decision ").append(row.decision)
-        }
-        if (row.received.isNotBlank()) {
-            if (meta.isNotEmpty()) meta.append(" · ")
-            meta.append(row.received)
-        }
-        if (meta.isNotEmpty()) {
+        if (card.meta.isNotBlank()) {
             val metaView = TextView(this)
-            metaView.text = meta.toString()
+            metaView.text = card.meta
             metaView.setTextColor(Color.rgb(150, 160, 175))
             metaView.textSize = 11f
             metaView.setPadding(0, dp(2), 0, 0)
             box.addView(metaView)
         }
 
+        val actions = LinearLayout(this)
+        actions.orientation = LinearLayout.HORIZONTAL
+        actions.setPadding(0, dp(8), 0, 0)
+        if (card.kind == "server") {
+            val restage = smallButton("Restage", Color.rgb(44, 52, 66), Color.rgb(235, 238, 245))
+            restage.setOnClickListener { doRestage(card) }
+            actions.addView(restage, LinearLayout.LayoutParams(0, dp(40), 1f).apply { marginEnd = dp(8) })
+            val remove = smallButton("Remove", Color.rgb(58, 34, 40), Color.rgb(240, 200, 205))
+            remove.setOnClickListener { confirmRemove(card) }
+            actions.addView(remove, LinearLayout.LayoutParams(0, dp(40), 1f))
+        } else {
+            val retry = smallButton("Retry", Color.rgb(44, 62, 52), Color.rgb(200, 240, 210))
+            retry.setOnClickListener {
+                UploadQueue.retryQueued(this, card.queueId)
+                lastSignature = ""
+                load()
+            }
+            actions.addView(retry, LinearLayout.LayoutParams(0, dp(40), 1f).apply { marginEnd = dp(8) })
+            val cancel = smallButton("Cancel", Color.rgb(58, 34, 40), Color.rgb(240, 200, 205))
+            cancel.setOnClickListener {
+                UploadQueue.cancelQueued(this, card.queueId)
+                lastSignature = ""
+                load()
+            }
+            actions.addView(cancel, LinearLayout.LayoutParams(0, dp(40), 1f))
+        }
+        box.addView(actions)
         return box
     }
 
+    private fun confirmRemove(card: Card) {
+        AlertDialog.Builder(this)
+            .setTitle("Remove this photo?")
+            .setMessage("Delete ${card.label.lowercase()} on ${card.part} from the server (source and staged files). Cannot be undone.")
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Remove") { _, _ -> doRemove(card) }
+            .show()
+    }
+
+    private fun doRemove(card: Card) {
+        val server = serverUrl()
+        val token = prefs.getString("token", "") ?: ""
+        Toast.makeText(this@StatusActivity, "Removing…", Toast.LENGTH_SHORT).show()
+        worker.execute {
+            try {
+                ServerClient.delete(
+                    server,
+                    "/api/stage/${enc(card.barcode)}/frames/${enc(card.frameId)}",
+                    token
+                )
+                runOnUiThread { lastSignature = ""; load() }
+            } catch (e: Exception) {
+                runOnUiThread {
+                    Toast.makeText(this@StatusActivity, "Remove failed: ${e.message}", Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+    }
+
+    private fun doRestage(card: Card) {
+        val server = serverUrl()
+        val token = prefs.getString("token", "") ?: ""
+        Toast.makeText(this@StatusActivity, "Restaging…", Toast.LENGTH_SHORT).show()
+        worker.execute {
+            try {
+                ServerClient.postJson(
+                    server,
+                    "/api/items/${enc(card.barcode)}/frames/${enc(card.frameId)}/restage",
+                    token,
+                    JSONObject()
+                )
+                runOnUiThread { lastSignature = ""; load() }
+            } catch (e: Exception) {
+                runOnUiThread {
+                    Toast.makeText(this@StatusActivity, "Restage failed: ${e.message}", Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+    }
+
+    private fun confirmClearQueue() {
+        val count = UploadQueue.queueItems(this).size
+        AlertDialog.Builder(this)
+            .setTitle("Clear phone queue?")
+            .setMessage("Delete $count photo(s) still on the phone (waiting and failed) and their files. Cannot be undone.")
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Clear") { _, _ ->
+                val removed = UploadQueue.deleteAll(this)
+                lastSignature = ""
+                load()
+                Toast.makeText(this@StatusActivity, "Cleared $removed photo(s).", Toast.LENGTH_SHORT).show()
+            }
+            .show()
+    }
+
+    private fun resendQueue() {
+        val server = serverUrl()
+        val token = prefs.getString("token", "") ?: ""
+        val stageServer = (prefs.getString("stage_server", "") ?: "").trim()
+        val stageToken = prefs.getString("stage_token", "") ?: ""
+        val count = UploadQueue.resendWithConfig(this, server, token, stageServer, stageToken)
+        lastSignature = ""
+        val text = if (count == 0) "Nothing queued to resend." else "Re-queued $count photo(s) to $server."
+        Toast.makeText(this@StatusActivity, text, Toast.LENGTH_SHORT).show()
+        load()
+    }
+
+    private fun smallButton(text: String, bgColor: Int, fg: Int): Button {
+        val button = Button(this)
+        button.text = text
+        button.textSize = 13f
+        button.setBackgroundColor(bgColor)
+        button.setTextColor(fg)
+        button.isAllCaps = false
+        return button
+    }
+
+    private fun serverUrl(): String =
+        (prefs.getString("server", DiagUploader.DEFAULT_SERVER) ?: DiagUploader.DEFAULT_SERVER).trim()
+
+    private fun enc(value: String): String = Uri.encode(value)
+
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
+
+    companion object {
+        private const val POLL_MS = 2000L
+    }
 }
