@@ -1,5 +1,5 @@
-﻿(() => {
-  const PP_VERSION = "0.4.8";
+(() => {
+  const PP_VERSION = "0.4.13";
   console.log("[PP] site.js injected", PP_VERSION, location.href);
   if (window.__ppVersion === PP_VERSION) return;
   window.__ppVersion = PP_VERSION;
@@ -11,8 +11,15 @@
   });
   document.documentElement.setAttribute("data-pp-target", "1");
   console.log("[PP] target script loaded:", PP_VERSION, location.href);
+  try {
+    chrome.runtime.sendMessage({
+      type: "pipeline:log",
+      stage: "extension",
+      event: "site-init",
+      fields: { version: PP_VERSION, url: location.href }
+    }, () => { if (chrome.runtime.lastError) { /* ignore */ } });
+  } catch (_) { /* ignore */ }
 
-  const POLL_MS = 400;
   let active = "";
   let lockedUntil = 0;
   let counts = { frames: 0, approved: 0, staged: 0 };
@@ -73,6 +80,18 @@
       }
     `;
     (document.head || document.documentElement).appendChild(style);
+  }
+
+  // Per-photo revert affordances.
+  const REVERT_STYLE_ID = "pp-revert-style";
+  if (!document.getElementById(REVERT_STYLE_ID)) {
+    const revertStyle = document.createElement("style");
+    revertStyle.id = REVERT_STYLE_ID;
+    revertStyle.textContent = `
+      html[data-pp-revert="1"] #itemsContainer .thumbnail-wrapper { cursor: crosshair !important; }
+      .thumbnail-wrapper.pp-reverting { outline: 3px solid #f5b94c !important; outline-offset: -3px !important; }
+    `;
+    (document.head || document.documentElement).appendChild(revertStyle);
   }
 
   function applyCardFallback(card, on) {
@@ -184,11 +203,12 @@
           <div class="row"><span>Staged</span><b id="staged">0</b></div>
           <label class="row" title="Fill with the un-edited original instead of the background-removed version"><span>Use original (no BG removal)</span><input type="checkbox" id="original"></label>
           <button id="fill" type="button">Fill this page</button>
-          <button id="push" class="ghost" type="button">Push staged now</button>
+          <button id="push" class="ghost" type="button">Publish session</button>
+          <button id="revertmode" class="ghost" type="button">Revert mode: off</button>
           <button id="clear" class="ghost" type="button">Clear target</button>
           <button id="sessions" class="ghost" type="button">Sessions</button>
           <button id="staging" class="ghost" type="button">Open staging</button>
-          <div class="hint">Click any part card on the page to make it the next-photo target.</div>
+          <div class="hint">Click a photo to put its un-washed original back. Click a card's number/name (not a photo) to target it. v0.4.13</div>
           <div class="message" id="message"></div>
         </div>
       </div>
@@ -278,6 +298,27 @@
     try { localStorage.setItem("pp-original", originalBox.checked ? "1" : "0"); } catch (_) {}
   });
 
+  // Revert-to-original mode: when armed, a plain click on a photo restores that
+  // single photo to its un-background-removed original. Alt+click always works.
+  const REVERT_KEY = "pp-revert-mode";
+  function revertMode() {
+    try { return localStorage.getItem(REVERT_KEY) === "1"; } catch (_) { return false; }
+  }
+  const revertBtn = $("revertmode");
+  function paintRevertMode() {
+    const on = revertMode();
+    if (revertBtn) revertBtn.textContent = "Revert mode: " + (on ? "ON" : "off");
+    document.documentElement.setAttribute("data-pp-revert", on ? "1" : "0");
+  }
+  revertBtn.addEventListener("click", () => {
+    try { localStorage.setItem(REVERT_KEY, revertMode() ? "0" : "1"); } catch (_) {}
+    paintRevertMode();
+    message(revertMode()
+      ? "Revert mode ON: click a photo to restore its original. Click again to turn off."
+      : "Revert mode off (Alt+click a photo still reverts it).", "");
+  });
+  paintRevertMode();
+
   function message(text, tone) {
     $("message").textContent = text || "";
     $("message").className = "message" + (tone ? " " + tone : "");
@@ -318,6 +359,64 @@
     if (!part) return null;
     const key = part.toLowerCase();
     return cards().find((card) => partOf(card).toLowerCase() === key) || null;
+  }
+
+  function photoIndexOf(wrapper) {
+    const card = wrapper && wrapper.closest(".bi-card");
+    if (!card) return 0;
+    const wrappers = Array.from(card.querySelectorAll(".thumbnail-wrapper")).filter(
+      (node) => !node.classList.contains("placeholder-box") && node.querySelector("img")
+    );
+    return wrappers.indexOf(wrapper) + 1;
+  }
+
+  let reverting = false;
+  async function revertPhoto(wrapper) {
+    if (reverting) return;
+    const card = wrapper.closest(".bi-card");
+    const part = card ? partOf(card) : "";
+    const photoIndex = photoIndexOf(wrapper);
+    if (!part || !photoIndex) {
+      message("Could not read that photo.", "bad");
+      return;
+    }
+    reverting = true;
+    try {
+      wrapper.classList.add("pp-reverting");
+    } catch (_) {}
+    try {
+      chrome.runtime.sendMessage({
+        type: "pipeline:log",
+        stage: "extension",
+        event: "revert-attempt",
+        fields: {
+          barcode: part,
+          photoIndex,
+          frameId: String(wrapper.getAttribute("data-pp-frame-id") || "")
+        }
+      }, () => { if (chrome.runtime.lastError) { /* ignore */ } });
+    } catch (_) { /* ignore */ }
+    message("Restoring photo #" + photoIndex + " of " + part + " to the original…");
+    try {
+      const response = await send({
+        type: "pipeline:revert-original",
+        barcode: part,
+        photoIndex,
+        frameId: String(wrapper.getAttribute("data-pp-frame-id") || "")
+      });
+      if (!response.ok) {
+        message("Revert failed: " + (response.error || "unknown"), "bad");
+      } else {
+        const extra = Number.isFinite(response.distance) ? " (match " + response.distance + ")" : "";
+        message("Restored photo #" + photoIndex + " of " + part + " to the original" + extra + ".", "ok");
+      }
+    } catch (error) {
+      message("Revert failed: " + (error.message || error), "bad");
+    } finally {
+      try { wrapper.classList.remove("pp-reverting"); } catch (_) {}
+      reverting = false;
+      refresh();
+    }
   }
 
   function paint() {
@@ -379,27 +478,25 @@
     };
     paint();
     renderCounts();
-    autoPushStaged();
   }
 
   async function autoPushStaged(force) {
-    // Never run two pushes at once: the 400 ms poll can fire again while a push
-    // is still fetching images, and both would read the same (not-yet-updated)
-    // pushed set and inject the photos twice.
+    // Never run two pushes at once: a double-click can re-enter while the first
+    // push is still fetching images, and both would inject the photos twice.
     if (autoPushInFlight) return;
     if (force) {
-      // "Push staged now": full sync of EVERY part from current staging.
+      // Explicit publish: one full reconcile of EVERY part from current staging.
       autoPushInFlight = true;
       try {
-        message("Syncing all parts from staging…", "");
+        message("Publishing session…", "");
         const res = await send({ type: "pipeline:push-all-staged" });
         if (!res.ok) {
-          message("Push failed: " + (res.error || "unknown"), "bad");
+          message("Publish failed: " + (res.error || "unknown"), "bad");
           return;
         }
         const failed = Array.isArray(res.failed) ? res.failed.length : 0;
         message(
-          "Synced " + (res.parts || 0) + " part(s), " + (res.photos || 0) + " photo(s) from staging" +
+          "Published " + (res.parts || 0) + " part(s), " + (res.photos || 0) + " photo(s) from staging" +
           (failed ? " — " + failed + " part(s) failed" : "") + ".",
           failed ? "bad" : "ok"
         );
@@ -471,12 +568,25 @@
     refresh();
   }
 
-  // Click any part card (but not its buttons/fields) to target it.
+  // Click any part card (but not its buttons/fields) to target it. Alt+click a
+  // photo (or a plain click while Revert mode is armed) restores that photo to
+  // its un-washed original instead of targeting the card.
   document.addEventListener(
     "click",
     (event) => {
       const target = event.target;
       if (!(target instanceof Element)) return;
+      const wrapper = target.closest(".thumbnail-wrapper");
+      const onControl = target.closest(
+        ".remove-item-btn, .reset-images-btn, .remove-btn, .preview-btn, .edit-btn, .ai-chip, button, a, input, textarea, select, [contenteditable='true']"
+      );
+      if (wrapper && !onControl) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        event.stopPropagation();
+        revertPhoto(wrapper);
+        return;
+      }
       if (target.closest(".remove-item-btn, .reset-images-btn, .remove-btn, .preview-btn, .edit-btn, .ai-chip, input, textarea, select, [contenteditable='true']")) return;
       const card = target.closest("#itemsContainer .bi-card") || target.closest(".bi-card");
       if (!card) return;
@@ -561,11 +671,8 @@
   });
 
   $("push").addEventListener("click", async () => {
-    if (!active) {
-      message("No target selected.", "bad");
-      return;
-    }
-    message("Pushing staged photos...");
+    // Explicit publish: syncs EVERY staged part once, then stops. No timers.
+    message("Publishing session...");
     await autoPushStaged(true);
     refresh();
   });
@@ -618,9 +725,6 @@
     setTimeout(() => clearInterval(revealTimer), 20000);
   }
   refresh();
-  setInterval(() => {
-    if (!document.hidden) refresh();
-  }, POLL_MS);
 })();
 
 

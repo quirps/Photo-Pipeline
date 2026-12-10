@@ -225,6 +225,12 @@ class StatusActivity : Activity() {
             }
             val title = item.optString("title")
             val key = part.lowercase()
+            // Order by when the part was SCANNED (item.created), not by when a
+            // photo happened to finish uploading. Otherwise a freshly scanned
+            // part with no photos yet falls to the bottom while hours-old parts
+            // stay on top.
+            val scanMs = parseIsoMs(item.optString("created")).takeIf { it > 0 }
+                ?: parseIsoMs(item.optString("updated"))
             val photos = bucket(key, part, title)
             val frames = item.optJSONArray("frames") ?: JSONArray()
             for (j in 0 until frames.length()) {
@@ -284,7 +290,7 @@ class StatusActivity : Activity() {
                         receivedMs = receivedMs
                     )
                 )
-                latest[key] = maxOf(latest[key] ?: 0L, receivedMs)
+                latest[key] = maxOf(latest[key] ?: 0L, scanMs)
             }
         }
 
@@ -306,6 +312,7 @@ class StatusActivity : Activity() {
                 else -> Color.rgb(180, 190, 205)
             }
             val file = File(filesDir, "upload-queue/${item.id}.jpg")
+            val qMs = item.createdMs
             photos.add(
                 Photo(
                     key = "q|${item.id}",
@@ -326,10 +333,12 @@ class StatusActivity : Activity() {
                     frameId = "",
                     queueId = item.id,
                     order = 0,
-                    receivedMs = nowMs
+                    receivedMs = qMs
                 )
             )
-            latest[key] = maxOf(latest[key] ?: 0L, nowMs)
+            // Use the photo's capture time, never "now": pinning every queued
+            // photo to the current time kept old stuck uploads glued to the top.
+            if (qMs > 0L) latest[key] = maxOf(latest[key] ?: 0L, qMs)
         }
 
         val parts = meta.keys.map { key ->

@@ -70,12 +70,18 @@ class CurationStore:
     def mark_relayed(self, barcode: str, frame_ids: list[str]) -> dict[str, Any]:
         key = str(barcode)
         ids = [str(value) for value in (frame_ids or []) if str(value).strip()]
+        signature = self.signature(ids)
         with self.lock:
             entry = self.data["parts"].get(key) or {}
-            entry["frameIds"] = ids
+            # Relaying records what actually reached the page; it must never
+            # rewrite the operator's selection. Overwriting frameIds here used
+            # to shrink a 5-frame selection to whatever subset was present.
+            if entry.get("relayedSignature") == signature and entry.get("relayedAt"):
+                return json.loads(json.dumps(entry))
+            entry.setdefault("frameIds", [])
             entry["relayedFrameIds"] = ids
             entry["relayedAt"] = _now()
-            entry["relayedSignature"] = self.signature(ids)
+            entry["relayedSignature"] = signature
             entry["updatedAt"] = entry.get("updatedAt") or _now()
             self.data["parts"][key] = entry
             self._save()

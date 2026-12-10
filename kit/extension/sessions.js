@@ -1,13 +1,33 @@
 (() => {
-  const PP_SESSIONS_VERSION = "0.6.2";
+  const PP_SESSIONS_VERSION = "0.7.9";
   console.log("[PP-sess] sessions.js injected", PP_SESSIONS_VERSION, location.href);
-  if (window.__ppSessionsVersion === PP_SESSIONS_VERSION) return;
-  if (window.__ppSessions) {
-    console.warn("[PP-sess] older session manager already running; reload the page");
+
+  function ppContextAlive() {
+    try {
+      return Boolean(chrome && chrome.runtime && chrome.runtime.id);
+    } catch (error) {
+      return false;
+    }
+  }
+
+  // After an extension reload/update the old content script stays in the page
+  // but its extension context is dead, so re-injection used to see
+  // ``window.__ppSessions`` and bail — leaving a dead Sessions button. Take over
+  // when the running instance is a different version or has stopped heartbeating.
+  const ppBeatAge = Date.now() - (window.__ppSessionsBeat || 0);
+  if (
+    window.__ppSessions &&
+    window.__ppSessionsVersion === PP_SESSIONS_VERSION &&
+    ppBeatAge < 6000
+  ) {
     return;
+  }
+  if (window.__ppSessions) {
+    console.warn("[PP-sess] replacing stale session manager (beat age " + ppBeatAge + "ms)");
   }
   window.__ppSessions = true;
   window.__ppSessionsVersion = PP_SESSIONS_VERSION;
+  window.__ppSessionsBeat = Date.now();
   console.log("[PP-sess] session manager loaded", PP_SESSIONS_VERSION, location.href);
 
   const SESSION_KEY = "pp-session-id";
@@ -164,7 +184,6 @@
           sessionId = "";
           sentImages.clear();
           setBadge("expired", "warn");
-          scheduleSnapshot(300);
           return;
         }
         setBadge("save failed", "bad");
@@ -228,7 +247,6 @@
       toast("Restore failed: " + (error.message || error));
     } finally {
       restoring = false;
-      scheduleSnapshot(600);
       refreshList();
     }
     return success;
@@ -257,7 +275,13 @@
       if (!listing || !listing.ok) return false;
       const candidates = (listing.sessions || []).filter((s) => (s.cardCount || 0) > 0);
       if (!candidates.length) return false;
-      candidates.sort((a, b) => String(b.updatedAt || "").localeCompare(String(a.updatedAt || "")));
+      // Prefer the session with the most cards (the real main page); a stray
+      // 1-card session from a fresh tab must not be "the latest".
+      candidates.sort((a, b) => {
+        const byCards = (b.cardCount || 0) - (a.cardCount || 0);
+        if (byCards) return byCards;
+        return String(b.updatedAt || "").localeCompare(String(a.updatedAt || ""));
+      });
       const newest = candidates[0];
       if (!newest || !newest.id) return false;
       console.log("[PP-sess] auto-restoring latest session", newest.id);
@@ -669,9 +693,6 @@
         requestAnimationFrame(() => {
           queued = false;
           setButtonState();
-          // First scan should instantiate a session immediately; later changes
-          // can use the normal debounce.
-          scheduleSnapshot(sessionId ? undefined : 250);
         });
       });
       observer.observe(grid, {
@@ -722,7 +743,10 @@
     setButtonState();
     const grid = await waitFor(() => document.getElementById("itemsContainer"), 15000);
     if (!grid) {
-      setBadge("page not ready", "bad");
+      // Not a Bulk Imaging page (or it renders late): the Sessions panel should
+      // still list saved sessions instead of sitting on "Loading…" forever.
+      setBadge("sessions", "");
+      refreshList();
       return;
     }
     // Give the page a moment in case it restores its own cards after paint.
@@ -741,7 +765,6 @@
       sessionStorage.removeItem(SESSION_KEY);
     }
     observe();
-    if (readCards().length) scheduleSnapshot(sessionId ? 500 : 250);
     refreshList();
   }
 
@@ -757,15 +780,26 @@
     return sessionStorage.getItem(SESSION_KEY) || sessionId || "";
   };
 
-  // Safety net: if the grid re-renders (which detaches the observer), keep the
-  // session in sync and create one as soon as cards exist.
+  // Safety net removed: the page is no longer snapshotted on a timer. Sessions
+  // are written only by an explicit Save/Publish action so the company page and
+  // our store can never race each other.
+
+  // Heartbeat + orphan detection. A live instance refreshes the beat; one whose
+  // extension context died (after a reload) clears itself so a fresh injection
+  // can re-mount the Sessions button instead of inheriting a dead copy.
   setInterval(() => {
-    if (restoring) return;
-    try {
-      if (!readCards().length) return;
-      scheduleSnapshot(sessionStorage.getItem(SESSION_KEY) ? 400 : 150);
-    } catch (error) { /* ignore */ }
-  }, 3000);
+    if (!ppContextAlive()) {
+      if (window.__ppSessionsVersion === PP_SESSIONS_VERSION) {
+        window.__ppSessions = false;
+        window.__ppSessionsBeat = 0;
+      }
+      try { host.remove(); } catch (error) { /* ignore */ }
+      return;
+    }
+    if (window.__ppSessionsVersion === PP_SESSIONS_VERSION) {
+      window.__ppSessionsBeat = Date.now();
+    }
+  }, 1500);
 
   if (document.readyState === "loading") {
     document.addEventListener("DOMContentLoaded", init, { once: true });

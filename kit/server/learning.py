@@ -109,6 +109,8 @@ class LearningStore:
         self.feedback_path = root / "feedback.jsonl"
         self.samples_path = root / "samples.jsonl"
         self.aggregate_path = root / "aggregate.json"
+        self.reverts_path = root / "reverts.jsonl"
+        self.reverts_aggregate_path = root / "reverts.json"
         self.slots_dir = root / "slots"
         self.samples_dir = root / "samples"
         self.slots_dir.mkdir(parents=True, exist_ok=True)
@@ -117,8 +119,10 @@ class LearningStore:
         self._seen: dict[str, float] = {}
         self._latest: dict[str, dict[str, Any]] = {}
         self.aggregate = self._empty_aggregate()
+        self.reverts_aggregate: dict[str, Any] = self._empty_reverts_aggregate()
         self._load_latest()
         self._rebuild_aggregate()
+        self._rebuild_reverts()
         self._load_seen()
 
     # ------------------------------------------------------------------
@@ -141,6 +145,20 @@ class LearningStore:
             "byPart": {},
             "byPreset": {},
             "feedback": {},
+        }
+
+    def _empty_reverts_aggregate(self) -> dict[str, Any]:
+        return {
+            "schemaVersion": SCHEMA_VERSION,
+            "updatedAt": _now(),
+            "count": 0,
+            "byMode": {},
+            "byGlass": {},
+            "byRule": {},
+            "byPreset": {},
+            "byCoverageBucket": {},
+            "byPart": {},
+            "insights": [],
         }
 
     def _sample_path(self, part: str, frame_id: str) -> Path:
@@ -175,6 +193,161 @@ class LearningStore:
             self._apply_aggregate(aggregate, sample, 1)
         self.aggregate = aggregate
         _atomic_json(self.aggregate_path, self.aggregate)
+
+    # ------------------------------------------------------------------
+    # revert-to-original learning
+    # ------------------------------------------------------------------
+    def _revert_record(
+        self, part: str, frame_id: str, store: Any, extra: dict[str, Any] | None = None
+    ) -> dict[str, Any] | None:
+        """A rich record of one manual revert, joined with the stage sample.
+
+        Captures the pipeline context that was rejected (stage mode, rule,
+        coverage/background metrics, glass flag, capture preset/settings) plus
+        the operator's match/position, so we can learn which washes to avoid.
+        """
+        extra = extra or {}
+        sample = self._build_sample(part, frame_id, store)
+        if sample is None:
+            return None
+        stage = sample.get("stage") or {}
+        metrics = stage.get("metrics") or {}
+        part_meta = sample.get("partMeta") or {}
+        stage_id = str(stage.get("id") or "")
+        coverage = metrics.get("object_mask_coverage")
+        if coverage is None:
+            coverage = metrics.get("product_coverage")
+        return {
+            "schemaVersion": SCHEMA_VERSION,
+            "kind": "revert-original",
+            "key": f"{part}|{frame_id}|{stage_id}",
+            "part": sample.get("part") or part,
+            "partNumber": sample.get("partNumber") or "",
+            "frameId": sample.get("frameId") or frame_id,
+            "order": sample.get("order"),
+            "slotIndex": extra.get("slotIndex"),
+            "stageId": stage_id,
+            "stageMode": str(stage.get("mode") or part_meta.get("stageMode") or ""),
+            "requestedMode": str(stage.get("requestedMode") or ""),
+            "stageRule": (stage.get("rule") or {}).get("verdict"),
+            "glass": bool(part_meta.get("glass")),
+            "coverage": coverage,
+            "changedFraction": metrics.get("changed_fraction"),
+            "backgroundLevel": metrics.get("background_level"),
+            "lightnessBefore": metrics.get("lightness_before_mean"),
+            "lightnessAfter": metrics.get("lightness_after_mean"),
+            "preset": (sample.get("preset") or {}).get("label"),
+            "settings": sample.get("settings") or {},
+            "captureReceivedAt": sample.get("received"),
+            "matchDistance": extra.get("matchDistance"),
+            "source": extra.get("source") or "company-ui",
+            "reason": "operator restored the un-background-removed original",
+            "receivedAt": _now(),
+        }
+
+    def _rebuild_reverts(self) -> None:
+        events = _read_jsonl(self.reverts_path, limit=50000)
+        agg = self._empty_reverts_aggregate()
+        agg["count"] = len(events)
+
+        def bump(bucket: dict[str, int], key: str) -> None:
+            bucket[key] = _as_int(bucket.get(key)) + 1
+
+        for event in events:
+            bump(agg["byMode"], str(event.get("stageMode") or "unknown"))
+            bump(agg["byGlass"], "glass" if event.get("glass") else "normal")
+            bump(agg["byRule"], str(event.get("stageRule") or "unknown"))
+            bump(agg["byPreset"], str(event.get("preset") or "custom"))
+            bump(agg["byPart"], str(event.get("part") or "unknown"))
+            coverage = event.get("coverage")
+            try:
+                value = float(coverage) if coverage is not None else 0.0
+            except (TypeError, ValueError):
+                value = 0.0
+            if value < 0.15:
+                bucket = "0-15%"
+            elif value < 0.30:
+                bucket = "15-30%"
+            elif value < 0.50:
+                bucket = "30-50%"
+            else:
+                bucket = "50%+"
+            bump(agg["byCoverageBucket"], bucket)
+
+        # Plain-language insight for the dominant rejected mode.
+        if events:
+            modes = sorted(agg["byMode"].items(), key=lambda kv: kv[1], reverse=True)
+            top_mode, top_count = modes[0]
+            agg["insights"].append(
+                f"{top_count} of {len(events)} reverts were on '{top_mode}' stage mode; "
+                "prefer the original or a gentler mode for similar product."
+            )
+            if agg["byGlass"].get("glass"):
+                agg["insights"].append(
+                    f"{agg['byGlass']['glass']} revert(s) on glass parts (strong margins recommended)."
+                )
+        agg["updatedAt"] = _now()
+        self.reverts_aggregate = agg
+        _atomic_json(self.reverts_aggregate_path, agg)
+
+    def record_revert(
+        self, part: str, frame_id: str, store: Any, extra: dict[str, Any] | None = None
+    ) -> dict[str, Any] | None:
+        part = str(part or "").strip()
+        frame_id = str(frame_id or "").strip()
+        if not part or not frame_id:
+            return None
+        with self.lock:
+            record = self._revert_record(part, frame_id, store, extra)
+            if record is None:
+                return None
+            existing = {str(e.get("key") or "") for e in _read_jsonl(self.reverts_path, limit=50000)}
+            if record["key"] not in existing:
+                _append_jsonl(self.reverts_path, record)
+            # Remember the decision on the frame so re-staging/pushing keeps it.
+            store.update_frame(part, frame_id, useOriginal=True)
+            self._rebuild_reverts()
+            sample = self._build_sample(part, frame_id, store)
+            if sample is not None:
+                self._commit_sample(sample, "revert")
+            return record
+
+    def backfill_reverts(self, store: Any) -> int:
+        """Import reverts that happened before this learning schema existed.
+
+        Scans every frame already flagged (feedback kind ``revert-original`` or
+        ``useOriginal``) and writes the rich revert records, marking the frames.
+        """
+        added = 0
+        with self.lock:
+            snapshot = store.snapshot() if hasattr(store, "snapshot") else {}
+            items = (snapshot or {}).get("items") or {}
+            existing = {str(e.get("key") or "") for e in _read_jsonl(self.reverts_path, limit=50000)}
+            for barcode, item in items.items():
+                for frame in item.get("frames") or []:
+                    kinds = frame.get("feedbackKinds") or {}
+                    if not (kinds.get("revert-original") or frame.get("useOriginal")):
+                        continue
+                    frame_id = str(frame.get("frameId") or "")
+                    record = self._revert_record(barcode, frame_id, store, {"source": "backfill"})
+                    if record and record["key"] not in existing:
+                        _append_jsonl(self.reverts_path, record)
+                        existing.add(record["key"])
+                        added += 1
+                    if record and not frame.get("useOriginal"):
+                        store.update_frame(barcode, frame_id, useOriginal=True)
+            if added:
+                self._rebuild_reverts()
+        return added
+
+    def reverts_summary(self) -> dict[str, Any]:
+        with self.lock:
+            events = _read_jsonl(self.reverts_path, limit=50000)
+        return {
+            "aggregate": self.reverts_aggregate,
+            "recent": events[-50:],
+            "count": len(events),
+        }
 
     @staticmethod
     def _key(part: str, frame_id: str) -> str:
@@ -278,6 +451,18 @@ class LearningStore:
                 sample = self._build_sample(part, frame_id, store)
                 if sample is not None:
                     self._commit_sample(sample, "feedback")
+                if kind == "revert-original":
+                    auto_fix = event.get("autoFix") if isinstance(event.get("autoFix"), dict) else {}
+                    self.record_revert(
+                        part,
+                        frame_id,
+                        store,
+                        {
+                            "slotIndex": slot_index,
+                            "matchDistance": auto_fix.get("matchDistance"),
+                            "source": event.get("source"),
+                        },
+                    )
             return {"ok": True, "duplicate": False, "event": event}
 
     def set_slot_order(self, part: str, payload: dict[str, Any]) -> dict[str, Any]:
@@ -580,11 +765,13 @@ class LearningStore:
                 "schemaVersion": SCHEMA_VERSION,
                 "samples": len(self._latest),
                 "feedbackEvents": len(_read_jsonl(self.feedback_path)),
+                "reverts": self.reverts_aggregate,
                 "aggregate": self.aggregate,
                 "paths": {
                     "samples": str(self.samples_path),
                     "feedback": str(self.feedback_path),
                     "aggregate": str(self.aggregate_path),
+                    "reverts": str(self.reverts_aggregate_path),
                 },
             }
 

@@ -38,6 +38,26 @@ THRESHOLD = float(os.environ.get("PIPELINE_BLUR_THRESHOLD", "100"))
 SIMILAR_DISTANCE = max(0, int(os.environ.get("PIPELINE_SIMILAR_DISTANCE", "20")))
 MIN_PHOTOS = max(1, int(os.environ.get("PIPELINE_MIN_PHOTOS", "5")))
 MAX_PHOTOS = max(MIN_PHOTOS, int(os.environ.get("PIPELINE_MAX_PHOTOS", "7")))
+# Automatic background push/repair. Append-only: it fills missing photos and
+# creates missing cards but never clears an existing card. (Destructive pushes
+# only happen on ``pending``, which is reserved for parts not on the page.)
+STAGE_AUTOSYNC = os.environ.get("PIPELINE_STAGE_AUTOSYNC", "0") == "1"
+
+
+def _repair_only_target() -> str:
+    """Optional single-barcode repair target (data/repair_only.txt).
+
+    When set, ONLY this part is offered to the background repair; every other
+    part is left completely untouched. Lets an operator repair one item without
+    the auto-sync editing anything else.
+    """
+    try:
+        path = DATA_ROOT / "repair_only.txt"
+        if path.is_file():
+            return path.read_text(encoding="utf-8").strip().upper()
+    except OSError:
+        pass
+    return ""
 STAGE_WORKERS = max(1, int(os.environ.get("PIPELINE_STAGE_WORKERS", "1")))
 TOKEN = os.environ.get("PIPELINE_TOKEN", "").strip()
 PORT = int(os.environ.get("PORT", "8787"))
@@ -198,6 +218,11 @@ def warm_focus_model() -> None:
         pass
     try:
         SESSIONS.start_watcher()
+    except Exception:
+        pass
+    try:
+        # Import reverts that happened before the learning schema existed.
+        LEARNING.backfill_reverts(STORE)
     except Exception:
         pass
 SIM_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp"}
@@ -920,6 +945,18 @@ def get_slots(barcode: str):
 @app.get("/api/learning/summary")
 def learning_summary():
     return LEARNING.summary()
+
+
+@app.get("/api/learning/reverts")
+def learning_reverts():
+    return LEARNING.reverts_summary()
+
+
+@app.post("/api/learning/reverts/backfill")
+def learning_reverts_backfill():
+    added = LEARNING.backfill_reverts(STORE)
+    summary = LEARNING.reverts_summary()
+    return {"ok": True, "added": added, **summary}
 
 
 @app.get("/api/learning/samples")
@@ -1656,6 +1693,7 @@ def item_staged(barcode: str, request: Request):
                 "previewAbsoluteUrl": base + preview,
                 "originalUrl": raw,
                 "originalAbsoluteUrl": (base + raw) if raw else "",
+                "useOriginal": bool(frame.get("useOriginal")),
                 "width": metrics.get("width"),
                 "height": metrics.get("height"),
                 "received": received,
@@ -2006,6 +2044,9 @@ def _stage_frames(item: dict[str, Any]) -> list[dict[str, Any]]:
             except (TypeError, ValueError):
                 received_ms = None
         metrics = stage.get("metrics") or {}
+        original = frame.get("url") or (
+            f"/photos/{frame.get('name')}" if frame.get("name") else ""
+        )
         frames.append(
             {
                 "frameId": frame.get("frameId"),
@@ -2014,6 +2055,10 @@ def _stage_frames(item: dict[str, Any]) -> list[dict[str, Any]]:
                 "receivedMs": received_ms,
                 "previewUrl": f"/cleanup/{stage_id}/cleaned-preview.jpg",
                 "url": f"/cleanup/{stage_id}/cleaned.png",
+                # Learned per-frame preference: the operator reverted this photo,
+                # so pushes should send the raw original instead of the wash.
+                "useOriginal": bool(frame.get("useOriginal")),
+                "originalUrl": original,
                 "supersededBy": frame.get("supersededBy"),
                 "similarTo": frame.get("similarTo"),
                 "rule": (stage.get("rule") or {}).get("verdict"),
@@ -2439,56 +2484,118 @@ def sessions_image(session_id: str, image_hash: str):
 
 @app.get("/stage")
 def stage_page():
-    return FileResponse(BASE / "static" / "stage.html")
+    # Always serve fresh staging HTML: a cached copy (with an older script) was
+    # a source of "staging/sessions not loading" confusion after updates.
+    return FileResponse(
+        BASE / "static" / "stage.html",
+        headers={"Cache-Control": "no-store, max-age=0"},
+    )
+
+
+def _local_date(value: Any) -> str:
+    if not value:
+        return ""
+    try:
+        text = str(value).replace("Z", "+00:00")
+        return datetime.fromisoformat(text).astimezone().date().isoformat()
+    except (TypeError, ValueError):
+        return ""
+
+
+def _iso_ts(value: Any) -> float | None:
+    if not value:
+        return None
+    try:
+        text = str(value).replace("Z", "+00:00")
+        return datetime.fromisoformat(text).timestamp()
+    except (TypeError, ValueError):
+        return None
+
+
+def _item_staged_today(item: dict[str, Any], today: str) -> bool:
+    """True only for items that were actually taken today (local date).
+
+    Previously an item from an earlier day that got re-staged today leaked onto
+    today's staging board (e.g. NNB5834). Scope strictly by the item's creation
+    date so yesterday's parts never reappear.
+    """
+    return _local_date(item.get("created")) == today
 
 
 @app.get("/api/stage/parts")
 def stage_parts(session: str | None = None) -> dict[str, Any]:
     data = STORE.list_items()
 
-    # When a session is supplied, the Bulk Imaging page is the source of truth:
-    # only parts that are on that tab's saved session may appear on /stage.
+    # Staging is the source of truth: every item with staged photos from today
+    # belongs on this board, whether or not the main page currently shows it.
+    # A session only supplies card order and zero-photo placeholder cards; it
+    # must never hide a staged part (that is what broke "every item in staging
+    # should be put in the main page").
     session_meta: dict[str, Any] | None = None
-    wanted: set[str] | None = None
+    session_cards: list[dict[str, str]] = []
     session_data: dict[str, Any] | None = None
     resolved_id = ""
+
+    def _session_cards(candidate: dict[str, Any] | None) -> list[dict[str, str]]:
+        cards: list[dict[str, str]] = []
+        for card in (candidate or {}).get("cards") or []:
+            part = str(card.get("partNumber") or "").strip()
+            if part:
+                cards.append({"partNumber": part, "title": card.get("title") or ""})
+        return cards
+
+    # Resolve the main-page session. The session card order IS the main page
+    # order. If the staging page told us which session its company tab is bound
+    # to, that session is authoritative (operators can have several Bulk pages
+    # open). Otherwise use the newest substantial session, skipping 1-card strays.
+    try:
+        listing = SESSIONS.list()
+    except Exception:
+        listing = {}
+    summaries = [s for s in (listing.get("sessions") or []) if (s.get("cardCount") or 0) > 0]
+    all_session_keys: set[str] = set()
+    for summary in summaries:
+        for card in summary.get("cards") or []:
+            part = str(card.get("partNumber") or "").strip().lower()
+            if part:
+                all_session_keys.add(part)
+
+    chosen: tuple[dict[str, Any], list[dict[str, str]], str] | None = None
     if session:
         candidate = SESSIONS.get(session)
-        if candidate is not None and candidate.get("cards"):
-            session_data = candidate
-            resolved_id = str(candidate.get("id") or session)
-    if session_data is None:
-        # A missing or empty bound session (fresh tab, blank snapshot) must not
-        # hide the operator's real work. Fall back to the most recently updated
-        # non-empty session so the staging page shows real parts, not nothing.
-        try:
-            listing = SESSIONS.list()
-        except Exception:
-            listing = {}
+        cards = _session_cards(candidate)
+        if candidate is not None and cards:
+            chosen = (candidate, cards, str(candidate.get("id") or session))
+    if chosen is None and summaries:
         ranked = sorted(
-            [s for s in (listing.get("sessions") or []) if (s.get("cardCount") or 0) > 0],
-            key=lambda s: str(s.get("updatedAt") or ""),
+            summaries,
+            key=lambda s: (int(s.get("cardCount") or 0) >= 2, str(s.get("updatedAt") or "")),
             reverse=True,
         )
-        if ranked:
-            session_data = SESSIONS.get(str(ranked[0].get("id") or ""))
-            if session_data is not None:
-                resolved_id = str(ranked[0].get("id") or "")
-    if session_data is not None:
-        cards = []
-        wanted = set()
+        for summary in ranked:
+            sid = str(summary.get("id") or "")
+            candidate = SESSIONS.get(sid)
+            cards = _session_cards(candidate)
+            if candidate is not None and cards:
+                chosen = (candidate, cards, sid)
+                break
+    bound_counts: dict[str, int] = {}
+    if chosen is not None:
+        session_data, session_cards, resolved_id = chosen
         for card in session_data.get("cards") or []:
-            part = str(card.get("partNumber") or "").strip()
-            if not part:
-                continue
-            wanted.add(part.lower())
-            cards.append({"partNumber": part, "title": card.get("title") or ""})
+            part = str(card.get("partNumber") or "").strip().lower()
+            if part:
+                bound_counts[part] = len(card.get("images") or [])
         session_meta = {
-            "id": resolved_id or str(session_data.get("id") or session or ""),
-            "cardCount": len(cards),
-            "cards": cards,
+            "id": resolved_id,
+            "cardCount": len(session_cards),
+            "cards": session_cards,
             "updatedAt": session_data.get("updatedAt"),
         }
+
+    today = datetime.now().astimezone().date().isoformat()
+    session_keys = {str(card["partNumber"]).lower() for card in session_cards}
+    repair_target = _repair_only_target()
 
     # Keep the same order the operator sees everywhere else: scan order on the
     # main page (item ``created``), never an arbitrary/rebuild-changing order.
@@ -2505,79 +2612,128 @@ def stage_parts(session: str | None = None) -> dict[str, Any]:
         keys = {str(value).lower() for value in (barcode, part_number) if str(value)}
         for key in keys:
             item_by_key.setdefault(key, item)
-        if wanted is not None and not (keys & wanted):
-            continue
         frames = _stage_frames(item)
-        if not frames:
-            continue
-        matched |= keys
-        available = [frame["frameId"] for frame in frames]
-        available_set = set(available)
-        default_selected = [frame["frameId"] for frame in frames if not frame.get("supersededBy")]
-        curation = CURATION.get(barcode)
-        if curation and isinstance(curation.get("frameIds"), list):
-            selected = [str(fid) for fid in curation["frameIds"] if str(fid) in available_set]
-        else:
+        in_session = bool(keys & session_keys)
+        in_other_page = bool(keys & all_session_keys) and not in_session
+        staged_today = bool(frames) and _item_staged_today(item, today)
+        # Show this page's parts plus brand-new staged parts that are not on ANY
+        # page yet (they are about to be pushed here). Parts that live on a
+        # different Bulk page are excluded, so staging matches the main page.
+        if frames and staged_today and (in_session or not in_other_page):
+            matched |= keys
+            available = [frame["frameId"] for frame in frames]
+            available_set = set(available)
+            default_selected = [frame["frameId"] for frame in frames if not frame.get("supersededBy")]
+            curation = CURATION.get(barcode)
+            # The staging UI can only DELETE a photo (which removes the frame),
+            # never "deselect" one. So every remaining non-superseded frame is
+            # part of the export. A stored subset is stale (a racy save before
+            # later frames arrived) and caused cards to be short of photos.
             selected = default_selected
-        signature = CURATION.signature(selected)
-        relayed_signature = (curation or {}).get("relayedSignature")
-        pending = relayed_signature is None or relayed_signature != signature
+            signature = CURATION.signature(selected)
+            relayed_signature = (curation or {}).get("relayedSignature")
+            bound_count = next((bound_counts[k] for k in keys if k in bound_counts), None)
+            signature_stale = relayed_signature is None or relayed_signature != signature
+            count_mismatch = bool(selected) and (bound_count or 0) != len(selected)
+            # ``pending`` is ONLY for parts that are not on this page yet, because
+            # the running extension may still do a destructive clear+re-add on any
+            # pending part. On-page drift is ``repair``: the append-only sync fills
+            # missing photos without ever deleting existing ones.
+            pending = not in_session
+            repair = in_session and (signature_stale or count_mismatch)
+            if repair_target:
+                is_target = (
+                    str(part_number).upper() == repair_target
+                    or str(barcode).upper() == repair_target
+                )
+                if is_target:
+                    # Repair just this item (append missing photos only).
+                    if in_session:
+                        pending = False
+                        repair = True
+                    else:
+                        pending = True
+                        repair = False
+                else:
+                    pending = False
+                    repair = False
+            elif not STAGE_AUTOSYNC:
+                # Brake: never hand the background sync anything to re-push.
+                pending = False
+                repair = False
+            parts.append(
+                {
+                    "barcode": barcode,
+                    "partNumber": part_number,
+                    "title": item.get("title") or "",
+                    "frames": frames,
+                    "available": available,
+                    "selected": selected,
+                    "updatedAt": (curation or {}).get("updatedAt"),
+                    "relayedAt": (curation or {}).get("relayedAt"),
+                    "relayedFrameIds": (curation or {}).get("relayedFrameIds") or [],
+                    "pending": pending,
+                    "repair": repair,
+                    "glass": bool(item.get("glass")),
+                }
+            )
+        elif in_session and _item_staged_today(item, today):
+            # On the main page but no staged photos yet (today only).
+            matched |= keys
+            curation = CURATION.get(barcode)
+            parts.append(
+                {
+                    "barcode": barcode,
+                    "partNumber": part_number,
+                    "title": item.get("title") or "",
+                    "frames": [],
+                    "available": [],
+                    "selected": [],
+                    "updatedAt": (curation or {}).get("updatedAt"),
+                    "relayedAt": (curation or {}).get("relayedAt"),
+                    "relayedFrameIds": (curation or {}).get("relayedFrameIds") or [],
+                    "pending": False,
+                    "missing": True,
+                    "noItem": False,
+                    "glass": bool(item.get("glass")),
+                }
+            )
+    # Session cards whose part has no local item at all (e.g. scanned only on the
+    # company site) still belong on the board, appended after the real parts.
+    for card in session_cards:
+        part = str(card.get("partNumber") or "").strip()
+        key = part.lower()
+        if not part or key in matched:
+            continue
+        # Never resurrect a card whose item was taken on a previous day.
+        existing_item = item_by_key.get(key)
+        if existing_item is not None and not _item_staged_today(existing_item, today):
+            continue
+        curation = CURATION.get(part)
         parts.append(
             {
-                "barcode": barcode,
-                "partNumber": part_number,
-                "title": item.get("title") or "",
-                "frames": frames,
-                "available": available,
-                "selected": selected,
-                "updatedAt": (curation or {}).get("updatedAt"),
-                "relayedAt": (curation or {}).get("relayedAt"),
-                "relayedFrameIds": (curation or {}).get("relayedFrameIds") or [],
-                "pending": pending,
-                "glass": bool(item.get("glass")),
-            }
-        )
-    # A session card with no staged frames still belongs on the staging page so
-    # the operator can add photos from here.  Emit it as a zero-photo card
-    # instead of only listing it as "missing".
-    missing: list[dict[str, Any]] = []
-    if session_meta is not None:
-        seen_cards: set[str] = set()
-        for card in session_meta["cards"]:
-            part = str(card.get("partNumber") or "").strip()
-            if not part:
-                continue
-            key = part.lower()
-            if key in matched or key in seen_cards:
-                continue
-            seen_cards.add(key)
-            item = item_by_key.get(key)
-            barcode = (item.get("barcode") if item else "") or part
-            part_number = (item.get("partNumber") if item else "") or part
-            curation = CURATION.get(barcode)
-            entry = {
-                "barcode": barcode,
-                "partNumber": part_number,
-                "title": (item.get("title") if item else "") or card.get("title") or "",
+                "barcode": part,
+                "partNumber": part,
+                "title": card.get("title") or "",
                 "frames": [],
                 "available": [],
                 "selected": [],
                 "updatedAt": (curation or {}).get("updatedAt"),
                 "relayedAt": (curation or {}).get("relayedAt"),
                 "relayedFrameIds": (curation or {}).get("relayedFrameIds") or [],
-                "pending": True,
+                "pending": False,
                 "missing": True,
-                "noItem": item is None,
-                "glass": bool(item.get("glass")) if item else False,
+                "noItem": True,
+                "glass": False,
             }
-            parts.append(entry)
+        )
+        matched.add(key)
 
-    # The main page (and its saved session) is the source of truth for part
-    # order, so mirror that card order when a session is supplied. Without a
-    # session the parts already sit in scan order from items_in_order.
-    if session_meta is not None:
+    # Mirror the main page's card order exactly (the session is the DOM snapshot
+    # of that page). Parts not on the main page are appended after it.
+    if session_cards:
         card_rank: dict[str, int] = {}
-        for index, card in enumerate(session_meta["cards"]):
+        for index, card in enumerate(session_cards):
             part = str(card.get("partNumber") or "").strip().lower()
             if part and part not in card_rank:
                 card_rank[part] = index
@@ -2590,6 +2746,8 @@ def stage_parts(session: str | None = None) -> dict[str, Any]:
                 str(entry.get("barcode") or ""),
             )
         )
+
+    missing: list[dict[str, Any]] = []
     return {
         "parts": parts,
         "min": MIN_PHOTOS,
@@ -2629,8 +2787,11 @@ def stage_relayed(barcode: str, payload: dict[str, Any] | None = Body(default=No
             {"error": f"too many frames relayed ({len(ids)} > {MAX_PHOTOS})"},
             status_code=422,
         )
+    previous = CURATION.get(data["barcode"]) or {}
+    before = list(previous.get("relayedFrameIds") or [])
     entry = CURATION.mark_relayed(data["barcode"], ids)
-    _trace({"event": "relay", "barcode": data["barcode"], "frameIds": ids})
+    if list(entry.get("relayedFrameIds") or []) != before or not previous.get("relayedAt"):
+        _trace({"event": "relay", "barcode": data["barcode"], "frameIds": ids})
     return {"ok": True, "relayedAt": entry.get("relayedAt"), "relayedFrameIds": entry.get("relayedFrameIds")}
 
 

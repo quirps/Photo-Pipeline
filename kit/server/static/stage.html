@@ -76,6 +76,7 @@
   <div class="stats" id="stats">Loading...</div>
   <span class="ext" id="ext">Extension: checking...</span>
   <button class="btn" id="refresh" type="button">Refresh</button>
+  <button class="btn primary" id="pushall" type="button" title="Clear each part's card on the main page and add every staged photo (adds missing cards too).">Put all in main page</button>
 </header>
 
 <div class="sessionbar" id="sessionbar">
@@ -564,7 +565,7 @@ function updatePart(part) {
       toast("No response from the extension. Is it loaded and the Bulk Imaging page open?", true);
     }, 120000);
     pendingRelays.set(requestId, { part, ids, timer });
-    window.postMessage({ source: "pp-stage", type: "relay", requestId, barcode: part.barcode, frameIds: ids, tabId }, "*");
+    window.postMessage({ source: "pp-stage", type: "relay", requestId, barcode: part.barcode, frameIds: ids, tabId, session: sessionId }, "*");
   });
 }
 
@@ -597,8 +598,51 @@ window.addEventListener("message", (event) => {
     $("ext").className = "ext ok";
   } else if (data.type === "relay-result") {
     handleRelayResult(data);
+  } else if (data.type === "push-all-result") {
+    handlePushAllResult(data);
   }
 });
+
+// ---- Put ALL staged parts on the main page (one click) ----------------------
+let pushAllBusy = false;
+let pushAllTimer = 0;
+function pushAll() {
+  if (pushAllBusy) return;
+  pushAllBusy = true;
+  const button = $("pushall");
+  button.disabled = true;
+  button.textContent = "Pushing every part...";
+  setSync("putting every part on the main page...", "warn");
+  toast("Putting every staged part on the main page. This can take a bit.");
+  const requestId = "pushall-" + Date.now().toString(36);
+  pushAllTimer = setTimeout(() => {
+    if (!pushAllBusy) return;
+    pushAllBusy = false;
+    button.disabled = false;
+    button.textContent = "Put all in main page";
+    setSync("push all timed out", "bad");
+    toast("No response from the extension. Is it loaded and a company page open?", true);
+  }, 900000);
+  window.postMessage({ source: "pp-stage", type: "push-all", requestId, tabId }, "*");
+}
+
+function handlePushAllResult(data) {
+  clearTimeout(pushAllTimer);
+  pushAllBusy = false;
+  const button = $("pushall");
+  button.disabled = false;
+  button.textContent = "Put all in main page";
+  const failed = Array.isArray(data.failed) ? data.failed.length : 0;
+  if (data.ok) {
+    toast("Put " + (data.parts || 0) + " part(s) and " + (data.photos || 0) +
+      " photo(s) on the main page" + (failed ? "; " + failed + " failed" : "") + ".");
+  } else if (data.parts) {
+    toast("Put " + data.parts + " part(s); " + (failed || 1) + " failed. Check the page.", true);
+  } else {
+    toast("Put all failed: " + (data.error || "unknown"), true);
+  }
+  refresh({ quiet: true });
+}
 
 let pingTimer = 0;
 function ping() {
@@ -630,33 +674,22 @@ function signatureOf(data) {
 
 async function refresh(options) {
   const quiet = Boolean(options && options.quiet);
-  if (!sessionId) {
+  if (!sessionId && !quiet) {
+    // A session is only used for ordering; staging must still load without one
+    // (sessions failing must never hide staged parts).
     const context = await requestContext();
     if (context && context.ok) applyContext(context.context || {});
-    if (!sessionId) {
-      $("stats").textContent = "No session yet";
-      $("empty").hidden = false;
-      $("empty").textContent = "Scan a part on the Bulk Imaging page for this tab, then open staging from there.";
-      setSync("no session", "bad");
-      $("parts").textContent = "";
-      return;
-    }
   }
   try {
-    const response = await fetch(
-      "/api/stage/parts?session=" + encodeURIComponent(sessionId),
-      { cache: "no-store" }
-    );
-    if (response.status === 404) {
+    const stageUrl = "/api/stage/parts" +
+      (sessionId ? "?session=" + encodeURIComponent(sessionId) : "");
+    const response = await fetch(stageUrl, { cache: "no-store" });
+    if (response.status === 404 && sessionId) {
+      // The bound session vanished: drop it and retry against all staged parts.
       sessionId = "";
       sessionMeta = null;
       renderSessionMeta();
-      $("stats").textContent = "Session expired";
-      $("empty").hidden = false;
-      $("empty").textContent = "That session no longer exists. Scan a part and open staging again.";
-      setSync("expired", "bad");
-      $("parts").textContent = "";
-      return;
+      return refresh(options);
     }
     if (!response.ok) throw new Error("stage returned " + response.status);
     const data = await response.json();
@@ -715,7 +748,7 @@ async function refresh(options) {
         partNumber: raw.partNumber,
         title: raw.title,
         frames: raw.frames || [],
-        pending: Boolean(raw.pending),
+        pending: Boolean(raw.pending || raw.repair),
         relayedAt: raw.relayedAt || "",
         missing: Boolean(raw.missing),
         noItem: Boolean(raw.noItem),
@@ -742,13 +775,13 @@ async function refresh(options) {
 }
 
 $("refresh").addEventListener("click", () => refresh());
+$("pushall").addEventListener("click", () => pushAll());
 if (params.get("tab")) tabId = params.get("tab");
 if (params.get("session")) sessionId = params.get("session");
 renderSessionMeta();
 
 async function bindAndRefresh() {
-  const context = await requestContext();
-  if (context && context.ok) applyContext(context.context || {});
+  // refresh() resolves the extension context itself when no session is bound.
   await refresh();
   if (!sessionId) {
     contextRetry += 1;

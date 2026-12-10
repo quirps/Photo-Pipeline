@@ -31,13 +31,23 @@
     }
     if (data.type === "relay") {
       chrome.runtime.sendMessage(
-        { type: "pipeline:stage-relay", barcode: data.barcode, frameIds: data.frameIds, tabId: data.tabId },
+        { type: "pipeline:stage-relay", barcode: data.barcode, frameIds: data.frameIds, tabId: data.tabId, session: data.session },
         (response) => {
           const result = response || { ok: false, error: "no response" };
           post(Object.assign(
             { type: "relay-result", requestId: data.requestId, barcode: data.barcode },
             result
           ));
+        }
+      );
+      return;
+    }
+    if (data.type === "push-all") {
+      chrome.runtime.sendMessage(
+        { type: "pipeline:push-all-staged", tabId: data.tabId },
+        (response) => {
+          const result = response || { ok: false, error: "no response" };
+          post(Object.assign({ type: "push-all-result", requestId: data.requestId }, result));
         }
       );
     }

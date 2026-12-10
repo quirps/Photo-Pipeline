@@ -371,6 +371,26 @@ man_part = next((p for p in parts["parts"] if p["barcode"] == "MAN"), None)
 check(man_part is not None, "session-bound staging lists the scanned part (I7)")
 check("available" in man_part and "selected" in man_part, "stage part exposes selection", man_part.keys())
 
+# Regression: staging is NOT limited to the session's cards. Every staged part
+# from today must appear so "Push all staged" can put them all on the main page
+# (this is what the operator means by "every item in staging").
+all_parts = client.get("/api/stage/parts").json()
+all_barcodes = {p["barcode"] for p in all_parts["parts"]}
+staged_other = next(
+    (
+        item.get("barcode")
+        for item in (STORE.snapshot().get("items") or {}).values()
+        if item.get("barcode") != "MAN"
+        and any((f.get("stage") or {}).get("status") == "done" for f in item.get("frames") or [])
+    ),
+    None,
+)
+check(
+    staged_other is not None and staged_other in all_barcodes,
+    "staging lists staged parts outside the bound session (push-all sees every item)",
+    all_barcodes,
+)
+
 # Select + relay exactly what is on the page.
 sel = client.put("/api/stage/MAN", json={"frameIds": [m1, "9999"]}).json()
 check(sel["selected"] == [m1], "staging selection drops unknown frame ids", sel)
@@ -429,6 +449,20 @@ check(client.get(f"/api/sessions/{sid2}").json()["imageCount"] == 1, "photos sur
 r = client.put(f"/api/sessions/{sid2}", json={"cards": [], "allowEmpty": True})
 check(r.status_code == 200, "allowEmpty lets an intentional clear through", r.status_code)
 check(client.get(f"/api/sessions/{sid2}").json()["imageCount"] == 0, "explicit clear removes cards")
+# Shrinking a session must be possible: a single smaller read is refused (a
+# transient partial DOM must not drop cards) but the same smaller set twice is a
+# real deletion and is accepted (previously this 409'd forever, leaving the
+# session permanently stale and out of sync with the main page).
+client.put(f"/api/sessions/{sid2}", json={"cards": [
+    {"partNumber": "S1", "title": ""},
+    {"partNumber": "S2", "title": ""},
+]})
+r = client.put(f"/api/sessions/{sid2}", json={"cards": [{"partNumber": "S1", "title": ""}]})
+check(r.status_code == 409, "one-off smaller snapshot refused (transient guard)", r.status_code)
+r = client.put(f"/api/sessions/{sid2}", json={"cards": [{"partNumber": "S1", "title": ""}]})
+check(r.status_code == 200, "repeated smaller snapshot accepted (card deletion persists)", r.status_code)
+check(len(client.get(f"/api/sessions/{sid2}").json()["cards"]) == 1,
+      "session reflects the operator's card deletion")
 # Bad hash / bad data rejected.
 check(client.put(f"/api/sessions/{sid2}/image/bad hash", json={"dataUrl": "data:image/png;base64,AA=="}).status_code == 400,
       "invalid image hash rejected")

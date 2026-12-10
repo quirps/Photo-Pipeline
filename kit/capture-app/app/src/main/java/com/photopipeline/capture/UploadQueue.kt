@@ -41,7 +41,8 @@ class UploadQueue(context: Context, private val listener: Listener) {
         val barcode: String,
         val attempts: Int,
         val lastError: String,
-        val permanent: Boolean
+        val permanent: Boolean,
+        val createdMs: Long
     )
 
     private data class Entry(
@@ -58,7 +59,10 @@ class UploadQueue(context: Context, private val listener: Listener) {
         // Set when the server rejects the upload with a client error (4xx) that
         // retrying cannot fix (bad token, invalid barcode). The file is kept so
         // the photo is visible and recoverable, but it is not retried forever.
-        var permanent: Boolean = false
+        var permanent: Boolean = false,
+        // When the photo was captured/queued on the phone. Used to order the
+        // Status list by scan time (newest first), not by upload activity.
+        var createdMs: Long = 0L
     )
 
     private val dir = File(context.filesDir, "upload-queue").apply { mkdirs() }
@@ -112,7 +116,8 @@ class UploadQueue(context: Context, private val listener: Listener) {
             token = token,
             context = context,
             stageServer = stageServer,
-            stageToken = stageToken
+            stageToken = stageToken,
+            createdMs = System.currentTimeMillis()
         )
         synchronized(lock) {
             entries.add(entry)
@@ -139,7 +144,8 @@ class UploadQueue(context: Context, private val listener: Listener) {
                 barcode = it.barcode,
                 attempts = it.attempts,
                 lastError = it.lastError ?: "",
-                permanent = it.permanent
+                permanent = it.permanent,
+                createdMs = it.createdMs
             )
         }
     }
@@ -450,7 +456,8 @@ class UploadQueue(context: Context, private val listener: Listener) {
                             stageToken = item.optString("stage_token"),
                             attempts = item.optInt("attempts"),
                             lastError = item.optString("lastError").takeIf { it.isNotBlank() },
-                            permanent = item.optBoolean("permanent", false)
+                            permanent = item.optBoolean("permanent", false),
+                            createdMs = item.optLong("createdMs", 0L)
                         )
                     )
                 }
@@ -477,6 +484,7 @@ class UploadQueue(context: Context, private val listener: Listener) {
                         .put("attempts", entry.attempts)
                         .put("lastError", entry.lastError ?: "")
                         .put("permanent", entry.permanent)
+                        .put("createdMs", entry.createdMs)
                 )
             }
             indexFile.writeText(JSONObject().put("entries", array).toString())
@@ -544,7 +552,8 @@ class UploadQueue(context: Context, private val listener: Listener) {
                         barcode = item.optString("barcode"),
                         attempts = item.optInt("attempts"),
                         lastError = item.optString("lastError"),
-                        permanent = item.optBoolean("permanent", false)
+                        permanent = item.optBoolean("permanent", false),
+                        createdMs = item.optLong("createdMs", 0L)
                     )
                 )
             }

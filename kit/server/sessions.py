@@ -77,6 +77,10 @@ class SessionStore:
         self.lock = threading.RLock()
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
+        # Last rejected shrink per session: a single partial DOM read must not
+        # shrink a session, but the identical smaller set seen twice is a real
+        # operator deletion and is accepted.
+        self._pending_shrink: dict[str, tuple[str, ...]] = {}
         self.guard: dict[str, Any] = {
             "ok": True,
             "day": _today(),
@@ -118,6 +122,21 @@ class SessionStore:
             if candidate.is_file():
                 return candidate
         return None
+
+    @staticmethod
+    def _cards_key(cards: list[dict[str, Any]]) -> str:
+        """Stable identity of the saved card set, for no-op snapshot detection."""
+        return json.dumps(
+            [
+                [
+                    str(card.get("partNumber") or ""),
+                    str(card.get("title") or ""),
+                    [str(image.get("hash") or "") for image in (card.get("images") or [])],
+                ]
+                for card in cards
+            ],
+            ensure_ascii=False,
+        )
 
     def _summaries(self) -> list[dict[str, Any]]:
         out: list[dict[str, Any]] = []
@@ -286,6 +305,7 @@ class SessionStore:
                 "label": str(label or "")[:80],
                 "createdAt": _now(),
                 "updatedAt": _now(),
+                "rev": 0,
                 "cards": [],
             }
             self._write(directory, data)
@@ -397,18 +417,43 @@ class SessionStore:
                     })
                 clean_cards.append({"partNumber": part, "title": title, "images": clean_images})
 
-            # A transient/partial DOM read on the bulk page must never shrink or
-            # wipe a session. Refuse to drop cards (9 -> 1) or clear a session
-            # that still holds images unless the caller explicitly confirms.
             existing_cards = data.get("cards") or []
+            # Idempotent writes: an identical snapshot is a no-op. This is what
+            # keeps a well-behaved client from generating hundreds of rewrites.
+            if self._cards_key(clean_cards) == self._cards_key(existing_cards):
+                self._pending_shrink.pop(session_id, None)
+                return {
+                    "ok": True,
+                    "id": session_id,
+                    "cardCount": len(clean_cards),
+                    "imageCount": len(referenced),
+                    "updatedAt": data.get("updatedAt"),
+                    "rev": int(data.get("rev") or 0),
+                    "unchanged": True,
+                }
+
+            # A transient/partial DOM read on the bulk page must never shrink or
+            # wipe a session.  Refuse the first time a smaller set is seen, but
+            # accept it when the *same* smaller set is reported again: that is a
+            # real operator deletion (removing a card from the main page), which
+            # previously 409'd forever and left the session permanently stale.
             if not allow_empty and len(clean_cards) < len(existing_cards):
-                raise ValueError(
-                    "refusing to drop session cards ("
-                    + str(len(clean_cards))
-                    + " < "
-                    + str(len(existing_cards))
-                    + "); pass allowEmpty to confirm"
+                signature = tuple(
+                    sorted(str(card.get("partNumber") or "").lower() for card in clean_cards)
                 )
+                if self._pending_shrink.get(session_id) != signature:
+                    self._pending_shrink[session_id] = signature
+                    raise ValueError(
+                        "refusing to drop session cards ("
+                        + str(len(clean_cards))
+                        + " < "
+                        + str(len(existing_cards))
+                        + "); snapshot again to confirm the smaller set"
+                    )
+                # Second identical smaller read: honour the deletion.
+                self._pending_shrink.pop(session_id, None)
+            else:
+                self._pending_shrink.pop(session_id, None)
             if (
                 not clean_cards
                 and not allow_empty
@@ -429,6 +474,7 @@ class SessionStore:
                         pass
 
             data["cards"] = clean_cards
+            data["rev"] = int(data.get("rev") or 0) + 1
             data["updatedAt"] = _now()
             data["day"] = today
             self._write(directory, data)
@@ -439,6 +485,7 @@ class SessionStore:
             "cardCount": len(clean_cards),
             "imageCount": len(referenced),
             "updatedAt": data["updatedAt"],
+            "rev": data["rev"],
         }
 
     def put_image(self, session_id: str, image_hash: str, data_url: Any) -> dict[str, Any]:

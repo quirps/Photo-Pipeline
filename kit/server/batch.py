@@ -420,6 +420,7 @@ class BatchStore:
                         "previewAbsoluteUrl": base_url.rstrip("/") + preview,
                         "originalUrl": raw,
                         "originalAbsoluteUrl": (base_url.rstrip("/") + raw) if raw else "",
+                        "useOriginal": bool(frame.get("useOriginal")),
                         "width": (stage.get("metrics") or {}).get("width"),
                         "height": (stage.get("metrics") or {}).get("height"),
                         "productDeltaMax": (stage.get("metrics") or {}).get("product_delta_max"),
@@ -517,6 +518,7 @@ def render_to_dir(
     """
     import cv2
     from stage import (
+        classify_closeup,
         clean_stage,
         glass_stage,
         hard_gate,
@@ -551,7 +553,21 @@ def render_to_dir(
             )
 
     stage_started = time.perf_counter()
-    if heal_mode:
+    closeup_info = classify_closeup(image)
+    if closeup_info.get("closeup"):
+        # Close-up of the product: there is little/no paper sheet to remove, so
+        # keying the background out would erase the object. Keep the real
+        # background with a gentle lightness pass.
+        result = lightness_stage(image)
+        result.setdefault("params", {})["closeup_guard"] = (
+            closeup_info.get("reason") or "close-up; kept the real background"
+        )
+        _li = result.get("lasso_info") if isinstance(result.get("lasso_info"), dict) else {}
+        _li["mode"] = "lightness"
+        _li["closeup"] = True
+        _li["border_paper_fraction"] = closeup_info.get("border_paper_fraction")
+        result["lasso_info"] = _li
+    elif heal_mode:
         result = heal_stage(image, glass=glass)
     elif wash_mode:
         result = wash_stage(image, glass=glass)
@@ -597,6 +613,7 @@ def render_to_dir(
         or _params.get("clean_error")
         or _params.get("glass_error")
         or _params.get("heal_error")
+        or _params.get("closeup_guard")
         or ""
     )
 

@@ -59,6 +59,31 @@ WASH_GUARD_MIN_AREA = float(os.environ.get("PIPELINE_WASH_GUARD_MIN_AREA", "0.00
 WASH_REQUIRE_PAPER = os.environ.get("PIPELINE_WASH_REQUIRE_PAPER", "1") != "0"
 WASH_PAPER_MAX_SAT = float(os.environ.get("PIPELINE_WASH_PAPER_MAX_SAT", "30"))
 
+# Close-up guard. A normal staging shot has the product on a visible white/grey
+# paper sheet, so the outer border is plain (pale, low-saturation, textureless)
+# paper. A close-up fills the frame with product, leaving little/no paper on the
+# border; removing the "background" there is exactly what erases the object. The
+# binary decision is "is a paper sheet backdrop actually visible?" and, when it
+# is not, the caller keeps the real background (gentle lightness) instead of
+# keying it out. Set PIPELINE_CLOSEUP_GUARD=0 to disable.
+CLOSEUP_GUARD = os.environ.get("PIPELINE_CLOSEUP_GUARD", "1") != "0"
+CLOSEUP_BORDER_PAPER_MIN = float(
+    os.environ.get("PIPELINE_CLOSEUP_BORDER_PAPER_MIN", "0.45")
+)
+CLOSEUP_PAPER_MIN_L = float(os.environ.get("PIPELINE_CLOSEUP_PAPER_MIN_L", "165"))
+CLOSEUP_PAPER_MAX_SAT = float(
+    os.environ.get("PIPELINE_CLOSEUP_PAPER_MAX_SAT", "38")
+)
+CLOSEUP_PAPER_MAX_STD = float(os.environ.get("PIPELINE_CLOSEUP_PAPER_MAX_STD", "9"))
+CLOSEUP_BORDER_PCT = float(os.environ.get("PIPELINE_CLOSEUP_BORDER_PCT", "8"))
+CLOSEUP_MASK_MAX_COVERAGE = float(
+    os.environ.get("PIPELINE_CLOSEUP_MASK_MAX_COVERAGE", "0.62")
+)
+# If almost the whole frame reads as flat paper, there is no separable
+# product/backdrop pair; keying it would just produce a blank image (this is what
+# erases a white/pale product that shares the sheet's colour).
+CLOSEUP_BLANK_PAPER = float(os.environ.get("PIPELINE_CLOSEUP_BLANK_PAPER", "0.92"))
+
 # Weak background healing (heal mode). Unlike wash, which rebuilds the whole
 # backdrop from a synthetic paper field, heal keeps the real paper and repairs
 # only anomalies: dust, hairs, specks, scratches, tape/ink marks and creases are
@@ -1379,6 +1404,112 @@ def stage_image(
         "feather": feather,
         "spec": SPEC.strip(),
     }
+    return result
+
+
+def classify_closeup(
+    image: np.ndarray, mask: np.ndarray | None = None
+) -> dict[str, Any]:
+    """Binary "is this a close-up of the product" decision.
+
+    Returns ``closeup=True`` when the shot has little or no plain white/grey
+    paper sheet around the border (so there is no real backdrop to remove), or
+    when the product mask already fills most of the frame. The background should
+    look like a sheet; pale areas only count as backdrop when they are flat and
+    textureless, so a product that merely shares the paper's colour is not
+    mistaken for background.
+    """
+    result: dict[str, Any] = {
+        "closeup": False,
+        "border_paper_fraction": 1.0,
+        "paper_fraction": 1.0,
+        "mask_coverage": None,
+        "reason": "",
+    }
+    if not CLOSEUP_GUARD or image is None or getattr(image, "size", 0) == 0:
+        return result
+    h, w = image.shape[:2]
+    if h < 8 or w < 8:
+        return result
+
+    scale = min(1.0, 320.0 / float(max(h, w)))
+    if scale < 1.0:
+        small = cv2.resize(
+            image,
+            (max(8, int(w * scale)), max(8, int(h * scale))),
+            interpolation=cv2.INTER_AREA,
+        )
+    else:
+        small = image
+    sh, sw = small.shape[:2]
+
+    hsv = cv2.cvtColor(small, cv2.COLOR_BGR2HSV)
+    sat = hsv[:, :, 1].astype(np.float32)
+    lab = cv2.cvtColor(small, cv2.COLOR_BGR2LAB)
+    light = lab[:, :, 0].astype(np.float32)  # 0-255 scale
+    gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY).astype(np.float32)
+    ksize = max(3, (int(min(sh, sw) * 0.03) | 1))
+    mean = cv2.blur(gray, (ksize, ksize))
+    sqmean = cv2.blur(gray * gray, (ksize, ksize))
+    local_std = np.sqrt(np.maximum(sqmean - mean * mean, 0.0))
+
+    paper = (
+        (light >= CLOSEUP_PAPER_MIN_L)
+        & (sat <= CLOSEUP_PAPER_MAX_SAT)
+        & (local_std <= CLOSEUP_PAPER_MAX_STD)
+    )
+    paper_fraction = float(paper.mean())
+
+    border_px = max(2, int(round(min(sh, sw) * CLOSEUP_BORDER_PCT / 100.0)))
+    border = np.zeros_like(paper)
+    border[:border_px, :] = True
+    border[-border_px:, :] = True
+    border[:, :border_px] = True
+    border[:, -border_px:] = True
+    border_total = int(border.sum())
+    border_paper = (
+        float((paper & border).sum()) / border_total if border_total else 1.0
+    )
+
+    mask_coverage = None
+    if mask is not None and getattr(mask, "size", 0):
+        resized = cv2.resize(
+            (mask > 0).astype(np.uint8), (sw, sh), interpolation=cv2.INTER_NEAREST
+        )
+        mask_coverage = float(resized.mean())
+
+    closeup = False
+    reason = ""
+    if mask_coverage is not None and mask_coverage >= CLOSEUP_MASK_MAX_COVERAGE:
+        closeup = True
+        reason = (
+            f"product fills {mask_coverage * 100:.0f}% of the frame (close-up); "
+            "kept the real background"
+        )
+    elif border_paper < CLOSEUP_BORDER_PAPER_MIN:
+        closeup = True
+        reason = (
+            "no paper-sheet backdrop at the edges "
+            f"(border paper {border_paper * 100:.0f}% < "
+            f"{CLOSEUP_BORDER_PAPER_MIN * 100:.0f}%); likely a close-up, kept the "
+            "real background"
+        )
+    elif paper_fraction >= CLOSEUP_BLANK_PAPER:
+        closeup = True
+        reason = (
+            f"{paper_fraction * 100:.0f}% of the frame is flat pale paper; no "
+            "separable product, kept the real background"
+        )
+
+    result.update(
+        {
+            "closeup": closeup,
+            "border_paper_fraction": round(border_paper, 4),
+            "paper_fraction": round(paper_fraction, 4),
+            "mask_coverage": (round(mask_coverage, 4) if mask_coverage is not None else None),
+            "reason": reason,
+        }
+    )
     return result
 
 

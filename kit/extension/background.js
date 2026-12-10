@@ -227,6 +227,17 @@ async function tabSessionId(tabId) {
   }
 }
 
+// Staged parts, scoped to the SAME main page the operator is on (by that tab's
+// session). Without this, a tab bound to one Bulk page would be handed every
+// other page's parts and push them into the wrong page.
+async function getStageParts(tabId, sessionId) {
+  let sid = String(sessionId || "");
+  if (!sid) {
+    try { sid = await tabSessionId(tabId); } catch (error) { sid = ""; }
+  }
+  return getJson("/api/stage/parts" + (sid ? "?session=" + encodeURIComponent(sid) : ""));
+}
+
 async function stageContext(preferredTabId) {
   const preferred = Number(preferredTabId || 0);
   // Trust the tab we were explicitly told about first; its URL may not match a
@@ -243,13 +254,15 @@ async function stageContext(preferredTabId) {
     }
   }
   const tabs = await chrome.tabs.query({});
-  const bulk = tabs.filter((tab) => tab.id && looksLikeBulkPage(tab.url));
-  if (!bulk.length) return { context: { tabId: null, sessionId: "", title: "" } };
+  // The company page URL no longer contains "bulkimaging", so match ANY
+  // swedemom.com tab (same rule the relay uses) instead of the old URL pattern.
+  const company = tabs.filter((tab) => tab.id && isCompanyPage(tab.url));
+  if (!company.length) return { context: { tabId: null, sessionId: "", title: "" } };
 
-  let ordered = bulk.slice().sort((a, b) => (b.lastAccessed || 0) - (a.lastAccessed || 0));
+  let ordered = company.slice().sort((a, b) => (b.lastAccessed || 0) - (a.lastAccessed || 0));
   const active = tabs.find((tab) => tab.active) || null;
   if (active && active.id) {
-    const found = bulk.find((tab) => tab.id === active.id);
+    const found = company.find((tab) => tab.id === active.id);
     if (found) ordered = [found].concat(ordered.filter((tab) => tab.id !== found.id));
   }
 
@@ -271,18 +284,23 @@ async function openStage(tabId, sessionId) {
   return { tabId: created.id || null, url };
 }
 
-async function stageRelay(barcode, frameIds, tabId) {
+async function stageRelay(barcode, frameIds, tabId, sessionId) {
   const reqId = newReqId();
   const ids = Array.isArray(frameIds) ? frameIds.map((value) => String(value)) : [];
   if (!barcode) throw new Error("No part to relay.");
   if (!ids.length) throw new Error("Select at least one photo.");
   if (ids.length > MAX_IMAGES) throw new Error("Select " + MAX_IMAGES + " or fewer photos.");
-  const parts = await getJson("/api/stage/parts");
+
+  const tabs = await chrome.tabs.query({});
+  const tab = pickCompanyTab(tabs, tabId);
+  if (!tab || !tab.id) throw new Error("Open the company Bulk Imaging page first.");
+
+  const parts = await getStageParts(tab.id, sessionId);
   const key = String(barcode).toLowerCase();
   const part = (parts.parts || []).find(
     (entry) => String(entry.barcode || "").toLowerCase() === key
   );
-  if (!part) throw new Error("Part " + barcode + " has no staged photos.");
+  if (!part) throw new Error("Part " + barcode + " has no staged photos on this page.");
   const byId = new Map();
   for (const frame of part.frames || []) byId.set(String(frame.frameId), frame);
   const picked = [];
@@ -292,13 +310,13 @@ async function stageRelay(barcode, frameIds, tabId) {
   }
   if (!picked.length) throw new Error("The selected photos are no longer available.");
 
-  const tabs = await chrome.tabs.query({});
-  const tab = pickCompanyTab(tabs, tabId);
-  if (!tab || !tab.id) throw new Error("Open the company Bulk Imaging page first.");
-
   const images = [];
   for (const frame of picked.slice(0, MAX_IMAGES)) {
-    const dataUrl = await fetchDataUrl(SERVER + frame.previewUrl);
+    // A frame the operator reverted stays the raw original, even on re-push.
+    const source = frame.useOriginal && (frame.originalAbsoluteUrl || frame.originalUrl)
+      ? (frame.originalAbsoluteUrl || (SERVER + frame.originalUrl))
+      : SERVER + frame.previewUrl;
+    const dataUrl = await fetchDataUrl(source);
     images.push({ frameId: frame.frameId, dataUrl });
   }
 
@@ -604,6 +622,182 @@ async function fixLight(tabId, barcode, photoIndex, frameId, direction, strength
   };
 }
 
+// Per-photo "revert to original": find the pipeline frame behind the clicked
+// thumbnail, fetch that frame's RAW upload (before background removal) and put
+// it back in the same slot. Every revert is logged as feedback so the learning
+// loop sees exactly which washes the operator rejected and reverted.
+async function revertToOriginal(tabId, barcode, photoIndex, frameIdHint) {
+  if (!tabId) throw new Error("No company tab to revert in.");
+  const part = String(barcode || "").trim();
+  if (!part) throw new Error("No part number for that photo.");
+  const slot = Math.max(1, Number(photoIndex) || 1);
+
+  let frameId = String(frameIdHint || "").trim();
+  let match = null;
+  const staged = await getStaged(part);
+  const images = Array.isArray(staged.images) ? staged.images : [];
+  let entry = frameId ? images.find((image) => String(image.frameId) === frameId) : null;
+  if (!entry) {
+    // No usable hint (or it points at a frame that is no longer staged):
+    // identify the clicked photo by its pixels.
+    const infoResults = await chrome.scripting.executeScript({
+      target: { tabId },
+      world: "MAIN",
+      func: thumbDataUrlInPage,
+      args: [{ barcode: part, photoIndex: slot }]
+    });
+    const info = infoResults && infoResults[0] ? infoResults[0].result : null;
+    if (!info || !info.ok) throw new Error(info ? info.error : "could not read the photo");
+    match = await matchPhoto(part, info.image);
+    if (!match || !match.frameId) throw new Error("That photo does not match a pipeline frame.");
+    if (match.matched === false) {
+      throw new Error("That photo does not match a pipeline frame (distance " + match.distance + ").");
+    }
+    frameId = String(match.frameId);
+    entry = images.find((image) => String(image.frameId) === frameId);
+  }
+
+  if (!entry || !entry.originalAbsoluteUrl) {
+    throw new Error("No original photo is stored for this frame.");
+  }
+  const dataUrl = await fetchDataUrl(entry.originalAbsoluteUrl);
+  const results = await chrome.scripting.executeScript({
+    target: { tabId },
+    world: "MAIN",
+    func: replaceCardPhotoInPage,
+    args: [{ barcode: part, photoIndex: slot, dataUrl, frameId }]
+  });
+  const replaced = results && results[0] ? results[0].result : null;
+  if (!replaced || !replaced.ok) {
+    throw new Error(replaced ? replaced.error : "the page did not accept the original photo");
+  }
+
+  const order = images.map((image) => String(image.frameId));
+  recordFeedback(tabId, {
+    part,
+    frameId,
+    slotIndex: slot,
+    orderSnapshot: order,
+    stageId: entry.id || "",
+    text: "Operator reverted photo #" + slot + " to the un-background-removed original.",
+    kind: "revert-original",
+    severity: "info",
+    autoFix: {
+      type: "revert-original",
+      frameId,
+      stageId: entry.id || "",
+      photoIndex: slot,
+      matchDistance: match ? match.distance : null,
+      stageRule: entry.rule || "",
+      similarCount: entry.similarCount || 1
+    },
+    match: match ? { distance: match.distance, matched: match.matched } : null
+  }).catch(() => {});
+
+  syncSlots(tabId, part).catch(() => {});
+  return {
+    ok: true,
+    frameId,
+    stageId: entry.id || "",
+    photoIndex: slot,
+    distance: match ? match.distance : null
+  };
+}
+
+// Non-destructive sync: ensure every selected staged frame is on the card by
+// APPENDING only the ones that are missing. Never clears existing photos, so a
+// partial/failed add can never delete photos the operator is using.
+async function repairPart(tabId, barcode, sessionId) {
+  const tab = pickCompanyTab(await chrome.tabs.query({}), tabId);
+  if (!tab || !tab.id) throw new Error("Open the company Bulk Imaging page first.");
+  const parts = await getStageParts(tab.id, sessionId);
+  const part = (parts.parts || []).find(
+    (entry) => String(entry.barcode || "").toLowerCase() === String(barcode).toLowerCase()
+  );
+  if (!part) throw new Error("Part " + barcode + " is not on this page's staging.");
+  const frames = part.frames || [];
+  const byId = new Map();
+  for (const frame of frames) byId.set(String(frame.frameId), frame);
+  const selected = (part.selected && part.selected.length
+    ? part.selected
+    : frames.map((frame) => frame.frameId)).map(String).slice(0, MAX_IMAGES);
+
+  const infoResults = await chrome.scripting.executeScript({
+    target: { tabId: tab.id },
+    world: "MAIN",
+    func: readCardImageInfo,
+    args: [{ barcode: part.barcode || barcode }]
+  });
+  const info = infoResults && infoResults[0] ? infoResults[0].result : null;
+  if (!info) throw new Error("Could not read the card.");
+  if (!info.exists) {
+    // No card yet: create it normally (there is nothing to destroy).
+    return stageRelay(part.partNumber || part.barcode || barcode, selected, tab.id, sessionId);
+  }
+
+  // Trust the actual image bytes on the card, NOT the data-pp-frame-id tags:
+  // those tags go stale when the site re-renders and made repair believe a
+  // missing photo was already present (so it was never added).
+  const currentImages = new Set(info.images || []);
+  let total = (info.images || []).length;
+  const additions = [];
+  const presentSelected = [];
+  for (const id of selected) {
+    const frame = byId.get(id);
+    if (!frame) continue;
+    const source = frame.useOriginal && (frame.originalAbsoluteUrl || frame.originalUrl)
+      ? (frame.originalAbsoluteUrl || (SERVER + frame.originalUrl))
+      : SERVER + frame.previewUrl;
+    const dataUrl = await fetchDataUrl(source);
+    if (currentImages.has(dataUrl)) { presentSelected.push(id); continue; }
+    if (total + additions.length >= MAX_IMAGES) break;
+    additions.push({ frameId: id, dataUrl });
+  }
+
+  const markIds = new Set(presentSelected.map(String));
+
+  let addedIds = [];
+  let out = null;
+  if (additions.length) {
+    // Reuse the proven per-file add loop (fresh target each attempt) but with
+    // noClear so existing photos are never removed.
+    const res = await chrome.scripting.executeScript({
+      target: { tabId: tab.id },
+      world: "MAIN",
+      func: setCardPhotosInPage,
+      args: [{
+        barcode: part.barcode || barcode,
+        partNumber: part.partNumber || barcode,
+        images: additions,
+        noClear: true
+      }]
+    });
+    out = res && res[0] ? res[0].result : null;
+    addedIds = out && Array.isArray(out.frameIds) ? out.frameIds : [];
+    for (const id of addedIds) markIds.add(String(id));
+  }
+
+  const relayedIds = PP.selectRelayedIds(Array.from(markIds));
+  // Only record a relay when this pass actually added something. Re-posting the
+  // same set on every sweep was a no-op write that fed the sync loop.
+  if (addedIds.length && relayedIds.length) {
+    try {
+      await fetch(SERVER + "/api/stage/" + encodeURIComponent(part.barcode || barcode) + "/relayed", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ frameIds: relayedIds })
+      });
+    } catch (error) { /* best effort */ }
+  }
+  if (addedIds.length) syncSlots(tab.id, part.barcode || barcode).catch(() => {});
+  return {
+    ok: out ? out.ok !== false : true,
+    added: addedIds.length,
+    total: out && out.total ? out.total : total + addedIds.length,
+    frameIds: addedIds
+  };
+}
+
 async function injectSite(tabId) {
   if (!tabId) throw new Error("No tab to inject into.");
   await chrome.scripting.executeScript({ target: { tabId }, files: ["site.js", "notify.js", "sessions.js"] });
@@ -611,6 +805,13 @@ async function injectSite(tabId) {
 
 function looksLikeBulkPage(url) {
   return /bulkimaging|bulk[-_]imaging/i.test(String(url || ""));
+}
+
+// Any non-local swedemom.com tab is a valid company page. The Bulk Imaging URL
+// changed and no longer contains "bulkimaging", so this is the reliable test.
+function isCompanyPage(url) {
+  const text = String(url || "");
+  return /swedemom\.com/i.test(text) && !/127\.0\.0\.1|localhost/i.test(text);
 }
 
 // Pick the company tab to relay into. Accept ANY swedemom.com page (the bulk
@@ -706,7 +907,7 @@ async function buildPayload(barcode, original) {
   const selected = manifest.images.slice(0, MAX_IMAGES);
   const images = [];
   for (const image of selected) {
-    const sourceUrl = original && image.originalAbsoluteUrl
+    const sourceUrl = (original || image.useOriginal) && image.originalAbsoluteUrl
       ? image.originalAbsoluteUrl
       : (image.previewAbsoluteUrl || image.absoluteUrl);
     const dataUrl = await fetchDataUrl(sourceUrl);
@@ -868,6 +1069,28 @@ function thumbDataUrlInPage(payload) {
     width: img ? img.naturalWidth : null,
     height: img ? img.naturalHeight : null
   };
+}
+
+function readCardImageInfo(payload) {
+  const part = String((payload && payload.barcode) || "").toLowerCase();
+  const card = Array.from(document.querySelectorAll(".bi-card")).find((c) => {
+    const badge = c.querySelector(".part-number-badge");
+    return badge && badge.textContent.trim().toLowerCase() === part;
+  });
+  if (!card) return { ok: true, exists: false, images: [], frameIds: [] };
+  const wrappers = Array.from(card.querySelectorAll(".thumbnail-wrapper")).filter(
+    (wrapper) => !wrapper.classList.contains("placeholder-box") && wrapper.querySelector("img")
+  );
+  const images = [];
+  const frameIds = [];
+  for (const wrapper of wrappers) {
+    const img = wrapper.querySelector("img");
+    const data = wrapper.getAttribute("data-img") || (img && img.src) || "";
+    if (data) images.push(data);
+    const fid = wrapper.getAttribute("data-pp-frame-id");
+    if (fid) frameIds.push(String(fid));
+  }
+  return { ok: true, exists: true, images, frameIds };
 }
 
 function replaceCardPhotoInPage(payload) {
@@ -1163,7 +1386,7 @@ function replaceCardPhotoInPage(payload) {
   return queued;
 }
 
-function setCardPhotosInPage(payload) {
+async function setCardPhotosInPage(payload) {
   const MAX = 7;
   const partNumber = String((payload && payload.partNumber) || (payload && payload.barcode) || "");
   const barcode = String((payload && payload.barcode) || partNumber);
@@ -1349,7 +1572,8 @@ function setCardPhotosInPage(payload) {
       seen.add(entry.dataUrl);
       uniq.push(entry);
     }
-    const cleared = await clearPhotos();
+    const noClear = Boolean(payload && payload.noClear);
+    const cleared = noClear ? true : await clearPhotos();
     if (!cleared) {
       return { ok: false, error: "Could not clear the existing photos on the card. Remove them manually (do not use Reset, which sends them to the upload area) and retry.", cleared: false };
     }
@@ -1788,10 +2012,10 @@ function fetchPartConditionInPage(arg) {
 }
 
 async function pushAllStaged(tabId) {
-  // Full sync: for every part that has staged frames, clear the card and add the
-  // current staged set (the same clear+verify path the relay uses). This makes
-  // the main page exactly match staging regardless of what was there before.
-  const parts = await getJson("/api/stage/parts");
+  // Non-destructive full sync: for every part with staged frames, ensure each
+  // selected photo is present by APPENDING missing ones (creates missing cards).
+  // Existing photos are never cleared, so this cannot delete the operator's work.
+  const parts = await getStageParts(tabId);
   const list = Array.isArray(parts.parts) ? parts.parts : [];
   let partsDone = 0;
   let photos = 0;
@@ -1803,8 +2027,8 @@ async function pushAllStaged(tabId) {
     const ids = (frames || []).map(String);
     if (!ids.length) continue;
     try {
-      const res = await stageRelay(part.partNumber || part.barcode, ids, tabId);
-      if (res && res.ok) {
+      const res = await repairPart(tabId, part.partNumber || part.barcode, "");
+      if (res && res.ok !== false) {
         partsDone += 1;
         photos += res.added || 0;
       } else {
@@ -1815,6 +2039,62 @@ async function pushAllStaged(tabId) {
     }
   }
   return { ok: failed.length === 0, parts: partsDone, photos, failed };
+}
+
+// Automatically push staged parts that are NOT on the main page yet. Asynchronous
+// staging finishes after the operator has moved to the next scan, so an active
+// -only auto-push leaves earlier parts pending forever. This sweeps every
+// pending part (except the one currently being captured, which the fast active
+// auto-push handles) so the main page always converges to staging.
+let pendingSyncRunning = false;
+const pendingSyncFailures = new Map();
+async function syncPendingStaged(tabId, activeBarcode) {
+  if (pendingSyncRunning) return { ok: true, busy: true, parts: 0, photos: 0, failed: [] };
+  if (!tabId) return { ok: false, error: "No company tab." };
+  pendingSyncRunning = true;
+  try {
+    const parts = await getStageParts(tabId, "");
+    const list = (Array.isArray(parts.parts) ? parts.parts : []).filter((part) => {
+      if (!part.pending && !part.repair) return false;
+      if (part.missing || part.noItem) return false;
+      return (part.frames || []).length > 0;
+    });
+    let partsDone = 0;
+    let photos = 0;
+    const failed = [];
+    const now = Date.now();
+    for (const part of list) {
+      const frames = (part.selected && part.selected.length)
+        ? part.selected
+        : (part.frames || []).map((frame) => frame.frameId);
+      const ids = (frames || []).map(String);
+      if (!ids.length) continue;
+      const key = String(part.barcode || part.partNumber || "");
+      const signature = ids.join(",");
+      const previous = pendingSyncFailures.get(key);
+      if (previous && previous.signature === signature && now - previous.at < 45000) {
+        continue; // recently failed for this exact set; back off
+      }
+      try {
+        // Append-only repair: add missing photos, never clear existing ones.
+        const res = await repairPart(tabId, part.partNumber || part.barcode, "");
+        if (res && res.ok !== false) {
+          partsDone += 1;
+          photos += res.added || 0;
+          pendingSyncFailures.delete(key);
+        } else {
+          failed.push({ part: part.partNumber || part.barcode, error: String((res && res.error) || "incomplete") });
+          pendingSyncFailures.set(key, { signature, at: now });
+        }
+      } catch (error) {
+        failed.push({ part: part.partNumber || part.barcode, error: String(error.message || error) });
+        pendingSyncFailures.set(key, { signature, at: now });
+      }
+    }
+    return { ok: failed.length === 0, parts: partsDone, photos, failed };
+  } finally {
+    pendingSyncRunning = false;
+  }
 }
 
 async function autoPush(tabId, barcode, sinceIso, pushedIds, original) {
@@ -1840,7 +2120,7 @@ async function autoPush(tabId, barcode, sinceIso, pushedIds, original) {
   if (!wanted.length) return { pushed: [], result: null };
   const images = [];
   for (const image of wanted) {
-    const sourceUrl = original && image.originalAbsoluteUrl
+    const sourceUrl = (original || image.useOriginal) && image.originalAbsoluteUrl
       ? image.originalAbsoluteUrl
       : (image.previewAbsoluteUrl || image.absoluteUrl);
     const dataUrl = await fetchDataUrl(sourceUrl);
@@ -1880,7 +2160,7 @@ async function fillActiveTab(barcodeOverride, original) {
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
   if (!tab || !tab.id) throw new Error("No active tab.");
   const url = tab.url || "";
-  if (!looksLikeBulkPage(url)) {
+  if (!isCompanyPage(url)) {
     throw new Error("Open the company Bulk Imaging page first.");
   }
   const status = await getStatus();
@@ -2171,6 +2451,16 @@ function fillPageInPage(payload) {
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (!message || !message.type) return;
+  if (message.type === "pipeline:log") {
+    serverLog(
+      String(message.stage || "extension"),
+      String(message.event || "client"),
+      (message.fields && typeof message.fields === "object") ? message.fields : {},
+      String(message.level || "info")
+    );
+    sendResponse({ ok: true });
+    return true;
+  }
   if (message.type === "pipeline:status") {
     getStatus()
       .then((status) => sendResponse({ ok: true, status }))
@@ -2271,6 +2561,13 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       .catch((error) => sendResponse({ ok: false, error: String(error.message || error) }));
     return true;
   }
+  if (message.type === "pipeline:revert-original") {
+    const tabId = (sender && sender.tab && sender.tab.id) || message.tabId;
+    revertToOriginal(tabId, message.barcode, message.photoIndex, message.frameId)
+      .then((data) => sendResponse(data))
+      .catch((error) => sendResponse({ ok: false, error: String(error.message || error) }));
+    return true;
+  }
   if (message.type === "pipeline:feedback") {
     const tabId = sender && sender.tab && sender.tab.id;
     recordFeedback(tabId, message)
@@ -2359,7 +2656,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     return true;
   }
   if (message.type === "pipeline:stage-relay") {
-    stageRelay(message.barcode, message.frameIds, message.tabId)
+    stageRelay(message.barcode, message.frameIds, message.tabId, message.session)
       .then((result) => sendResponse(result))
       .catch((error) => sendResponse({ ok: false, error: String(error.message || error) }));
     return true;
@@ -2367,6 +2664,13 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message.type === "pipeline:push-all-staged") {
     const tabId = Number(message.tabId || (sender && sender.tab && sender.tab.id) || 0);
     pushAllStaged(tabId)
+      .then((result) => sendResponse({ ok: true, ...result }))
+      .catch((error) => sendResponse({ ok: false, error: String(error.message || error) }));
+    return true;
+  }
+  if (message.type === "pipeline:sync-pending") {
+    const tabId = Number(message.tabId || (sender && sender.tab && sender.tab.id) || 0);
+    syncPendingStaged(tabId, message.active)
       .then((result) => sendResponse({ ok: true, ...result }))
       .catch((error) => sendResponse({ ok: false, error: String(error.message || error) }));
     return true;
