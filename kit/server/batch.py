@@ -7,7 +7,7 @@ import queue
 import re
 import threading
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -23,6 +23,18 @@ STAGE_EXTERNAL = os.environ.get("PIPELINE_STAGE_EXTERNAL", "").strip().lower() i
     "true",
     "yes",
     "on",
+)
+# Even in external mode, a frame that stays "queued" this long is assumed to
+# have lost its relay (home stage service unreachable, phone relay failed, git
+# worker down). The fallback sweeper stages such frames locally so a photo can
+# never be stranded in "queued" forever. Tunable for slow external workers.
+STAGE_FALLBACK_SEC = float(os.environ.get("PIPELINE_STAGE_FALLBACK_SEC", "120"))
+STAGE_FALLBACK_POLL = float(os.environ.get("PIPELINE_STAGE_FALLBACK_POLL", "20"))
+# Only rescue frames that were queued recently. Ancient frames left over from
+# old bugs are NOT re-staged automatically (that would churn the whole backlog);
+# they are left for an explicit clean-up. Window is the max age, in seconds.
+STAGE_FALLBACK_MAX_AGE = float(
+    os.environ.get("PIPELINE_STAGE_FALLBACK_MAX_AGE", "2700")
 )
 
 
@@ -663,6 +675,8 @@ class StageQueue:
         self.threads: list[threading.Thread] = []
         self.lock = threading.Lock()
         self.learning: Any = None
+        self._sweeping: set[str] = set()
+        self._sweeper: threading.Thread | None = None
 
     def start(self) -> None:
         with self.lock:
@@ -676,6 +690,67 @@ class StageQueue:
                 )
                 thread.start()
                 self.threads.append(thread)
+            # In external mode, a background sweeper rescues frames whose relay
+            # never completed so they are never stuck queued forever.
+            if STAGE_EXTERNAL and (self._sweeper is None or not self._sweeper.is_alive()):
+                self._sweeper = threading.Thread(
+                    target=self._sweeper_loop,
+                    name="stage-fallback",
+                    daemon=True,
+                )
+                self._sweeper.start()
+
+    @staticmethod
+    def _parse_iso(value: Any) -> datetime | None:
+        if not value:
+            return None
+        try:
+            text = str(value)
+            if text.endswith("Z"):
+                text = text[:-1] + "+00:00"
+            parsed = datetime.fromisoformat(text)
+            if parsed.tzinfo is None:
+                parsed = parsed.replace(tzinfo=timezone.utc)
+            return parsed
+        except Exception:
+            return None
+
+    def _sweeper_loop(self) -> None:
+        while True:
+            try:
+                self._sweep_once()
+            except Exception:
+                pass
+            time.sleep(STAGE_FALLBACK_POLL)
+
+    def _sweep_once(self) -> None:
+        if not STAGE_EXTERNAL:
+            return
+        try:
+            pending = self.store.pending_frames()
+        except Exception:
+            return
+        now = datetime.now(timezone.utc)
+        for job in pending:
+            stage_id = str(job.get("stageId") or "")
+            if not stage_id:
+                continue
+            if not Path(str(job.get("path") or "")).is_file():
+                continue
+            created = self._parse_iso(job.get("queuedAt"))
+            if created is None:
+                continue
+            age = (now - created).total_seconds()
+            # Only rescue a relay that recently failed: skip brand-new frames
+            # (give the external/phone path time) and skip the old backlog.
+            if age < STAGE_FALLBACK_SEC or age > STAGE_FALLBACK_MAX_AGE:
+                continue
+            with self.lock:
+                if stage_id in self._sweeping:
+                    continue
+                self._sweeping.add(stage_id)
+            # Fallback jobs bypass the external short-circuit in _stage().
+            self.submit({**job, "fast": True, "fallback": True})
 
     def resume(self) -> int:
         jobs = self.store.pending_frames()
@@ -696,6 +771,10 @@ class StageQueue:
             except Exception as exc:
                 self._fail(job, exc)
             finally:
+                stage_id = str(job.get("stageId") or "")
+                if stage_id:
+                    with self.lock:
+                        self._sweeping.discard(stage_id)
                 self.jobs.task_done()
 
     def _fail(self, job: dict[str, Any], exc: Exception) -> None:
@@ -716,9 +795,11 @@ class StageQueue:
             pass
 
     def _stage(self, job: dict[str, Any]) -> None:
-        if STAGE_EXTERNAL:
+        if STAGE_EXTERNAL and not job.get("fallback"):
             # Offloaded: leave the frame "queued" for kit/tools/stage_bus.py to
             # export to the remote worker. Never burn local CPU on the wash.
+            # Fallback jobs from the sweeper are staged here instead so a failed
+            # relay does not strand a photo in "queued" forever.
             return
 
         barcode = job.get("barcode") or ""
