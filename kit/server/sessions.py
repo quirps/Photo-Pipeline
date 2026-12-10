@@ -397,13 +397,22 @@ class SessionStore:
                     })
                 clean_cards.append({"partNumber": part, "title": title, "images": clean_images})
 
-            # A transient empty DOM read on the bulk page must not permanently
-            # delete a session's photos. Refuse to clear a session that still
-            # holds images unless the caller explicitly confirms (allowEmpty).
+            # A transient/partial DOM read on the bulk page must never shrink or
+            # wipe a session. Refuse to drop cards (9 -> 1) or clear a session
+            # that still holds images unless the caller explicitly confirms.
+            existing_cards = data.get("cards") or []
+            if not allow_empty and len(clean_cards) < len(existing_cards):
+                raise ValueError(
+                    "refusing to drop session cards ("
+                    + str(len(clean_cards))
+                    + " < "
+                    + str(len(existing_cards))
+                    + "); pass allowEmpty to confirm"
+                )
             if (
                 not clean_cards
                 and not allow_empty
-                and any((card.get("images") for card in (data.get("cards") or [])))
+                and any((card.get("images") for card in existing_cards))
             ):
                 raise ValueError(
                     "refusing to clear a non-empty session; pass allowEmpty to confirm"
