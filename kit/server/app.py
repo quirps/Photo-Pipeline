@@ -25,6 +25,7 @@ from batch import BatchStore, StageQueue, atomic_json, new_stage_id, normalize_b
 from blur import sharpness
 from focus import assess as assess_focus
 from judge import JudgeError, analyze_condition_text, config_summary, judge_item
+from evals import evaluate_frame, summarise as summarise_evals
 from learning import LearningStore
 from curation import CurationStore
 from partmeta import PartMetaQueue
@@ -1268,6 +1269,21 @@ def restage_frame(barcode: str, frame_id: str):
     return {**result, "status": "queued"}
 
 
+@app.post("/api/items/{barcode}/frames/{frame_id}/use-original")
+def set_use_original(
+    barcode: str, frame_id: str, payload: dict[str, Any] | None = Body(default=None)
+):
+    """Choose the untouched upload for a slot (the editor's per-photo revert)."""
+    value = bool((payload or {}).get("value", True))
+    frame = STORE.update_frame(barcode, frame_id, useOriginal=value)
+    if frame is None:
+        return JSONResponse({"error": "frame not found"}, status_code=404)
+    # The bytes on the page no longer match the previous relay/publish markers.
+    CURATION.clear_relayed(barcode)
+    CURATION.clear_published(barcode)
+    return {"ok": True, "frameId": frame.get("frameId"), "useOriginal": value}
+
+
 @app.post("/api/items/{barcode}/frames/{frame_id}/stage-done")
 def import_stage_done(
     barcode: str, frame_id: str, payload: dict[str, Any] | None = Body(default=None)
@@ -2065,6 +2081,13 @@ def _stage_frames(item: dict[str, Any]) -> list[dict[str, Any]]:
                 "supersededBy": frame.get("supersededBy"),
                 "similarTo": frame.get("similarTo"),
                 "rule": (stage.get("rule") or {}).get("verdict"),
+                "eval": evaluate_frame(
+                    stage,
+                    glass=bool(item.get("glass")),
+                    requested_mode=str(item.get("stage_mode") or ""),
+                    use_original=bool(frame.get("useOriginal")),
+                    superseded=bool(frame.get("supersededBy")),
+                ),
                 "width": metrics.get("width"),
                 "height": metrics.get("height"),
             }
@@ -2780,6 +2803,7 @@ def publish_plan(session: str | None = None) -> dict[str, Any]:
     board = stage_parts(session)
     parts: list[dict[str, Any]] = []
     needs = 0
+    blocked = 0
     for part in board.get("parts") or []:
         selected = part.get("selected") or []
         if not selected or part.get("noItem"):
@@ -2787,6 +2811,12 @@ def publish_plan(session: str | None = None) -> dict[str, Any]:
         needs_publish = bool(part.get("needsPublish"))
         if needs_publish:
             needs += 1
+        frame_evals = [
+            frame["eval"] for frame in part.get("frames") or [] if frame.get("eval")
+        ]
+        summary = summarise_evals(frame_evals)
+        if not summary["ready"]:
+            blocked += 1
         parts.append(
             {
                 "barcode": part.get("barcode"),
@@ -2802,6 +2832,9 @@ def publish_plan(session: str | None = None) -> dict[str, Any]:
                 "publishRev": part.get("publishRev") or 0,
                 "dirty": bool(part.get("dirty")),
                 "needsPublish": needs_publish,
+                "eval": summary,
+                "evals": frame_evals,
+                "ready": summary["ready"],
             }
         )
     session_meta = board.get("session") or {}
@@ -2810,6 +2843,7 @@ def publish_plan(session: str | None = None) -> dict[str, Any]:
         "session": session_meta.get("id") if isinstance(session_meta, dict) else None,
         "parts": parts,
         "needsPublish": needs,
+        "blocked": blocked,
         "max": board.get("max"),
         "generatedAt": datetime.now(timezone.utc).isoformat(),
     }
