@@ -1179,32 +1179,47 @@ def move_frame(
     if keep_done:
         # Keep the already-staged (cleaned) result instead of re-queuing. This
         # app stages externally, so a requeued frame would never finish and the
-        # moved photo would lose its cleaned image. Reuse the artifacts and just
-        # relabel the stage record for the new part.
+        # moved photo would lose its cleaned image. Give the moved frame its OWN
+        # fresh stage dir (copy the artifacts) so two photos can never end up
+        # sharing one cleaned image.
         from batch import atomic_json, now
 
-        stage_dir = CLEANUP_ROOT / str(old_id)
+        src_dir = CLEANUP_ROOT / str(old_id)
+        stage_key = new_stage_id(moved["to"], new_frame["frameId"])
+        dst_dir = CLEANUP_ROOT / stage_key
         try:
-            data = json.loads((stage_dir / "result.json").read_text(encoding="utf-8"))
+            if dst_dir.exists():
+                shutil.rmtree(dst_dir, ignore_errors=True)
+            shutil.copytree(src_dir, dst_dir)
+            data = json.loads((dst_dir / "result.json").read_text(encoding="utf-8"))
+            data["id"] = stage_key
             data["barcode"] = moved["to"]
             data["part_number"] = moved["to"]
             data["frame_id"] = new_frame["frameId"]
-            atomic_json(stage_dir / "result.json", data)
+            atomic_json(dst_dir / "result.json", data)
         except (OSError, ValueError):
-            pass
+            stage_key = str(old_id)
         STORE.update_frame(
             moved["to"],
             new_frame["frameId"],
-            stage={**old_stage, "updated": now()},
+            stage={**old_stage, "id": stage_key, "updated": now()},
             decision=None,
         )
+        # Drop the old dir only if nothing else still points at it.
+        still_used = any(
+            str((frame2.get("stage") or {}).get("id") or "") == str(old_id)
+            for item2 in STORE.snapshot()["items"].values()
+            for frame2 in item2.get("frames", [])
+        )
+        if not still_used and str(old_id) != str(stage_key):
+            shutil.rmtree(src_dir, ignore_errors=True)
         _trace(
             {
                 "event": "move",
                 "from": moved["from"],
                 "to": moved["to"],
                 "frameId": new_frame["frameId"],
-                "stageId": old_id,
+                "stageId": stage_key,
                 "keptStaged": True,
             }
         )
@@ -1212,7 +1227,7 @@ def move_frame(
             "from": moved["from"],
             "to": moved["to"],
             "frameId": new_frame["frameId"],
-            "stageId": old_id,
+            "stageId": stage_key,
             "status": "done",
         }
     stage_key = new_stage_id(moved["to"], new_frame["frameId"])
