@@ -354,6 +354,15 @@ async function stageRelay(barcode, frameIds, tabId, sessionId) {
       serverLog("extension", "relay-mark-failed", { barcode: barcode, frameIds: relayedIds, error: String(error && error.message || error) }, "warning", reqId);
     }
   }
+  if (relayedIds.length) {
+    try {
+      await fetch(SERVER + "/api/stage/" + encodeURIComponent(part.barcode || barcode) + "/published", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Pipeline-Request": reqId },
+        body: JSON.stringify({ frameIds: relayedIds })
+      });
+    } catch (error) { /* best effort */ }
+  }
   if (result.ok === false) {
     const missing = Array.isArray(result.missing) ? result.missing : [];
     serverLog("extension", "relay-partial", { barcode: barcode, added: relayedIds.length, missing: missing, error: String(result.error || "") }, "warning", reqId);
@@ -790,6 +799,17 @@ async function repairPart(tabId, barcode, sessionId) {
     } catch (error) { /* best effort */ }
   }
   if (addedIds.length) syncSlots(tab.id, part.barcode || barcode).catch(() => {});
+  // Record the published revision even when nothing was added this pass, so the
+  // board's ``dirty`` flag clears and a second click is a true no-op.
+  if (relayedIds.length) {
+    try {
+      await fetch(SERVER + "/api/stage/" + encodeURIComponent(part.barcode || barcode) + "/published", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ frameIds: relayedIds })
+      });
+    } catch (error) { /* best effort */ }
+  }
   return {
     ok: out ? out.ok !== false : true,
     added: addedIds.length,

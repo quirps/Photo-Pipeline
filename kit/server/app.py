@@ -1264,6 +1264,7 @@ def restage_frame(barcode: str, frame_id: str):
     # The cleaned image will change but the frame ids will not, so clear the
     # relayed marker or staging would keep showing the old "Updated" state.
     CURATION.clear_relayed(barcode)
+    CURATION.clear_published(barcode)
     return {**result, "status": "queued"}
 
 
@@ -1343,6 +1344,7 @@ def set_item_glass(barcode: str, payload: dict[str, Any] | None = Body(default=N
                 queued.append(str(frame_id))
         if queued:
             CURATION.clear_relayed(barcode)
+            CURATION.clear_published(barcode)
     return {"glass": bool(item.get("glass")), "queued": queued}
 
 
@@ -1371,6 +1373,7 @@ def set_item_stage_mode(
                 queued.append(str(frame_id))
         if queued:
             CURATION.clear_relayed(barcode)
+            CURATION.clear_published(barcode)
     return {"stage_mode": item.get("stage_mode") or "auto", "queued": queued}
 
 
@@ -2631,6 +2634,8 @@ def stage_parts(session: str | None = None) -> dict[str, Any]:
             # later frames arrived) and caused cards to be short of photos.
             selected = default_selected
             signature = CURATION.signature(selected)
+            published_signature = (curation or {}).get("publishedSignature")
+            dirty = published_signature != signature
             relayed_signature = (curation or {}).get("relayedSignature")
             bound_count = next((bound_counts[k] for k in keys if k in bound_counts), None)
             signature_stale = relayed_signature is None or relayed_signature != signature
@@ -2675,6 +2680,13 @@ def stage_parts(session: str | None = None) -> dict[str, Any]:
                     "pending": pending,
                     "repair": repair,
                     "glass": bool(item.get("glass")),
+                    "signature": signature,
+                    "publishedFrameIds": (curation or {}).get("publishedFrameIds") or [],
+                    "publishedSignature": published_signature,
+                    "publishedAt": (curation or {}).get("publishedAt"),
+                    "publishRev": (curation or {}).get("publishRev") or 0,
+                    "dirty": dirty,
+                    "needsPublish": bool(pending or repair or dirty),
                 }
             )
         elif in_session and _item_staged_today(item, today):
@@ -2758,6 +2770,51 @@ def stage_parts(session: str | None = None) -> dict[str, Any]:
     }
 
 
+@app.get("/api/publish/plan")
+def publish_plan(session: str | None = None) -> dict[str, Any]:
+    """Single, explicit publish plan for the current work session.
+
+    The extension pushes exactly these parts once, then records each one with
+    ``/api/stage/{barcode}/published``. There is no background reconcile.
+    """
+    board = stage_parts(session)
+    parts: list[dict[str, Any]] = []
+    needs = 0
+    for part in board.get("parts") or []:
+        selected = part.get("selected") or []
+        if not selected or part.get("noItem"):
+            continue
+        needs_publish = bool(part.get("needsPublish"))
+        if needs_publish:
+            needs += 1
+        parts.append(
+            {
+                "barcode": part.get("barcode"),
+                "partNumber": part.get("partNumber"),
+                "title": part.get("title"),
+                "glass": bool(part.get("glass")),
+                "selected": selected,
+                "frameIds": [frame.get("frameId") for frame in part.get("frames") or []],
+                "signature": part.get("signature"),
+                "publishedFrameIds": part.get("publishedFrameIds") or [],
+                "publishedSignature": part.get("publishedSignature"),
+                "publishedAt": part.get("publishedAt"),
+                "publishRev": part.get("publishRev") or 0,
+                "dirty": bool(part.get("dirty")),
+                "needsPublish": needs_publish,
+            }
+        )
+    session_meta = board.get("session") or {}
+    return {
+        "ok": True,
+        "session": session_meta.get("id") if isinstance(session_meta, dict) else None,
+        "parts": parts,
+        "needsPublish": needs,
+        "max": board.get("max"),
+        "generatedAt": datetime.now(timezone.utc).isoformat(),
+    }
+
+
 @app.put("/api/stage/{barcode}")
 def stage_set(barcode: str, payload: dict[str, Any] | None = Body(default=None)):
     data = STORE.get(barcode)
@@ -2793,6 +2850,42 @@ def stage_relayed(barcode: str, payload: dict[str, Any] | None = Body(default=No
     if list(entry.get("relayedFrameIds") or []) != before or not previous.get("relayedAt"):
         _trace({"event": "relay", "barcode": data["barcode"], "frameIds": ids})
     return {"ok": True, "relayedAt": entry.get("relayedAt"), "relayedFrameIds": entry.get("relayedFrameIds")}
+
+
+@app.post("/api/stage/{barcode}/published")
+def stage_published(barcode: str, payload: dict[str, Any] | None = Body(default=None)):
+    """Record that the given staged frames were written to the company page.
+
+    Idempotent: re-publishing the same set is a no-op. ``dirty`` on the staging
+    board is derived from ``publishedSignature`` vs the current selection, so
+    later edits show up as needing another publish without a background sync.
+    """
+    data = STORE.get(barcode)
+    if data is None:
+        return JSONResponse({"error": "not found"}, status_code=404)
+    available = {frame["frameId"] for frame in _stage_frames(data)}
+    ids = [str(value) for value in (payload or {}).get("frameIds") or []]
+    ids = [value for value in ids if value in available]
+    if not ids:
+        return JSONResponse({"error": "no staged frames to record"}, status_code=422)
+    previous = CURATION.get(data["barcode"]) or {}
+    entry = CURATION.mark_published(data["barcode"], ids)
+    if entry.get("publishedSignature") != previous.get("publishedSignature"):
+        _trace(
+            {
+                "event": "publish",
+                "barcode": data["barcode"],
+                "frameIds": ids,
+                "rev": entry.get("publishRev"),
+            }
+        )
+    return {
+        "ok": True,
+        "publishedRev": entry.get("publishRev"),
+        "publishedAt": entry.get("publishedAt"),
+        "publishedFrameIds": entry.get("publishedFrameIds"),
+        "publishedSignature": entry.get("publishedSignature"),
+    }
 
 
 @app.delete("/api/stage/{barcode}/frames/{frame_id}")

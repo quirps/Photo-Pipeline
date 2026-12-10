@@ -63,6 +63,10 @@ class CurationStore:
             entry.setdefault("relayedAt", None)
             entry.setdefault("relayedFrameIds", [])
             entry.setdefault("relayedSignature", None)
+            entry.setdefault("publishedAt", None)
+            entry.setdefault("publishedFrameIds", [])
+            entry.setdefault("publishedSignature", None)
+            entry.setdefault("publishRev", 0)
             self.data["parts"][key] = entry
             self._save()
             return json.loads(json.dumps(entry))
@@ -87,6 +91,31 @@ class CurationStore:
             self._save()
             return json.loads(json.dumps(entry))
 
+    def mark_published(self, barcode: str, frame_ids: list[str]) -> dict[str, Any]:
+        key = str(barcode)
+        ids = [str(value) for value in (frame_ids or []) if str(value).strip()]
+        signature = self.signature(ids)
+        with self.lock:
+            entry = self.data["parts"].get(key) or {}
+            entry.setdefault("frameIds", [])
+            entry.setdefault("relayedAt", None)
+            entry.setdefault("relayedFrameIds", [])
+            entry.setdefault("relayedSignature", None)
+            entry.setdefault("publishedAt", None)
+            entry.setdefault("publishedFrameIds", [])
+            entry.setdefault("publishedSignature", None)
+            entry.setdefault("publishRev", 0)
+            # Idempotent: publishing the exact same set again is a no-op.
+            if entry.get("publishedSignature") == signature and entry.get("publishedAt"):
+                return json.loads(json.dumps(entry))
+            entry["publishedFrameIds"] = ids
+            entry["publishedSignature"] = signature
+            entry["publishedAt"] = _now()
+            entry["publishRev"] = int(entry.get("publishRev") or 0) + 1
+            self.data["parts"][key] = entry
+            self._save()
+            return json.loads(json.dumps(entry))
+
     def clear_relayed(self, barcode: str) -> dict[str, Any] | None:
         """Keep the selection but mark the part as needing a re-relay.
 
@@ -101,6 +130,25 @@ class CurationStore:
             entry["relayedAt"] = None
             entry["relayedFrameIds"] = []
             entry["relayedSignature"] = None
+            entry["updatedAt"] = _now()
+            self._save()
+            return json.loads(json.dumps(entry))
+
+    def clear_published(self, barcode: str) -> dict[str, Any] | None:
+        """Invalidate the published marker after a re-stage/re-encode.
+
+        The frame ids do not change when a cleaned image is rewritten, so without
+        this the board would think the old publish still matches. ``publishRev``
+        is left monotonic.
+        """
+        key = str(barcode)
+        with self.lock:
+            entry = self.data["parts"].get(key)
+            if not isinstance(entry, dict):
+                return None
+            entry["publishedAt"] = None
+            entry["publishedFrameIds"] = []
+            entry["publishedSignature"] = None
             entry["updatedAt"] = _now()
             self._save()
             return json.loads(json.dumps(entry))
