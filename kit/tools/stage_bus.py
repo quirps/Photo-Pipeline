@@ -75,8 +75,9 @@ def _iter_frames(store):
         item_mode = str(item.get("stage_mode") or "").strip().lower()
         mode = item_mode if item_mode in VALID_MODES else batch_stage_mode()
         glass = bool(item.get("glass"))
+        transparent = bool(item.get("transparent"))
         for frame in item.get("frames") or []:
-            yield barcode, item, mode, glass, frame
+            yield barcode, item, mode, glass, transparent, frame
 
 
 def batch_stage_mode() -> str:
@@ -92,7 +93,7 @@ def cmd_export(args: argparse.Namespace) -> int:
     data = args.data
     store = _store(data)
     made = skipped = 0
-    for barcode, item, mode, glass, frame in _iter_frames(store):
+    for barcode, item, mode, glass, transparent, frame in _iter_frames(store):
         stage = frame.get("stage") or {}
         if stage.get("status") not in ("queued", "external", ""):
             continue
@@ -116,6 +117,9 @@ def cmd_export(args: argparse.Namespace) -> int:
             "stageId": stage_id,
             "mode": mode,
             "glass": glass,
+            "transparent": transparent,
+            "operatorMessage": frame.get("retakeMessage") or "",
+            "retakeHints": frame.get("retakeHints") or {},
             "fast": bool(stage.get("fast")),
             "sourceName": source_name,
             "sourcePath": str(source),
@@ -173,10 +177,14 @@ def cmd_worker(args: argparse.Namespace) -> int:
             failed += 1
             continue
         try:
+            worker_mode = str(job.get("mode") or "wash")
+            # Transparent items are healed/cloned on the real paper, never cut out.
+            if bool(job.get("transparent")) and worker_mode in ("wash", "clean"):
+                worker_mode = "heal"
             out = batch.render_to_dir(
                 source,
                 out_dir,
-                mode=str(job.get("mode") or "wash"),
+                mode=worker_mode,
                 glass=bool(job.get("glass")),
                 fast=bool(job.get("fast")),
                 barcode=str(job.get("barcode") or ""),
