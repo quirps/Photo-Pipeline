@@ -1718,6 +1718,36 @@ function fetchPartConditionInPage(arg) {
   })();
 }
 
+async function pushAllStaged(tabId) {
+  // Full sync: for every part that has staged frames, clear the card and add the
+  // current staged set (the same clear+verify path the relay uses). This makes
+  // the main page exactly match staging regardless of what was there before.
+  const parts = await getJson("/api/stage/parts");
+  const list = Array.isArray(parts.parts) ? parts.parts : [];
+  let partsDone = 0;
+  let photos = 0;
+  const failed = [];
+  for (const part of list) {
+    const frames = (part.selected && part.selected.length)
+      ? part.selected
+      : (part.frames || []).map((frame) => frame.frameId);
+    const ids = (frames || []).map(String);
+    if (!ids.length) continue;
+    try {
+      const res = await stageRelay(part.partNumber || part.barcode, ids, tabId);
+      if (res && res.ok) {
+        partsDone += 1;
+        photos += res.added || 0;
+      } else {
+        failed.push({ part: part.partNumber || part.barcode, error: String((res && res.error) || "incomplete") });
+      }
+    } catch (error) {
+      failed.push({ part: part.partNumber || part.barcode, error: String(error.message || error) });
+    }
+  }
+  return { ok: failed.length === 0, parts: partsDone, photos, failed };
+}
+
 async function autoPush(tabId, barcode, sinceIso, pushedIds, original) {
   if (!tabId) throw new Error("No tab to push into.");
   const t0 = performance.now();
@@ -2262,6 +2292,13 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message.type === "pipeline:stage-relay") {
     stageRelay(message.barcode, message.frameIds, message.tabId)
       .then((result) => sendResponse(result))
+      .catch((error) => sendResponse({ ok: false, error: String(error.message || error) }));
+    return true;
+  }
+  if (message.type === "pipeline:push-all-staged") {
+    const tabId = Number(message.tabId || (sender && sender.tab && sender.tab.id) || 0);
+    pushAllStaged(tabId)
+      .then((result) => sendResponse({ ok: true, ...result }))
       .catch((error) => sendResponse({ ok: false, error: String(error.message || error) }));
     return true;
   }

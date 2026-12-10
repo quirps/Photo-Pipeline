@@ -382,12 +382,34 @@
   }
 
   async function autoPushStaged(force) {
-    if (!active) return;
     // Never run two pushes at once: the 400 ms poll can fire again while a push
     // is still fetching images, and both would read the same (not-yet-updated)
     // pushed set and inject the photos twice.
     if (autoPushInFlight) return;
-    if (!force && Date.now() - lastPushCheck < 500) return;
+    if (force) {
+      // "Push staged now": full sync of EVERY part from current staging.
+      autoPushInFlight = true;
+      try {
+        message("Syncing all parts from staging…", "");
+        const res = await send({ type: "pipeline:push-all-staged" });
+        if (!res.ok) {
+          message("Push failed: " + (res.error || "unknown"), "bad");
+          return;
+        }
+        const failed = Array.isArray(res.failed) ? res.failed.length : 0;
+        message(
+          "Synced " + (res.parts || 0) + " part(s), " + (res.photos || 0) + " photo(s) from staging" +
+          (failed ? " — " + failed + " part(s) failed" : "") + ".",
+          failed ? "bad" : "ok"
+        );
+        refresh();
+      } finally {
+        autoPushInFlight = false;
+      }
+      return;
+    }
+    if (!active) return;
+    if (Date.now() - lastPushCheck < 500) return;
     lastPushCheck = Date.now();
     autoPushInFlight = true;
     const pushBarcode = active;
