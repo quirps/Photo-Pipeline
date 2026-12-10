@@ -169,6 +169,14 @@ public final class CanonCamera {
             boolean force = prefs.getBoolean(PREF_FORCE, false);
             if (force || cap.token > lastToken) {
                 String barcode = cap.barcode == null ? "" : cap.barcode;
+                if (barcode.isEmpty()) {
+                    // No part selected on the PC. Importing now would upload the
+                    // shots with no barcode (stored but unattached, or the wrong
+                    // item). Wait until a part is scanned.
+                    setStatus(context, "Camera: no active part on the PC; scan an item first.");
+                    sleep(1500);
+                    continue;
+                }
                 prefs.edit().putBoolean(PREF_FORCE, false)
                         .putString("barcode", barcode)
                         .putLong(PREF_CAPTURE_TOKEN, cap.token)

@@ -295,6 +295,11 @@ public class UploadService extends Service {
             connection.setDoOutput(true);
             connection.setRequestProperty("Content-Type", "multipart/form-data; boundary=" + BOUNDARY);
             connection.setRequestProperty("Connection", "close");
+            // Stable id so a retry after an ambiguous success does not create a
+            // duplicate frame on the server (it returns the existing frame).
+            String uploadId = (barcode == null ? "" : barcode) + "|" + uri.toString();
+            connection.setRequestProperty("X-Pipeline-Upload-Id", uploadId);
+            connection.setRequestProperty("X-Pipeline-Request", uploadId);
             try (OutputStream out = connection.getOutputStream()) {
                 if (barcode != null && !barcode.isEmpty()) {
                     write(out, "--" + BOUNDARY + "\r\n");
@@ -324,7 +329,11 @@ public class UploadService extends Service {
             String active = json.optString("barcode", "");
             String verdict = json.optString("verdict", "");
             if (active.isEmpty()) {
-                return new Result(true, "stored, but the PC has no active barcode. Scan it first.");
+                // No active barcode: the server stored the bytes with no frame,
+                // so this photo is NOT attached to an item. Report failure so the
+                // library scan does not advance last_scan_id and the shot is
+                // retried once a part is selected (never silently lost).
+                return new Result(false, "no active barcode on the PC; scan a part and retry");
             }
             return new Result(true, "active " + active + (verdict.isEmpty() ? "" : ", " + verdict));
         } catch (Exception error) {

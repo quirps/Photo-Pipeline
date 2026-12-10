@@ -565,9 +565,11 @@ class MainActivity : Activity() {
             val pending = synchronized(pendingCaptures) {
                 if (pendingCaptures.isEmpty()) null else pendingCaptures.removeFirst()
             } ?: currentPendingCapture()
-            // Attach the item the camera is focused on right now (the freshest
-            // target), not a possibly-stale value captured at shutter press.
-            val barcode = (activeBarcode.ifBlank { pending.barcode }).trim()
+            // Use the barcode that was latched at shutter press. The live
+            // activeBarcode can already be the NEXT part the operator scanned
+            // (scan poll + JPEG delivery latency), which would mis-tag this shot.
+            // Only fall back to the live value when the latched one is blank.
+            val barcode = (pending.barcode.ifBlank { activeBarcode }).trim()
             if (barcode.isBlank()) {
                 runOnUiThread { showToast("Frame dropped: no barcode") }
                 return

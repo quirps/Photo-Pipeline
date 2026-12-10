@@ -1979,7 +1979,7 @@ def wash_stage(
     field = _paper_field(image, seed).astype(np.float32)
     field = field + _paper_texture(image, seed)
     background_summary = _background_summary(image, mask, seed)
-    paper_uniform = bool(background_summary.get("uniform", True))
+    paper_uniform = bool(background_summary.get("uniform", False))
 
     if WASH_REQUIRE_PAPER and not paper_uniform:
         # Not a neutral paper backdrop (garment/wall/table). Rebuilding the field
@@ -2652,6 +2652,7 @@ def clean_stage(
     erode_pct: float | None = None,
     feather_pct: float | None = None,
     mask_threshold: int = 96,
+    protect_boxes: list[list[float]] | None = None,
 ) -> dict[str, Any]:
     """Default flow: keep the product and replace all background with flat white.
 
@@ -2693,6 +2694,19 @@ def clean_stage(
     keep = cv2.erode(mask, _ellipse(erode_px))
     if not keep.any():
         keep = mask
+    # Optional vision-model keep regions: never whiten product the mask missed.
+    for box in protect_boxes or []:
+        try:
+            bx0, by0, bx1, by1 = (float(v) for v in box)
+        except (TypeError, ValueError):
+            continue
+        px0 = max(0, min(width - 1, int(round(bx0 * width))))
+        px1 = max(0, min(width, int(round(bx1 * width))))
+        py0 = max(0, min(height - 1, int(round(by0 * height))))
+        py1 = max(0, min(height, int(round(by1 * height))))
+        if px1 - px0 < 2 or py1 - py0 < 2:
+            continue
+        keep[py0:py1, px0:px1] = 255
     canvas = np.full_like(image, np.uint8(round(max(0.0, min(255.0, white_value)))))
     alpha = cv2.GaussianBlur(keep.astype(np.float32) / 255.0, (0, 0), feather)
     alpha = np.clip(alpha, 0.0, 1.0)[:, :, None]

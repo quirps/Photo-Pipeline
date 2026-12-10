@@ -53,7 +53,7 @@
     const container = document.getElementById("itemsContainer");
     if (!container) return [];
     const out = [];
-    for (const card of container.querySelectorAll(":scope > .bi-card")) {
+    for (const card of container.querySelectorAll(".bi-card")) {
       const badge = card.querySelector(".part-number-badge");
       const partNumber = badge ? badge.textContent.trim() : "";
       if (!partNumber) continue;

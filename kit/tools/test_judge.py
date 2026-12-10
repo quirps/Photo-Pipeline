@@ -100,12 +100,19 @@ def main() -> int:
     assert changed["hard_gate"]["fail"] is True, changed
     assert "product_delta_max" in changed["reasons"][0], changed
 
+    # The hard gate is fraction/level based, deliberately not an absolute pixel
+    # count (a big frame can have many changed px yet a negligible fraction).
     lasso = judge_with_metrics(
-        {"product_delta_max": 1, "lasso_diff_level": "low", "lasso_diff_pixels": 5400}
+        {"product_delta_max": 1, "lasso_diff_level": "medium", "lasso_diff_pixels": 5400}
     )
     assert lasso["verdict"] == "fail", lasso
     assert lasso["hard_gate"]["fail"] is True, lasso
     assert "outline changes" in lasso["reasons"][0], lasso
+
+    lasso_low = judge_with_metrics(
+        {"product_delta_max": 1, "lasso_diff_level": "low", "lasso_diff_pixels": 5400}
+    )
+    assert lasso_low["hard_gate"]["fail"] is False, lasso_low
 
     clean = judge_with_metrics({"product_delta_max": 1, "lasso_diff_level": "none"})
     assert clean["verdict"] == "pass", clean

@@ -6,6 +6,8 @@ import shutil
 import socket
 import threading
 import time
+import traceback
+import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -16,8 +18,10 @@ from fastapi import Body, FastAPI, File, Form, Header, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
+from starlette.concurrency import run_in_threadpool
 
-from batch import BatchStore, StageQueue, new_stage_id, normalize_barcode
+import pipelog
+from batch import BatchStore, StageQueue, atomic_json, new_stage_id, normalize_barcode
 from blur import sharpness
 from focus import assess as assess_focus
 from judge import JudgeError, analyze_condition_text, config_summary, judge_item
@@ -34,7 +38,7 @@ THRESHOLD = float(os.environ.get("PIPELINE_BLUR_THRESHOLD", "100"))
 SIMILAR_DISTANCE = max(0, int(os.environ.get("PIPELINE_SIMILAR_DISTANCE", "20")))
 MIN_PHOTOS = max(1, int(os.environ.get("PIPELINE_MIN_PHOTOS", "5")))
 MAX_PHOTOS = max(MIN_PHOTOS, int(os.environ.get("PIPELINE_MAX_PHOTOS", "7")))
-STAGE_WORKERS = max(1, int(os.environ.get("PIPELINE_STAGE_WORKERS", "2")))
+STAGE_WORKERS = max(1, int(os.environ.get("PIPELINE_STAGE_WORKERS", "1")))
 TOKEN = os.environ.get("PIPELINE_TOKEN", "").strip()
 PORT = int(os.environ.get("PORT", "8787"))
 STATION_ORIGIN = os.environ.get("PIPELINE_STATION_ORIGIN", "https://np.swedemom.com").rstrip("/")
@@ -54,6 +58,65 @@ DATA_ROOT.mkdir(parents=True, exist_ok=True)
 PART_META_ROOT.mkdir(parents=True, exist_ok=True)
 SESSIONS_ROOT.mkdir(parents=True, exist_ok=True)
 
+# Unified structured log (server + client events) and admin override gate.
+LOG = pipelog.PipelineLog(Path(os.environ.get("PIPELINE_LOG", DATA_ROOT / "pipeline.log")))
+ADMIN_TOKEN = os.environ.get("PIPELINE_ADMIN_TOKEN", "").strip()
+UPLOAD_IDS_PATH = DATA_ROOT / "upload_ids.json"
+UPLOAD_IDS_LOCK = threading.Lock()
+UPLOAD_ID_TTL = float(os.environ.get("PIPELINE_UPLOAD_ID_TTL", "604800"))
+UPLOAD_ID_MAX = max(50, int(os.environ.get("PIPELINE_UPLOAD_ID_MAX", "3000")))
+
+
+def _load_upload_ids() -> dict[str, Any]:
+    try:
+        raw = json.loads(UPLOAD_IDS_PATH.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(raw, dict):
+        return {}
+    return {str(key): value for key, value in raw.items() if isinstance(value, dict)}
+
+
+UPLOAD_IDS: dict[str, Any] = _load_upload_ids()
+
+
+def _upload_id_get(upload_id: str) -> dict[str, Any] | None:
+    if not upload_id:
+        return None
+    now_ts = time.time()
+    with UPLOAD_IDS_LOCK:
+        record = UPLOAD_IDS.get(upload_id)
+        if not isinstance(record, dict):
+            return None
+        at = float(record.get("epoch") or 0)
+        if UPLOAD_ID_TTL > 0 and now_ts - at > UPLOAD_ID_TTL:
+            UPLOAD_IDS.pop(upload_id, None)
+            return None
+        return dict(record)
+
+
+def _upload_id_put(upload_id: str, record: dict[str, Any]) -> None:
+    if not upload_id:
+        return
+    with UPLOAD_IDS_LOCK:
+        UPLOAD_IDS[upload_id] = {**record, "epoch": time.time(), "at": pipelog.now_iso()}
+        if len(UPLOAD_IDS) > UPLOAD_ID_MAX:
+            ordered = sorted(UPLOAD_IDS.items(), key=lambda item: float(item[1].get("epoch") or 0))
+            for key, _ in ordered[: len(UPLOAD_IDS) - UPLOAD_ID_MAX]:
+                UPLOAD_IDS.pop(key, None)
+        snapshot = dict(UPLOAD_IDS)
+    try:
+        atomic_json(UPLOAD_IDS_PATH, snapshot)
+    except OSError:
+        pass
+
+
+def _admin_ok(x_requested_with: str | None, x_admin_token: str | None) -> bool:
+    if ADMIN_TOKEN:
+        return (x_admin_token or "").strip() == ADMIN_TOKEN
+    return (x_requested_with or "").strip() == "photopipeline"
+
+
 app = FastAPI(title="Photo Pipeline", version="0.3.0")
 app.add_middleware(
     CORSMiddleware,
@@ -61,6 +124,43 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+@app.middleware("http")
+async def log_requests(request, call_next):
+    """Correlate every request and never leak an unhandled exception."""
+    rid = pipelog.set_req_id(request.headers.get("x-pipeline-request") or uuid.uuid4().hex[:12])
+    started = time.perf_counter()
+    try:
+        response = await call_next(request)
+    except Exception:  # noqa: BLE001 - a crash must become a logged 500, not a hang
+        LOG.log(
+            "http",
+            "unhandled",
+            level="error",
+            method=request.method,
+            path=request.url.path,
+            tb=traceback.format_exc(),
+        )
+        return JSONResponse({"error": "internal error", "reqId": rid}, status_code=500)
+    path = request.url.path
+    if path != "/health" and not path.startswith("/api/events"):
+        level = "error" if response.status_code >= 500 else "warning" if response.status_code >= 400 else "info"
+        if level == "info" and path.startswith(("/photos/", "/cleanup/", "/api/sessions/")):
+            level = "debug"
+        LOG.log(
+            "http",
+            "request",
+            level=level,
+            method=request.method,
+            path=path,
+            status=response.status_code,
+            ms=round((time.perf_counter() - started) * 1000, 1),
+        )
+    response.headers["X-Request-ID"] = rid
+    return response
+
+
 STORE = BatchStore(DATA_ROOT)
 LEARNING = LearningStore(DATA_ROOT / "learning")
 QUEUE = StageQueue(STORE, CLEANUP_ROOT, workers=STAGE_WORKERS)
@@ -191,7 +291,8 @@ def record(path: Path) -> dict[str, Any]:
         "size": stat.st_size,
         "received": datetime.fromtimestamp(stat.st_mtime, timezone.utc).isoformat(),
     }
-    CACHE[path.name] = (stat.st_mtime_ns, stat.st_size, payload)
+    with CACHE_LOCK:
+        CACHE[path.name] = (stat.st_mtime_ns, stat.st_size, payload)
     _save_cache()
     return payload
 
@@ -437,17 +538,29 @@ def ingest_frame(
 ) -> dict[str, Any]:
     started = time.perf_counter()
     frame_source = original_path or path
-    item_key = normalize_barcode(barcode or STORE.active())
+    explicit_key = normalize_barcode(barcode)
+    # A prestaged (relayed) upload must carry an explicit barcode. Falling back
+    # to the active item here can attach the shot to the wrong part (I5).
+    if prestaged:
+        item_key = explicit_key
+    else:
+        item_key = explicit_key or STORE.active()
     received = datetime.fromtimestamp(frame_source.stat().st_mtime, timezone.utc).isoformat()
     if not item_key:
+        if prestaged:
+            raise ValueError("prestaged upload requires a barcode")
         result = dict(record(frame_source))
         result["timings"] = {"ingestMs": round((time.perf_counter() - started) * 1000, 1)}
         return result
 
     stat = frame_source.stat()
     stamp_iso = datetime.now(timezone.utc).isoformat()
-    STORE.activate(item_key)
-    ensure_part_meta(item_key)
+    # Only a fallback upload (no explicit barcode) may (re)assert the active
+    # item. An explicit barcode is a delayed retry or a relayed frame; letting
+    # it call activate() would steal the operator's current scan selection and
+    # mis-tag every following shot (I5).
+    if not explicit_key:
+        STORE.activate(item_key)
     frame = STORE.add_frame(
         item_key,
         {
@@ -460,11 +573,20 @@ def ingest_frame(
             "received": received,
         },
     )
+    ensure_part_meta(item_key)
     stage_id = new_stage_id(item_key, frame["frameId"])
     if prestaged:
-        stage = _write_prestaged(
-            path, frame_source, item_key, frame, stage_id, stage_info=stage_info
-        )
+        try:
+            stage = _write_prestaged(
+                path, frame_source, item_key, frame, stage_id, stage_info=stage_info
+            )
+        except Exception:
+            # A bad cleaned image must not leave a frame with no stage and a
+            # now-deleted raw (dangling frame, I3). Remove it and its partial
+            # artifacts, then let the caller report 422.
+            STORE.remove_frame(item_key, frame["frameId"])
+            shutil.rmtree(CLEANUP_ROOT / stage_id, ignore_errors=True)
+            raise
         STORE.update_frame(item_key, frame["frameId"], stage=stage, decision=None)
     else:
         stage = {"status": "queued", "id": stage_id, "queuedAt": stamp_iso}
@@ -554,6 +676,12 @@ def _trace(event: dict[str, Any]) -> None:
             handle.write(json.dumps(record, default=str) + "\n")
     except Exception:  # noqa: BLE001 - tracing must never break the request
         pass
+    try:
+        level = str(event.get("level") or "info")
+        fields = {key: value for key, value in event.items() if key not in ("event", "level")}
+        LOG.log("trace", str(event.get("event") or "event"), level=level, **fields)
+    except Exception:  # noqa: BLE001 - logging must never break the request
+        pass
 
 
 @app.get("/api/trace")
@@ -601,15 +729,47 @@ async def upload(
     prestaged: bool = Form(default=False),
     stageinfo: str | None = Form(default=None),
     context: str | None = Form(default=None),
+    upload_id: str | None = Form(default=None),
     x_pipeline_token: str | None = Header(default=None),
     x_pipeline_barcode: str | None = Header(default=None),
     x_pipeline_fast: str | None = Header(default=None),
+    x_pipeline_upload_id: str | None = Header(default=None),
 ):
     started = time.perf_counter()
     if TOKEN and x_pipeline_token != TOKEN:
+        _trace({"event": "upload-denied", "level": "warning", "reason": "bad token"})
         return JSONResponse(
-            {"error": "missing or invalid X-Pipeline-Token"}, status_code=401
+            {"error": "missing or invalid X-Pipeline-Token", "reqId": pipelog.get_req_id()},
+            status_code=401,
         )
+    upload_key = str(upload_id or x_pipeline_upload_id or "").strip()[:120]
+    requested_barcode = normalize_barcode(barcode or x_pipeline_barcode)
+    # Idempotency: a retry after an ambiguous success must not create a second
+    # frame. Return the already-ingested frame instead.
+    if upload_key:
+        known = _upload_id_get(upload_key)
+        if known and known.get("frameId"):
+            known_barcode = normalize_barcode(known.get("barcode"))
+            if not requested_barcode or requested_barcode == known_barcode:
+                existing = STORE.get(known_barcode) if known_barcode else None
+                frames = (existing or {}).get("frames", []) if existing else []
+                if any(frame.get("frameId") == known.get("frameId") for frame in frames):
+                    LOG.log(
+                        "upload",
+                        "duplicate",
+                        upload_id=upload_key,
+                        barcode=known_barcode,
+                        frameId=known.get("frameId"),
+                        stageId=known.get("stageId"),
+                    )
+                    return JSONResponse(
+                        {
+                            **known,
+                            "duplicate": True,
+                            "reqId": pipelog.get_req_id(),
+                            "timings": {"duplicateMs": round((time.perf_counter() - started) * 1000, 1)},
+                        }
+                    )
     fast = bool(fast) or (x_pipeline_fast or "").strip() in ("1", "true", "yes")
     stage_info: dict[str, Any] | None = None
     if stageinfo:
@@ -638,8 +798,29 @@ async def upload(
                 handle.write(chunk)
     media_path = original_path or path
     save_ms = round((time.perf_counter() - started) * 1000, 1)
+    LOG.log(
+        "upload",
+        "saved",
+        prestaged=bool(prestaged),
+        upload_id=upload_key or None,
+        barcode=requested_barcode or None,
+        size=media_path.stat().st_size if media_path.exists() else None,
+    )
+    # Validate the photo decodes BEFORE creating any frame. On the fast path a
+    # corrupt/RAW upload used to be accepted, leaving a stuck "pending" frame
+    # (and the swallowed sharpness error hid it). Reject it cleanly instead.
     try:
-        result = ingest_frame(
+        quality_score = await run_in_threadpool(sharpness, media_path)
+    except Exception as exc:  # noqa: BLE001 - any decode failure means reject
+        path.unlink(missing_ok=True)
+        if original_path is not None:
+            original_path.unlink(missing_ok=True)
+        _trace({"event": "upload-error", "level": "error", "barcode": barcode or x_pipeline_barcode, "upload_id": upload_key or None, "error": f"cannot decode image: {exc}"})
+        return JSONResponse({"error": "cannot decode image", "reqId": pipelog.get_req_id()}, status_code=422)
+    quality_verdict = "retake" if quality_score < THRESHOLD else "keep"
+    try:
+        result = await run_in_threadpool(
+            ingest_frame,
             path,
             barcode or x_pipeline_barcode,
             fast=fast,
@@ -651,10 +832,21 @@ async def upload(
         path.unlink(missing_ok=True)
         if original_path is not None:
             original_path.unlink(missing_ok=True)
-        _trace({"event": "upload-error", "barcode": barcode or x_pipeline_barcode, "error": str(exc)})
-        return JSONResponse({"error": str(exc)}, status_code=422)
+        _trace({"event": "upload-error", "level": "error", "barcode": barcode or x_pipeline_barcode, "upload_id": upload_key or None, "error": str(exc)})
+        return JSONResponse({"error": str(exc), "reqId": pipelog.get_req_id()}, status_code=422)
     if original_path is not None:
         path.unlink(missing_ok=True)
+    if upload_key and result.get("frameId"):
+        _upload_id_put(
+            upload_key,
+            {
+                "barcode": result.get("barcode"),
+                "frameId": result.get("frameId"),
+                "stageId": result.get("stageId"),
+                "stageStatus": result.get("stageStatus"),
+                "name": result.get("name"),
+            },
+        )
     _trace(
         {
             "event": "upload",
@@ -663,6 +855,7 @@ async def upload(
             "stageId": result.get("stageId"),
             "prestaged": bool(prestaged),
             "stageStatus": result.get("stageStatus"),
+            "upload_id": upload_key or None,
             "home": stage_info,
         }
     )
@@ -676,24 +869,21 @@ async def upload(
             )
         except Exception as exc:
             print(f"[learning] capture context failed {result.get('frameId')}: {exc}", flush=True)
-    try:
-        quality_score = sharpness(media_path)
-        quality_verdict = "retake" if quality_score < THRESHOLD else "keep"
-        result["quality"] = {
-            "sharpness": round(quality_score, 2),
-            "verdict": quality_verdict,
-            "threshold": THRESHOLD,
-        }
-        item_key = str(result.get("barcode") or "")
-        frame_id = str(result.get("frameId") or "")
-        if item_key and frame_id:
-            STORE.update_frame(item_key, frame_id, sharpness=round(quality_score, 2), verdict=quality_verdict)
-    except Exception:
-        pass
+    result["quality"] = {
+        "sharpness": round(quality_score, 2),
+        "verdict": quality_verdict,
+        "threshold": THRESHOLD,
+    }
+    item_key = str(result.get("barcode") or "")
+    frame_id = str(result.get("frameId") or "")
+    if item_key and frame_id:
+        STORE.update_frame(item_key, frame_id, sharpness=round(quality_score, 2), verdict=quality_verdict)
     timings = result.get("timings") or {}
     timings["saveMs"] = save_ms
     timings["totalMs"] = round((time.perf_counter() - started) * 1000, 1)
     result["timings"] = timings
+    result["reqId"] = pipelog.get_req_id()
+    result["duplicate"] = False
     return JSONResponse(result)
 
 
@@ -794,6 +984,10 @@ def simulate(
     except ValueError as exc:
         target.unlink(missing_ok=True)
         return JSONResponse({"error": str(exc)}, status_code=422)
+    # /api/simulate is a deliberate "take a shot for this part" action (tests,
+    # demo), so make that part the active one.  A real /upload with an explicit
+    # barcode must NOT do this (it would hijack the operator's scan).
+    STORE.activate(barcode)
     return JSONResponse(
         {
             **result,
@@ -1059,9 +1253,41 @@ def import_stage_done(
                 {"error": "staged artifacts missing; copy them into cleanup/<id>/ first"},
                 status_code=409,
             )
+        # done => artifacts (I2): require the real deliverables, not just a dir.
+        for artifact in ("cleaned.png", "cleaned-preview.jpg", "result.json"):
+            if not (directory / artifact).is_file():
+                return JSONResponse(
+                    {"error": f"staged artifact missing: {artifact}"}, status_code=409
+                )
+        # Unique stage dir (I1): a stage id may not be shared by another frame,
+        # or the cleaned image would show the wrong photo.
+        target_key = normalize_barcode(barcode)
+        for other_bc, other in (STORE.snapshot().get("items") or {}).items():
+            for other_frame in other.get("frames", []):
+                other_id = str((other_frame.get("stage") or {}).get("id") or "")
+                if other_id != str(stage["id"]):
+                    continue
+                if (
+                    normalize_barcode(other_bc) == target_key
+                    and other_frame.get("frameId") == frame_id
+                ):
+                    continue
+                return JSONResponse(
+                    {"error": f"stage id already used by {other_bc}/{other_frame.get('frameId')}"},
+                    status_code=409,
+                )
     frame = STORE.update_frame(barcode, frame_id, stage=stage)
     if frame is None:
         return JSONResponse({"error": "unknown frame"}, status_code=404)
+    _trace(
+        {
+            "event": "stage-done",
+            "barcode": barcode,
+            "frameId": frame_id,
+            "stageId": stage.get("id"),
+            "mode": stage.get("mode"),
+        }
+    )
     return {"barcode": barcode, "frameId": frame_id, "stage": frame.get("stage")}
 
 
@@ -1198,7 +1424,46 @@ def move_frame(
             data["frame_id"] = new_frame["frameId"]
             atomic_json(dst_dir / "result.json", data)
         except (OSError, ValueError):
-            stage_key = str(old_id)
+            # Copy failed. Do NOT reuse the source stage id (that can share a
+            # cleanup dir with the original frame). Requeue a fresh stage under
+            # the new unique id instead.
+            shutil.rmtree(dst_dir, ignore_errors=True)
+            STORE.update_frame(
+                moved["to"],
+                new_frame["frameId"],
+                stage={
+                    "status": "queued",
+                    "id": stage_key,
+                    "queuedAt": datetime.now(timezone.utc).isoformat(),
+                },
+                decision=None,
+            )
+            QUEUE.submit(
+                {
+                    "barcode": moved["to"],
+                    "frameId": new_frame["frameId"],
+                    "path": str(source),
+                    "stageId": stage_key,
+                }
+            )
+            _trace(
+                {
+                    "event": "move",
+                    "from": moved["from"],
+                    "to": moved["to"],
+                    "frameId": new_frame["frameId"],
+                    "stageId": stage_key,
+                    "keptStaged": False,
+                    "copyFailed": True,
+                }
+            )
+            return {
+                "from": moved["from"],
+                "to": moved["to"],
+                "frameId": new_frame["frameId"],
+                "stageId": stage_key,
+                "status": "queued",
+            }
         STORE.update_frame(
             moved["to"],
             new_frame["frameId"],
@@ -2128,7 +2393,11 @@ def sessions_get(session_id: str):
 def sessions_snapshot(session_id: str, payload: dict[str, Any] | None = Body(default=None)):
     body = payload or {}
     try:
-        result = SESSIONS.snapshot(session_id, body.get("cards") or [])
+        result = SESSIONS.snapshot(
+            session_id,
+            body.get("cards") or [],
+            allow_empty=bool(body.get("allowEmpty")),
+        )
     except KeyError:
         return JSONResponse({"error": "session not found"}, status_code=404)
     except ValueError as exc:
@@ -2319,13 +2588,28 @@ def stage_set(barcode: str, payload: dict[str, Any] | None = Body(default=None))
     ids = [str(value) for value in (payload or {}).get("frameIds") or []]
     ids = [value for value in ids if value in available]
     entry = CURATION.set_selection(data["barcode"], ids)
+    _trace({"event": "selection", "barcode": data["barcode"], "frameIds": ids})
     return {"ok": True, "selected": entry.get("frameIds") or [], "updatedAt": entry.get("updatedAt")}
 
 
 @app.post("/api/stage/{barcode}/relayed")
 def stage_relayed(barcode: str, payload: dict[str, Any] | None = Body(default=None)):
+    data = STORE.get(barcode)
+    if data is None:
+        return JSONResponse({"error": "not found"}, status_code=404)
+    # Only record ids that are actually staged (done) for this item, and never
+    # more than the page can hold. This stops a partial/failed relay from being
+    # marked complete (I8).
+    available = {frame["frameId"] for frame in _stage_frames(data)}
     ids = [str(value) for value in (payload or {}).get("frameIds") or []]
-    entry = CURATION.mark_relayed(barcode, ids)
+    ids = [value for value in ids if value in available]
+    if len(ids) > MAX_PHOTOS:
+        return JSONResponse(
+            {"error": f"too many frames relayed ({len(ids)} > {MAX_PHOTOS})"},
+            status_code=422,
+        )
+    entry = CURATION.mark_relayed(data["barcode"], ids)
+    _trace({"event": "relay", "barcode": data["barcode"], "frameIds": ids})
     return {"ok": True, "relayedAt": entry.get("relayedAt"), "relayedFrameIds": entry.get("relayedFrameIds")}
 
 
@@ -2362,6 +2646,15 @@ def stage_remove_frame(barcode: str, frame_id: str):
         remaining = [str(value) for value in entry["frameIds"] if str(value) != str(frame_id)]
         CURATION.set_selection(data["barcode"], remaining)
     remaining_count = len((STORE.get(data["barcode"]) or {}).get("frames", []))
+    _trace(
+        {
+            "event": "delete-frame",
+            "barcode": data["barcode"],
+            "frameId": frame_id,
+            "stageId": stage_id,
+            "remaining": remaining_count,
+        }
+    )
     return {"ok": True, "deleted": frame_id, "remaining": remaining_count}
 
 
@@ -2369,6 +2662,413 @@ def stage_remove_frame(barcode: str, frame_id: str):
 def stage_reset(barcode: str):
     CURATION.reset(barcode)
     return {"ok": True}
+
+
+@app.post("/api/cleanup/prune")
+def cleanup_prune(payload: dict[str, Any] | None = Body(default=None)) -> dict[str, Any]:
+    """Delete ``cleanup/<stageId>`` dirs that no frame references (disk hygiene).
+
+    Read-only by default with ``dryRun``; pass ``{"dryRun": false}`` to delete.
+    """
+    dry = bool((payload or {}).get("dryRun", True))
+    referenced: set[str] = set()
+    for item in (STORE.snapshot().get("items") or {}).values():
+        for frame in item.get("frames", []):
+            stage_id = (frame.get("stage") or {}).get("id")
+            if stage_id:
+                referenced.add(str(stage_id))
+    removed: list[str] = []
+    kept = 0
+    if CLEANUP_ROOT.is_dir():
+        for entry in CLEANUP_ROOT.iterdir():
+            if not entry.is_dir():
+                continue
+            if entry.name in referenced:
+                kept += 1
+                continue
+            removed.append(entry.name)
+            if not dry:
+                shutil.rmtree(entry, ignore_errors=True)
+    if not dry and removed:
+        _trace({"event": "cleanup-prune", "removed": len(removed)})
+    return {
+        "ok": True,
+        "dryRun": dry,
+        "referenced": len(referenced),
+        "kept": kept,
+        "removed": len(removed),
+        "sample": sorted(removed)[:20],
+    }
+
+
+@app.post("/api/sessions/prune")
+def sessions_prune(payload: dict[str, Any] | None = Body(default=None)) -> dict[str, Any]:
+    """Remove duplicate/empty same-day sessions, keeping the newest one (I7)."""
+    dry = bool((payload or {}).get("dryRun", True))
+    sessions = (SESSIONS.list() or {}).get("sessions", [])
+    if not sessions:
+        return {"ok": True, "dryRun": dry, "removed": 0, "kept": 0}
+    ordered = sorted(
+        sessions, key=lambda entry: (str(entry.get("day") or ""), int(entry.get("seq") or 0))
+    )
+    newest_id = str(ordered[-1].get("id") or "")
+    removed: list[str] = []
+    for summary in ordered:
+        session_id = str(summary.get("id") or "")
+        if not session_id or session_id == newest_id:
+            continue
+        detail = SESSIONS.get(session_id) or {}
+        if detail.get("cards") or detail.get("imageCount"):
+            continue  # keep sessions that actually hold cards
+        removed.append(session_id)
+        if not dry:
+            try:
+                SESSIONS.delete(session_id)
+            except Exception:  # noqa: BLE001 - prune is best-effort
+                removed.pop()
+    if not dry and removed:
+        _trace({"event": "sessions-prune", "removed": len(removed)})
+    return {
+        "ok": True,
+        "dryRun": dry,
+        "removed": len(removed),
+        "kept": len(ordered) - len(removed),
+        "sample": removed[:20],
+    }
+
+
+def _capture_state() -> dict[str, Any]:
+    active = STORE.active()
+    active_at = STORE.active_at() or ""
+    # The Java relay parses `token` as a long and triggers a capture when it
+    # changes. Emit epoch-milliseconds (monotonic per scan) plus the raw ISO in
+    # `tokenIso`; a string token was always -1 in the app, so scan-to-capture
+    # never fired.
+    token = 0
+    if active_at:
+        try:
+            token = int(datetime.fromisoformat(active_at).timestamp() * 1000)
+        except (TypeError, ValueError):
+            token = 0
+    return {
+        "token": token,
+        "tokenIso": active_at,
+        "barcode": active,
+        "item_id": active,
+        "active": bool(active),
+    }
+
+
+@app.get("/api/capture")
+def capture_state() -> dict[str, Any]:
+    """The Android relay polls this; ``token`` changes when a new part is scanned."""
+    return _capture_state()
+
+
+@app.post("/api/capture")
+def capture_force(payload: dict[str, Any] | None = Body(default=None)) -> Any:
+    active = normalize_barcode((payload or {}).get("barcode")) or STORE.active()
+    if not active:
+        return JSONResponse({"error": "no active barcode"}, status_code=409)
+    # Force a fresh token even when re-triggering the same part.
+    STORE.clear_active()
+    STORE.activate(active)
+    return _capture_state()
+
+
+# --------------------------------------------------------------------------- #
+# Logging + diagnostics + manual rescue (admin)
+# --------------------------------------------------------------------------- #
+def _age_seconds(value: Any) -> float | None:
+    if not value:
+        return None
+    try:
+        return max(0.0, time.time() - datetime.fromisoformat(str(value)).timestamp())
+    except (TypeError, ValueError):
+        return None
+
+
+def _diag_summary() -> dict[str, Any]:
+    stale_after = float(os.environ.get("PIPELINE_STUCK_SECONDS", "180"))
+    snapshot = STORE.snapshot()
+    items = snapshot.get("items") or {}
+    frame_total = done = queued = running = errored = 0
+    stuck: list[dict[str, Any]] = []
+    missing: list[dict[str, Any]] = []
+    stage_errors: list[dict[str, Any]] = []
+    shared: dict[str, list[str]] = {}
+    over_capacity: list[dict[str, Any]] = []
+    for barcode, item in items.items():
+        distinct = 0
+        for frame in item.get("frames", []):
+            frame_total += 1
+            stage = frame.get("stage") or {}
+            status = str(stage.get("status") or "")
+            sid = str(stage.get("id") or "")
+            if status == "done":
+                done += 1
+                if not frame.get("supersededBy"):
+                    distinct += 1
+                if sid:
+                    directory = CLEANUP_ROOT / sid
+                    for art in ("cleaned.png", "cleaned-preview.jpg", "result.json"):
+                        if not (directory / art).is_file():
+                            missing.append({"barcode": barcode, "frameId": frame.get("frameId"), "stageId": sid, "missing": art})
+                            break
+            elif status == "queued":
+                queued += 1
+            elif status == "running":
+                running += 1
+            elif status == "error":
+                errored += 1
+                stage_errors.append(
+                    {
+                        "barcode": barcode,
+                        "frameId": frame.get("frameId"),
+                        "stageId": sid,
+                        "error": str(stage.get("error") or "")[:300],
+                    }
+                )
+            if status in ("queued", "running"):
+                age = _age_seconds(stage.get("startedAt") or stage.get("queuedAt") or frame.get("created"))
+                if age is not None and age > stale_after:
+                    stuck.append(
+                        {
+                            "barcode": barcode,
+                            "frameId": frame.get("frameId"),
+                            "stageId": sid,
+                            "status": status,
+                            "ageSeconds": round(age),
+                        }
+                    )
+            if sid:
+                shared.setdefault(sid, []).append(f"{barcode}/{frame.get('frameId')}")
+        if distinct > MAX_PHOTOS:
+            over_capacity.append({"barcode": barcode, "distinct": distinct, "max": MAX_PHOTOS})
+    shared_conflicts = [{"stageId": sid, "frames": refs} for sid, refs in shared.items() if len(refs) > 1]
+    problems = (
+        [{"type": "stuck", **entry} for entry in stuck]
+        + [{"type": "missing-artifact", **entry} for entry in missing]
+        + [{"type": "stage-error", **entry} for entry in stage_errors]
+        + [{"type": "shared-stage", **entry} for entry in shared_conflicts]
+        + [{"type": "over-capacity", **entry} for entry in over_capacity]
+    )
+    return {
+        "ok": True,
+        "generatedAt": pipelog.now_iso(),
+        "active": STORE.active(),
+        "activeAt": STORE.active_at(),
+        "counts": {
+            "items": len(items),
+            "frames": frame_total,
+            "done": done,
+            "queued": queued,
+            "running": running,
+            "error": errored,
+            "queueDepth": QUEUE.jobs.qsize(),
+        },
+        "problems": problems,
+        "problemCount": len(problems),
+        "sessions": SESSIONS.guard,
+        "logPath": str(LOG.path),
+        "recent": LOG.recent_errors(20),
+    }
+
+
+@app.get("/api/logs")
+def api_logs(
+    limit: int = 200,
+    level: str = "",
+    stage: str = "",
+    barcode: str = "",
+    since: str = "",
+):
+    events = LOG.tail(limit=limit, min_level=level, stage=stage, barcode=barcode, since=since)
+    return {"events": events, "count": len(events), "path": str(LOG.path), "reqId": pipelog.get_req_id()}
+
+
+@app.post("/api/log")
+def api_log(payload: dict[str, Any] | None = Body(default=None)):
+    body = payload or {}
+    stage = str(body.get("stage") or "client")
+    event = str(body.get("event") or "event")
+    level = str(body.get("level") or "info")
+    fields = {key: value for key, value in body.items() if key not in ("stage", "event", "level")}
+    LOG.log(stage, event, level=level, **fields)
+    return {"ok": True, "reqId": pipelog.get_req_id()}
+
+
+@app.get("/api/diag/summary")
+def diag_summary():
+    return _diag_summary()
+
+
+@app.get("/api/admin/status")
+def admin_status(
+    x_requested_with: str | None = Header(default=None),
+    x_admin_token: str | None = Header(default=None),
+):
+    if not _admin_ok(x_requested_with, x_admin_token):
+        return JSONResponse({"error": "override requires X-Requested-With: photopipeline"}, status_code=403)
+    return _diag_summary()
+
+
+@app.post("/api/admin/decision")
+def admin_decision(
+    payload: dict[str, Any] | None = Body(default=None),
+    x_requested_with: str | None = Header(default=None),
+    x_admin_token: str | None = Header(default=None),
+):
+    if not _admin_ok(x_requested_with, x_admin_token):
+        return JSONResponse({"error": "override requires X-Requested-With: photopipeline"}, status_code=403)
+    body = payload or {}
+    barcode = str(body.get("barcode") or "")
+    frame_id = str(body.get("frameId") or "")
+    decision = str(body.get("decision") or "").strip().lower()
+    if decision not in ("approved", "rejected", "held", ""):
+        return JSONResponse({"error": "decision must be approved/rejected/held"}, status_code=400)
+    frame = STORE.update_frame(
+        barcode,
+        frame_id,
+        decision=decision,
+        decidedAt=datetime.now(timezone.utc).isoformat() if decision else None,
+        note=str(body.get("note") or "manual override"),
+    )
+    if frame is None:
+        return JSONResponse({"error": "unknown frame"}, status_code=404)
+    LOG.log("admin", "force-decision", level="warning", barcode=barcode, frameId=frame_id, decision=decision)
+    _trace({"event": "override-decision", "level": "warning", "barcode": barcode, "frameId": frame_id, "decision": decision})
+    return {"frame": frame}
+
+
+@app.post("/api/admin/stage-done")
+def admin_stage_done(
+    payload: dict[str, Any] | None = Body(default=None),
+    x_requested_with: str | None = Header(default=None),
+    x_admin_token: str | None = Header(default=None),
+):
+    if not _admin_ok(x_requested_with, x_admin_token):
+        return JSONResponse({"error": "override requires X-Requested-With: photopipeline"}, status_code=403)
+    body = payload or {}
+    barcode = str(body.get("barcode") or "")
+    frame_id = str(body.get("frameId") or "")
+    stage = body.get("stage")
+    if not isinstance(stage, dict) or not stage.get("id"):
+        return JSONResponse({"error": "stage payload with id required"}, status_code=422)
+    stage = {**stage, "status": str(stage.get("status") or "done")}
+    frame = STORE.update_frame(barcode, frame_id, stage=stage)
+    if frame is None:
+        return JSONResponse({"error": "unknown frame"}, status_code=404)
+    LOG.log("admin", "force-stage-done", level="warning", barcode=barcode, frameId=frame_id, stageId=stage.get("id"))
+    return {"frame": frame}
+
+
+@app.post("/api/admin/requeue")
+def admin_requeue(
+    payload: dict[str, Any] | None = Body(default=None),
+    x_requested_with: str | None = Header(default=None),
+    x_admin_token: str | None = Header(default=None),
+):
+    if not _admin_ok(x_requested_with, x_admin_token):
+        return JSONResponse({"error": "override requires X-Requested-With: photopipeline"}, status_code=403)
+    body = payload or {}
+    barcode = normalize_barcode(body.get("barcode"))
+    frame_id = str(body.get("frameId") or "").strip()
+    include_all = bool(body.get("all"))
+    targets: list[tuple[str, str]] = []
+    for key, item in (STORE.snapshot().get("items") or {}).items():
+        if barcode and normalize_barcode(key) != barcode:
+            continue
+        for frame in item.get("frames", []):
+            fid = str(frame.get("frameId") or "")
+            if frame_id and fid != frame_id:
+                continue
+            status = str((frame.get("stage") or {}).get("status") or "")
+            if include_all or status in ("queued", "running", "error"):
+                targets.append((key, fid))
+    queued: list[dict[str, str]] = []
+    failed: list[dict[str, str]] = []
+    for key, fid in targets:
+        result = _queue_restage(key, fid)
+        if result is None:
+            failed.append({"barcode": key, "frameId": fid, "reason": "source frame missing"})
+        else:
+            queued.append({"barcode": key, "frameId": fid, "stageId": result["stageId"]})
+    LOG.log("admin", "requeue", level="warning", barcode=barcode or None, queued=len(queued), failed=len(failed))
+    return {"ok": True, "queued": queued, "failed": failed}
+
+
+@app.post("/api/admin/relay")
+def admin_relay(
+    payload: dict[str, Any] | None = Body(default=None),
+    x_requested_with: str | None = Header(default=None),
+    x_admin_token: str | None = Header(default=None),
+):
+    if not _admin_ok(x_requested_with, x_admin_token):
+        return JSONResponse({"error": "override requires X-Requested-With: photopipeline"}, status_code=403)
+    body = payload or {}
+    barcode = str(body.get("barcode") or "")
+    ids = [str(value) for value in (body.get("frameIds") or [])]
+    entry = CURATION.mark_relayed(barcode, ids)
+    LOG.log("admin", "force-relay", level="warning", barcode=barcode, frameIds=ids)
+    return {"ok": True, "relayedFrameIds": entry.get("relayedFrameIds"), "relayedAt": entry.get("relayedAt")}
+
+
+@app.post("/api/admin/adopt")
+def admin_adopt(
+    payload: dict[str, Any] | None = Body(default=None),
+    x_requested_with: str | None = Header(default=None),
+    x_admin_token: str | None = Header(default=None),
+):
+    if not _admin_ok(x_requested_with, x_admin_token):
+        return JSONResponse({"error": "override requires X-Requested-With: photopipeline"}, status_code=403)
+    body = payload or {}
+    barcode = normalize_barcode(body.get("barcode")) or STORE.active()
+    if not barcode:
+        return JSONResponse({"error": "barcode required"}, status_code=400)
+    STORE.clear_active()
+    STORE.activate(barcode)
+    LOG.log("admin", "adopt", level="warning", barcode=barcode)
+    return _capture_state()
+
+
+@app.post("/api/admin/clear-session")
+def admin_clear_session(
+    payload: dict[str, Any] | None = Body(default=None),
+    x_requested_with: str | None = Header(default=None),
+    x_admin_token: str | None = Header(default=None),
+):
+    if not _admin_ok(x_requested_with, x_admin_token):
+        return JSONResponse({"error": "override requires X-Requested-With: photopipeline"}, status_code=403)
+    session_id = str((payload or {}).get("sessionId") or "")
+    if not session_id:
+        return JSONResponse({"error": "sessionId required"}, status_code=400)
+    ok = SESSIONS.delete(session_id)
+    LOG.log("admin", "clear-session", level="warning", sessionId=session_id, deleted=bool(ok))
+    return {"ok": bool(ok), "sessionId": session_id}
+
+
+@app.post("/api/admin/recover/{barcode}")
+def admin_recover(
+    barcode: str,
+    x_requested_with: str | None = Header(default=None),
+    x_admin_token: str | None = Header(default=None),
+):
+    if not _admin_ok(x_requested_with, x_admin_token):
+        return JSONResponse({"error": "override requires X-Requested-With: photopipeline"}, status_code=403)
+    data = STORE.get(barcode)
+    if data is None:
+        return JSONResponse({"error": "not found"}, status_code=404)
+    requeued: list[str] = []
+    for frame in data.get("frames", []):
+        status = str((frame.get("stage") or {}).get("status") or "")
+        fid = str(frame.get("frameId") or "")
+        if status in ("queued", "running", "error") and fid:
+            if _queue_restage(barcode, fid):
+                requeued.append(fid)
+    CURATION.clear_relayed(barcode)
+    LOG.log("admin", "recover", level="warning", barcode=barcode, requeued=len(requeued))
+    return {"ok": True, "barcode": barcode, "requeued": requeued, "active": STORE.active()}
 
 
 app.mount("/", StaticFiles(directory=BASE / "static", html=True), name="static")

@@ -18,8 +18,11 @@
   let online = false;
   let warnedOffline = false;
   const sessionStart = new Date().toISOString();
+  // Keyed by barcode|frameId: frameIds restart at 0001 per item, so a bare id
+  // would block the first photo of the next scanned item.
   const pushedFrames = new Set();
   let lastPushCheck = 0;
+  let autoPushInFlight = false;
 
   // ---------------------------------------------------------------------
   // Page-level CSS: subtle rotating gold ring on the target card.
@@ -380,36 +383,46 @@
 
   async function autoPushStaged(force) {
     if (!active) return;
+    // Never run two pushes at once: the 400 ms poll can fire again while a push
+    // is still fetching images, and both would read the same (not-yet-updated)
+    // pushed set and inject the photos twice.
+    if (autoPushInFlight) return;
     if (!force && Date.now() - lastPushCheck < 500) return;
     lastPushCheck = Date.now();
-    const pushStarted = performance.now();
-    const response = await send({
-      type: "pipeline:autopush",
-      barcode: active,
-      since: force ? "" : sessionStart,
-      pushed: Array.from(pushedFrames),
-      original: originalMode()
-    });
-    if (response.ok) {
-      console.log("[PP] autopush roundtrip_ms", Math.round(performance.now() - pushStarted), "pushed", (response.pushed || []).length);
-    }
-    if (!response.ok) {
-      console.warn("[PP] auto-push failed:", response.error);
-      if (force) message("Push failed: " + response.error, "bad");
-      return;
-    }
-    if (response.result && response.result.ok === false) {
-      console.warn("[PP] auto-push rejected:", response.result.error);
-      if (force) message("Push failed: " + (response.result.error || "unknown"), "bad");
-      else message("Auto-push did not attach to " + active + ".", "bad");
-      return;
-    }
-    for (const id of response.pushed || []) pushedFrames.add(id);
-    if (response.result && response.result.added) {
-      console.log("[PP] auto-pushed", response.result.added, "photo(s) to", active, response.result);
-      message("Added " + response.result.added + " new photo" + (response.result.added === 1 ? "" : "s") + " to " + active + ".", "ok");
-    } else if (force) {
-      message(response.result && response.result.full ? "Card is full (7/7)." : "No new staged photos.", "");
+    autoPushInFlight = true;
+    const pushBarcode = active;
+    try {
+      const pushStarted = performance.now();
+      const response = await send({
+        type: "pipeline:autopush",
+        barcode: pushBarcode,
+        since: force ? "" : sessionStart,
+        pushed: Array.from(pushedFrames),
+        original: originalMode()
+      });
+      if (response.ok) {
+        console.log("[PP] autopush roundtrip_ms", Math.round(performance.now() - pushStarted), "pushed", (response.pushed || []).length);
+      }
+      if (!response.ok) {
+        console.warn("[PP] auto-push failed:", response.error);
+        if (force) message("Push failed: " + response.error, "bad");
+        return;
+      }
+      if (response.result && response.result.ok === false) {
+        console.warn("[PP] auto-push rejected:", response.result.error);
+        if (force) message("Push failed: " + (response.result.error || "unknown"), "bad");
+        else message("Auto-push did not attach to " + pushBarcode + ".", "bad");
+        return;
+      }
+      for (const id of response.pushed || []) pushedFrames.add(pushBarcode + "|" + id);
+      if (response.result && response.result.added) {
+        console.log("[PP] auto-pushed", response.result.added, "photo(s) to", pushBarcode, response.result);
+        message("Added " + response.result.added + " new photo" + (response.result.added === 1 ? "" : "s") + " to " + pushBarcode + ".", "ok");
+      } else if (force) {
+        message(response.result && response.result.full ? "Card is full (7/7)." : "No new staged photos.", "");
+      }
+    } finally {
+      autoPushInFlight = false;
     }
   }
 
@@ -456,6 +469,9 @@
   // Newly scanned cards should become the target automatically. Parts already
   // seen are remembered so a re-render of the same grid does not re-trigger it.
   const knownParts = new Set();
+  // Seed with the cards already on the page: otherwise the first mutation
+  // treats every existing card as "new" and overrides the operator's target.
+  for (const part of currentParts()) knownParts.add(part.toLowerCase());
   let autoSelectTimer = 0;
   function currentParts() {
     const out = [];

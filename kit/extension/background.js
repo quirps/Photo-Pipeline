@@ -1,6 +1,32 @@
-﻿const SERVER = "http://127.0.0.1:8787";
+﻿importScripts("pp-logic.js");
+
+const SERVER = "http://127.0.0.1:8787";
 const MAX_IMAGES = 7;
 const AUTO_PUSH_QUIET_MS = 3000;
+
+function newReqId() {
+  try {
+    if (typeof crypto !== "undefined" && crypto.randomUUID) {
+      return crypto.randomUUID().replace(/-/g, "").slice(0, 16);
+    }
+  } catch (error) { /* fall through */ }
+  return (Date.now().toString(16) + Math.random().toString(16).slice(2)).slice(0, 16);
+}
+
+// Fire-and-forget structured log to the local server so extension actions show
+// up in the same log/correlation stream as the phone and server.
+function serverLog(stage, event, fields, level, reqId) {
+  try {
+    const rid = reqId || newReqId();
+    const body = Object.assign({ stage: stage, event: event, level: level || "info", reqId: rid }, fields || {});
+    fetch(SERVER + "/api/log", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Pipeline-Request": rid },
+      body: JSON.stringify(body),
+      keepalive: true
+    }).catch(() => {});
+  } catch (error) { /* logging must never break the flow */ }
+}
 
 async function getJson(path) {
   const response = await fetch(SERVER + path, { cache: "no-store" });
@@ -39,15 +65,18 @@ async function getStaged(barcode) {
 async function selectBarcode(barcode) {
   const value = String(barcode || "").trim();
   if (!value) throw new Error("A part number is required.");
+  const reqId = newReqId();
   const response = await fetch(SERVER + "/api/selection", {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", "X-Pipeline-Request": reqId },
     body: JSON.stringify({ barcode: value })
   });
   if (!response.ok) {
     const data = await response.json().catch(() => ({}));
+    serverLog("extension", "select-failed", { barcode: value, status: response.status, error: data.error }, "warning", reqId);
     throw new Error(data.error || ("select returned " + response.status));
   }
+  serverLog("extension", "select", { barcode: value }, "info", reqId);
   return response.json();
 }
 
@@ -218,6 +247,7 @@ async function openStage(tabId, sessionId) {
 }
 
 async function stageRelay(barcode, frameIds, tabId) {
+  const reqId = newReqId();
   const ids = Array.isArray(frameIds) ? frameIds.map((value) => String(value)) : [];
   if (!barcode) throw new Error("No part to relay.");
   if (!ids.length) throw new Error("Select at least one photo.");
@@ -273,23 +303,30 @@ async function stageRelay(barcode, frameIds, tabId) {
   });
   const result = results && results[0] ? results[0].result : null;
   if (!result || !result.ok) {
+    serverLog("extension", "relay-failed", { barcode: barcode, error: (result && result.error) || "page rejected" }, "warning", reqId);
     throw new Error((result && result.error) || "The Bulk Imaging page did not accept the photos.");
   }
   syncSlots(tab.id, part.barcode || barcode).catch(() => {});
 
-  const relayedIds = picked.slice(0, MAX_IMAGES).map((frame) => frame.frameId);
+  // Mark only the frames that actually attached as relayed (I8), not every
+  // frame we asked for. Never fall back to the requested list: a partial or
+  // failed page attach must not be recorded as complete.
+  const attachedIds = result && Array.isArray(result.frameIds) ? result.frameIds.filter(Boolean) : [];
+  const relayedIds = PP.selectRelayedIds(attachedIds);
   try {
     await fetch(SERVER + "/api/stage/" + encodeURIComponent(part.barcode || barcode) + "/relayed", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", "X-Pipeline-Request": reqId },
       body: JSON.stringify({ frameIds: relayedIds })
     });
   } catch (error) {
     console.warn("[PP-stage] could not mark relayed", error);
+    serverLog("extension", "relay-mark-failed", { barcode: barcode, frameIds: relayedIds, error: String(error && error.message || error) }, "warning", reqId);
   }
+  serverLog("extension", "relay", { barcode: barcode, requested: ids.length, added: relayedIds.length, total: result.total || images.length }, "info", reqId);
   return {
     ok: true,
-    added: result.added || images.length,
+    added: relayedIds.length,
     total: result.total || images.length,
     frameIds: relayedIds
   };
@@ -686,8 +723,9 @@ function pushPageImages(payload) {
     }
     // Fetching the files awaited; the page may have re-rendered. Resolve again
     // so processFilesForItem does not get a stale item (which dumps files into
-    // the global upload area).
-    target = findTarget() || target;
+    // the global upload area). If it is gone, abort: do NOT fall back to the
+    // detached object.
+    target = findTarget();
     if (!target) {
       return { ok: false, error: "Part " + partNumber + " disappeared from the page." };
     }
@@ -698,24 +736,26 @@ function pushPageImages(payload) {
     }
     await addFiles(toAdd, target);
     // Only mark frames pushed once the item actually owns them, otherwise they
-    // would never be retried.
+    // would never be retried. Count the real delta so a partial attach marks
+    // exactly the frames that landed (no duplicates on the next poll).
     let after = before;
     const deadline = Date.now() + 4000;
     while (Date.now() < deadline) {
-      const current = findTarget() || target;
-      after = Array.isArray(current.images) ? current.images.length : before;
+      const current = findTarget();
+      after = current && Array.isArray(current.images) ? current.images.length : after;
       if (after >= before + toAdd.length) break;
       await sleep(120);
     }
-    if (after < before + toAdd.length) {
+    const attached = PP.attachCount(before, after, toAdd.length);
+    if (attached <= 0) {
       return {
         ok: false,
         added: 0,
         error: "Photos did not attach to " + partNumber + "; check the page upload area."
       };
     }
-    const addedIds = fresh.slice(0, toAdd.length);
-    addedIds.forEach((entry) => { pushed[entry.frameId] = true; });
+    const plan = PP.attachedEntries(fresh, attached);
+    plan.entries.forEach((entry) => { pushed[entry.frameId] = true; });
     const card = Array.from(document.querySelectorAll("#itemsContainer .bi-card, .bi-card")).find((node) => {
       const badge = node.querySelector(".part-number-badge");
       return badge && String(badge.textContent || "").trim().toLowerCase() === key;
@@ -725,7 +765,7 @@ function pushPageImages(payload) {
           (wrapper) => !wrapper.classList.contains("placeholder-box") && wrapper.querySelector("img")
         )
       : [];
-    const start = Math.max(0, wrappers.length - addedIds.length);
+    const start = Math.max(0, wrappers.length - plan.entries.length);
     window.__ppFrameByImage = window.__ppFrameByImage || {};
     const hashText = (value) => {
       const text = String(value || "");
@@ -735,7 +775,7 @@ function pushPageImages(payload) {
       }
       return String(hash);
     };
-    addedIds.forEach((entry, index) => {
+    plan.entries.forEach((entry, index) => {
       const wrapper = wrappers[start + index];
       if (wrapper && entry && entry.frameId) {
         wrapper.setAttribute("data-pp-frame-id", String(entry.frameId));
@@ -746,10 +786,10 @@ function pushPageImages(payload) {
     });
     return {
       ok: true,
-      added: toAdd.length,
+      added: plan.added,
       total: after,
-      skipped: (payload.images || []).length - toAdd.length,
-      frameIds: addedIds.map((entry) => entry.frameId)
+      skipped: (payload.images || []).length - plan.added,
+      frameIds: plan.frameIds
     };
   })();
 }
@@ -1119,8 +1159,10 @@ function setCardPhotosInPage(payload) {
       if (!button) {
         button = Array.from(modal.querySelectorAll("button")).find((node) => {
           const text = (node.textContent || "").trim();
-          return /(remove|delete|clear|confirm|yes|ok|reset|continue)/i.test(text) &&
-            !/(cancel|close|no\b|keep|back)/i.test(text);
+          // Never click Reset/Clear/Continue: the site's Reset returns photos to
+          // the page-wide upload area, which is exactly what we must avoid.
+          return /(remove|delete|confirm|yes|ok)/i.test(text) &&
+            !/(cancel|close|no\b|keep|back|reset|clear|continue)/i.test(text);
         }) || null;
       }
       if (button) {
@@ -1180,14 +1222,23 @@ function setCardPhotosInPage(payload) {
   }
 
   return (async () => {
+    // De-duplicate identical images (different frameIds, same bytes) so the
+    // card gets each photo once.
+    const uniq = [];
+    const seen = new Set();
+    for (const entry of images) {
+      if (!entry || !entry.dataUrl || seen.has(entry.dataUrl)) continue;
+      seen.add(entry.dataUrl);
+      uniq.push(entry);
+    }
     const cleared = await clearPhotos();
     if (!cleared) {
       return { ok: false, error: "Could not clear the existing photos on the card. Remove them manually (do not use Reset, which sends them to the upload area) and retry.", cleared: false };
     }
-    const want = Math.min(images.length, MAX);
+    const want = Math.min(uniq.length, MAX);
     const files = [];
     for (let index = 0; index < want; index += 1) {
-      const response = await fetch(images[index].dataUrl);
+      const response = await fetch(uniq[index].dataUrl);
       const blob = await response.blob();
       files.push(new File(
         [blob],
@@ -1210,6 +1261,14 @@ function setCardPhotosInPage(payload) {
     if (!target) {
       return { ok: false, cleared: true, error: "Part " + partNumber + " disappeared from the page before adding." };
     }
+    // Resolve a LIVE target immediately before adding; a stale object is what
+    // makes the site dump the files into the page-wide upload area.
+    const liveTarget = findTarget();
+    if (!liveTarget) {
+      return { ok: false, cleared: true, error: "Part " + partNumber + " is not on the page right now; not adding photos (avoids the upload area)." };
+    }
+    target = liveTarget;
+    card = findCard() || card;
     await addFiles(files, target);
 
     const attached = async () => {
@@ -1265,7 +1324,7 @@ function setCardPhotosInPage(payload) {
       }
       return String(hash);
     };
-    images.slice(0, files.length).forEach((entry, index) => {
+    uniq.slice(0, files.length).forEach((entry, index) => {
       const wrapper = wrappers[start + index];
       if (wrapper && entry && entry.frameId) {
         wrapper.setAttribute("data-pp-frame-id", String(entry.frameId));
@@ -1275,7 +1334,13 @@ function setCardPhotosInPage(payload) {
       }
     });
     const total = Array.isArray(target.images) ? target.images.length : thumbCount(card);
-    return { ok: true, added: files.length, total, cleared: true };
+    return {
+      ok: true,
+      added: files.length,
+      total,
+      cleared: true,
+      frameIds: uniq.slice(0, files.length).map((entry) => entry.frameId).filter(Boolean)
+    };
   })();
 }
 
@@ -1630,16 +1695,9 @@ async function autoPush(tabId, barcode, sinceIso, pushedIds, original) {
     return { pushed: [], result: null, waiting: true };
   }
   const sinceMs = sinceIso ? Date.parse(sinceIso) : 0;
-  const pushed = new Set(pushedIds || []);
-  const wanted = stagedImages.filter((image) => {
-    if (!image || !image.frameId) return false;
-    if (pushed.has(image.frameId)) return false;
-    if (Number.isFinite(sinceMs) && sinceMs > 0) {
-      const ms = Number(image.receivedMs) || 0;
-      if (ms && ms < sinceMs) return false;
-    }
-    return true;
-  });
+  // Key pushed state by barcode|frameId: frameIds restart at 0001 for every
+  // item, so a bare id from item A would silently block item B's first photo.
+  const wanted = PP.wantedFrames(stagedImages, pushedIds, manifest.barcode || barcode, sinceMs);
   if (!wanted.length) return { pushed: [], result: null };
   const images = [];
   for (const image of wanted) {
@@ -1714,13 +1772,21 @@ function fillPageInPage(payload) {
   if (!itemList.length || typeof addFiles !== "function") {
     return Promise.resolve({ ok: false, error: "Bulk page is not ready. Reload it and try again." });
   }
-  const target = itemList.find((entry) => String(entry.partNumber || "").toLowerCase() === key);
+  let target = itemList.find((entry) => String(entry.partNumber || "").toLowerCase() === key);
   if (!target) {
     return Promise.resolve({
       ok: false,
       error: "Part " + partNumber + " is not on this page. Scan it on the page, then fill again."
     });
   }
+  // Resolve the item from the CURRENT model; the grid re-renders `items` and
+  // the card DOM while the operator is looking at the cap-warning modal.
+  const findLiveTarget = () => {
+    const list = typeof items !== "undefined" && Array.isArray(items)
+      ? items
+      : (Array.isArray(window.items) ? window.items : []);
+    return list.find((entry) => String(entry.partNumber || "").toLowerCase() === key) || null;
+  };
 
   function cardFor() {
     const headers = Array.from(document.querySelectorAll(".item-card-header"));
@@ -1928,6 +1994,15 @@ function fillPageInPage(payload) {
       const name = partNumber + "_" + String(index + 1).padStart(4, "0") + ".jpg";
       files.push(await dataUrlToFile(incoming[index].dataUrl, name));
     }
+    // The cap-warning modal and the file building awaited; the item may be a
+    // stale object now. A stale object makes the site dump files into the
+    // page-wide upload area, so re-resolve and abort if it is gone.
+    const liveTarget = findLiveTarget();
+    if (!liveTarget) {
+      clearHighlight();
+      return { ok: false, error: "Part " + partNumber + " left the page before adding; nothing was changed." };
+    }
+    target = liveTarget;
     if (replace) target.images = [];
     const available = MAX - target.images.length;
     const toAdd = files.slice(0, Math.max(0, available));
@@ -1989,9 +2064,23 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   }
   if (message.type === "pipeline:autopush") {
     const tabId = sender && sender.tab && sender.tab.id;
+    const reqId = newReqId();
     autoPush(tabId, message.barcode, message.since, message.pushed, Boolean(message.original))
-      .then((data) => sendResponse({ ok: true, pushed: data.pushed, result: data.result }))
-      .catch((error) => sendResponse({ ok: false, error: String(error.message || error) }));
+      .then((data) => {
+        if (data && data.result && (data.result.added || data.result.ok === false)) {
+          serverLog("extension", "autopush", {
+            barcode: message.barcode,
+            added: data.result.added || 0,
+            ok: data.result.ok !== false,
+            error: data.result.error || null
+          }, data.result.ok === false ? "warning" : "info", reqId);
+        }
+        sendResponse({ ok: true, pushed: data.pushed, result: data.result });
+      })
+      .catch((error) => {
+        serverLog("extension", "autopush-failed", { barcode: message.barcode, error: String(error.message || error) }, "warning", reqId);
+        sendResponse({ ok: false, error: String(error.message || error) });
+      });
     return true;
   }
   if (message.type === "pipeline:matchphoto") {
@@ -2082,7 +2171,14 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message.type === "pipeline:session-snapshot") {
     sessionSnapshot(message.id, message.cards)
       .then((data) => sendResponse({ ok: true, ...data }))
-      .catch((error) => sendResponse({ ok: false, error: String(error.message || error) }));
+      .catch((error) => {
+        serverLog("extension", "session-snapshot-failed", {
+          sessionId: message.id,
+          cards: Array.isArray(message.cards) ? message.cards.length : null,
+          error: String(error.message || error)
+        }, "warning");
+        sendResponse({ ok: false, error: String(error.message || error) });
+      });
     return true;
   }
   if (message.type === "pipeline:session-image") {

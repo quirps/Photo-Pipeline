@@ -19,7 +19,8 @@ object ServerClient {
         base: String,
         token: String,
         jpeg: ByteArray,
-        mode: String = "wash"
+        mode: String = "wash",
+        requestId: String = ""
     ): StageOutput {
         val boundary = "----Pipeline${UUID.randomUUID().toString().replace("-", "")}"
         val body = ByteArrayOutputStream()
@@ -49,6 +50,7 @@ object ServerClient {
             connection.setRequestProperty("Content-Type", "multipart/form-data; boundary=$boundary")
             connection.setRequestProperty("Accept", "application/json")
             if (token.isNotBlank()) connection.setRequestProperty("X-Stage-Token", token)
+            if (requestId.isNotBlank()) connection.setRequestProperty("X-Pipeline-Request", requestId)
             connection.outputStream.use { it.write(payload) }
             val code = connection.responseCode
             val stream = if (code in 200..299) connection.inputStream else connection.errorStream
@@ -120,7 +122,8 @@ object ServerClient {
         fast: Boolean = true,
         prestaged: Boolean = false,
         original: ByteArray? = null,
-        stageinfo: String = ""
+        stageinfo: String = "",
+        uploadId: String = ""
     ): JSONObject {
         val boundary = "----Pipeline${UUID.randomUUID().toString().replace("-", "")}"
         val body = ByteArrayOutputStream()
@@ -174,6 +177,10 @@ object ServerClient {
             connection.setRequestProperty("Content-Type", "multipart/form-data; boundary=$boundary")
             connection.setRequestProperty("Accept", "application/json")
             if (token.isNotBlank()) connection.setRequestProperty("X-Pipeline-Token", token)
+            if (uploadId.isNotBlank()) {
+                connection.setRequestProperty("X-Pipeline-Upload-Id", uploadId)
+                connection.setRequestProperty("X-Pipeline-Request", uploadId)
+            }
             connection.outputStream.use { it.write(payload) }
             val code = connection.responseCode
             val stream = if (code in 200..299) connection.inputStream else connection.errorStream

@@ -142,8 +142,18 @@ def run_strategy(index: int, strat: dict, want_llm: bool) -> dict:
     elapsed = round(time.perf_counter() - t0, 1)
     state_root = _state_root(out_dir)
     items = []
-    for item_dir in sorted(d for d in state_root.iterdir() if d.is_dir()):
+    item_dirs = sorted(d for d in state_root.iterdir() if d.is_dir())
+    errors = 0
+    for item_dir in item_dirs:
+        # A crashed stage writes no result.json; count it as an error instead of
+        # trusting the (always-None) meta "status" field, which hid total
+        # failures and reported errors=0.
+        failed = not (item_dir / "result.json").is_file()
         row = judge_item(item_dir, want_llm)
+        if row.get("error"):
+            failed = True
+        if failed:
+            errors += 1
         items.append(row)
         _log(
             f"  det {row.get('id')}: pass={row.get('det_pass')} gap={row.get('gap')} "
@@ -151,8 +161,7 @@ def run_strategy(index: int, strat: dict, want_llm: bool) -> dict:
             f"uniform={row.get('background_uniform')}"
         )
     passed = sum(1 for r in items if r.get("det_pass"))
-    errors = sum(1 for r in items if r.get("status") == "error")
-    gaps = [float(r.get("gap") or 0.0) for r in items]
+    gaps = [float(r["gap"]) if r.get("gap") is not None else 0.0 for r in items]
     row = {
         "index": index,
         "strategy": strat,

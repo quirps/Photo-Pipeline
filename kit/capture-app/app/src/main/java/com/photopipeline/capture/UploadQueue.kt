@@ -39,13 +39,17 @@ class UploadQueue(context: Context, private val listener: Listener) {
         val id: String,
         val file: String,
         val barcode: String,
-        val server: String,
-        val token: String,
+        var server: String,
+        var token: String,
         val context: String,
-        val stageServer: String = "",
-        val stageToken: String = "",
+        var stageServer: String = "",
+        var stageToken: String = "",
         var attempts: Int = 0,
-        var lastError: String? = null
+        var lastError: String? = null,
+        // Set when the server rejects the upload with a client error (4xx) that
+        // retrying cannot fix (bad token, invalid barcode). The file is kept so
+        // the photo is visible and recoverable, but it is not retried forever.
+        var permanent: Boolean = false
     )
 
     private val dir = File(context.filesDir, "upload-queue").apply { mkdirs() }
@@ -53,7 +57,7 @@ class UploadQueue(context: Context, private val listener: Listener) {
     private val lock = Any()
     private val entries = mutableListOf<Entry>()
     private val inFlight: MutableSet<String> = Collections.synchronizedSet(mutableSetOf())
-    private val workers: ThreadPoolExecutor = Executors.newFixedThreadPool(2) as ThreadPoolExecutor
+    private val workers: ThreadPoolExecutor = Executors.newFixedThreadPool(1) as ThreadPoolExecutor
     private val retry: ScheduledExecutorService = Executors.newSingleThreadScheduledExecutor()
     private val main = Handler(Looper.getMainLooper())
 
@@ -64,11 +68,12 @@ class UploadQueue(context: Context, private val listener: Listener) {
 
     init {
         load()
+        active = this
     }
 
     fun resume() {
         val snapshot = synchronized(lock) { entries.toList() }
-        snapshot.forEach { schedule(it) }
+        snapshot.filter { !it.permanent }.forEach { schedule(it) }
         notifyChanged()
     }
 
@@ -121,48 +126,102 @@ class UploadQueue(context: Context, private val listener: Listener) {
         closed = true
         workers.shutdownNow()
         retry.shutdownNow()
+        if (active === this) active = null
     }
 
     private fun schedule(entry: Entry) {
         if (closed) return
+        if (entry.permanent) return
         if (!exists(entry.id)) return
         if (!inFlight.add(entry.id)) return
         workers.execute { attempt(entry) }
     }
 
+    // A client error (bad token / invalid barcode / rejected prestaged) will
+    // not fix itself by retrying; 408 and 429 stay transient.
+    private fun isPermanent(error: Exception): Boolean {
+        val text = error.message ?: return false
+        val code = Regex("HTTP (\\d{3})").find(text)?.groupValues?.get(1)?.toIntOrNull() ?: return false
+        return code == 400 || code == 401 || code == 403 || code == 404 || code == 409 || code == 422
+    }
+
     private fun attempt(entry: Entry) {
         val file = File(dir, entry.file)
         if (!exists(entry.id) || !file.isFile) {
+            // The JPEG is gone; drop the phantom entry instead of leaving it
+            // counted forever (A8).
+            synchronized(lock) {
+                entries.removeAll { it.id == entry.id }
+                persistLocked()
+            }
             inFlight.remove(entry.id)
+            notifyChanged()
             return
         }
         val started = SystemClock.elapsedRealtime()
         try {
             val raw = file.readBytes()
-            val relayed = entry.stageServer.isNotBlank()
+            var relayed = entry.stageServer.isNotBlank()
             var payload = raw
             var stageInfo = ""
             if (relayed) {
-                val staged = ServerClient.stage(
-                    base = entry.stageServer,
-                    token = entry.stageToken,
-                    jpeg = raw,
-                    mode = "clean"
-                )
-                payload = staged.bytes
-                stageInfo = staged.info
+                try {
+                    val staged = ServerClient.stage(
+                        base = entry.stageServer,
+                        token = entry.stageToken,
+                        jpeg = raw,
+                        mode = "clean",
+                        requestId = entry.id
+                    )
+                    payload = staged.bytes
+                    stageInfo = staged.info
+                } catch (error: Exception) {
+                    // Stage service down/refused: do NOT lose the photo or retry
+                    // the two-hop forever. Upload the raw image unstaged.
+                    relayed = false
+                    payload = raw
+                    stageInfo = ""
+                }
             }
-            val response = ServerClient.upload(
-                base = entry.server,
-                token = entry.token,
-                barcode = entry.barcode,
-                jpeg = payload,
-                context = entry.context,
-                fast = true,
-                prestaged = relayed,
-                original = if (relayed) raw else null,
-                stageinfo = stageInfo
-            )
+            var response: JSONObject
+            try {
+                response = ServerClient.upload(
+                    base = entry.server,
+                    token = entry.token,
+                    barcode = entry.barcode,
+                    jpeg = payload,
+                    context = entry.context,
+                    fast = true,
+                    prestaged = relayed,
+                    original = if (relayed) raw else null,
+                    stageinfo = stageInfo,
+                    uploadId = entry.id
+                )
+            } catch (error: Exception) {
+                // A rejected cleaned upload can still succeed as a raw upload
+                // (e.g. the main server is fine but the staged payload is bad).
+                // Do not fall back for auth errors (same token would fail too).
+                val code = Regex("HTTP (\\d{3})").find(error.message ?: "")
+                    ?.groupValues?.get(1)?.toIntOrNull()
+                if (relayed && code != null && code != 401 && code != 403) {
+                    relayed = false
+                    stageInfo = ""
+                    response = ServerClient.upload(
+                        base = entry.server,
+                        token = entry.token,
+                        barcode = entry.barcode,
+                        jpeg = raw,
+                        context = entry.context,
+                        fast = true,
+                        prestaged = false,
+                        original = null,
+                        stageinfo = "",
+                        uploadId = entry.id
+                    )
+                } else {
+                    throw error
+                }
+            }
             file.delete()
             synchronized(lock) {
                 entries.removeAll { it.id == entry.id }
@@ -179,21 +238,39 @@ class UploadQueue(context: Context, private val listener: Listener) {
             }
         } catch (error: Exception) {
             val message = error.message ?: error.javaClass.simpleName
+            val clientError = isPermanent(error)
+            var removed = false
             synchronized(lock) {
                 entry.attempts += 1
                 entry.lastError = message
+                val giveUp = clientError || entry.attempts >= MAX_ATTEMPTS
+                if (giveUp) {
+                    // Fail and remove the photo after the retry budget is spent
+                    // (or on a client error that retrying cannot fix). This keeps
+                    // the queue draining instead of looping on a dead endpoint.
+                    entries.removeAll { it.id == entry.id }
+                    removed = true
+                }
                 persistLocked()
             }
+            if (removed) file.delete()
             main.post {
-                listener.onUploadFailed("Upload retry ${entry.attempts}: $message")
+                val text = when {
+                    removed && clientError -> "Dropped (will not retry): $message"
+                    removed -> "Dropped after ${entry.attempts} failed upload(s): $message"
+                    else -> "Upload retry ${entry.attempts}/$MAX_ATTEMPTS: $message"
+                }
+                listener.onUploadFailed(text)
                 listener.onQueueChanged(state())
             }
-            val delay = min(30L, 1L shl min(entry.attempts, 5))
-            retry.schedule(
-                { schedule(entry) },
-                delay,
-                TimeUnit.SECONDS
-            )
+            if (!removed) {
+                val delay = min(30L, 1L shl min(entry.attempts, 5))
+                retry.schedule(
+                    { schedule(entry) },
+                    delay,
+                    TimeUnit.SECONDS
+                )
+            }
         } finally {
             inFlight.remove(entry.id)
         }
@@ -211,6 +288,56 @@ class UploadQueue(context: Context, private val listener: Listener) {
             lastMs = lastMs,
             lastServerMs = lastServerMs
         )
+    }
+
+    fun queueState(): State = state()
+
+    /**
+     * Re-point every queued upload to the given settings, reset the retry
+     * counters, and schedule them again. This is the fix for a stuck backlog
+     * left pointing at an old stage/main port. Returns how many were re-queued.
+     */
+    fun rebaseAndResend(server: String, token: String, stageServer: String, stageToken: String): Int {
+        if (closed) return 0
+        val snapshot: List<Entry>
+        synchronized(lock) {
+            for (entry in entries) {
+                entry.server = server
+                entry.token = token
+                entry.stageServer = stageServer
+                entry.stageToken = stageToken
+                entry.attempts = 0
+                entry.lastError = null
+                entry.permanent = false
+            }
+            persistLocked()
+            snapshot = entries.toList()
+        }
+        // Stagger the resend so the PC stages one photo at a time instead of
+        // getting a burst that loads several rembg sessions and runs it OOM.
+        snapshot.forEachIndexed { index, entry ->
+            val delay = index * RESEND_SPACING_SECONDS
+            if (delay <= 0L) {
+                schedule(entry)
+            } else {
+                retry.schedule({ schedule(entry) }, delay, TimeUnit.SECONDS)
+            }
+        }
+        notifyChanged()
+        return snapshot.size
+    }
+
+    /** Delete every queued photo and its file. Returns how many were removed. */
+    fun clearAndCount(): Int {
+        val count: Int
+        synchronized(lock) {
+            count = entries.size
+            entries.clear()
+            persistLocked()
+        }
+        dir.listFiles()?.forEach { it.delete() }
+        notifyChanged()
+        return count
     }
 
     private fun notifyChanged() {
@@ -241,7 +368,8 @@ class UploadQueue(context: Context, private val listener: Listener) {
                             stageServer = item.optString("stage_server"),
                             stageToken = item.optString("stage_token"),
                             attempts = item.optInt("attempts"),
-                            lastError = item.optString("lastError").takeIf { it.isNotBlank() }
+                            lastError = item.optString("lastError").takeIf { it.isNotBlank() },
+                            permanent = item.optBoolean("permanent", false)
                         )
                     )
                 }
@@ -267,11 +395,94 @@ class UploadQueue(context: Context, private val listener: Listener) {
                         .put("stage_token", entry.stageToken)
                         .put("attempts", entry.attempts)
                         .put("lastError", entry.lastError ?: "")
+                        .put("permanent", entry.permanent)
                 )
             }
             indexFile.writeText(JSONObject().put("entries", array).toString())
         } catch (_: Exception) {
             // Best effort; the next successful change rewrites the index.
+        }
+    }
+
+    companion object {
+        // Transient failures (connection refused, timeout) retry a few times,
+        // then stop instead of looping forever and blocking the queue.
+        private const val MAX_ATTEMPTS = 3
+        // Seconds between photos during a resend so the PC is not flooded.
+        private const val RESEND_SPACING_SECONDS = 4L
+
+        @Volatile
+        private var active: UploadQueue? = null
+
+        fun hasLiveQueue(): Boolean = active != null
+
+        /** Number of photos currently waiting on the phone. */
+        fun pendingCount(context: Context): Int {
+            active?.let { return it.queueState().queued }
+            return readIndex(context).optJSONArray("entries")?.length() ?: 0
+        }
+
+        /**
+         * Re-point queued uploads to [server]/[stageServer] and retry them.
+         * Works on the live queue when the camera screen is open, otherwise it
+         * rewrites the saved index so the next launch picks up the new settings.
+         */
+        fun resendWithConfig(
+            context: Context,
+            server: String,
+            token: String,
+            stageServer: String,
+            stageToken: String
+        ): Int {
+            active?.let { return it.rebaseAndResend(server, token, stageServer, stageToken) }
+            return rewriteIndex(context, server, token, stageServer, stageToken)
+        }
+
+        /** Delete the whole upload queue (files included). Returns the count. */
+        fun deleteAll(context: Context): Int {
+            active?.let { return it.clearAndCount() }
+            val dir = File(context.filesDir, "upload-queue")
+            val count = readIndex(context).optJSONArray("entries")?.length() ?: 0
+            dir.listFiles()?.forEach { it.delete() }
+            indexFile(context).delete()
+            return count
+        }
+
+        private fun indexFile(context: Context) = File(context.filesDir, "upload-queue.json")
+
+        private fun readIndex(context: Context): JSONObject = try {
+            indexFile(context).takeIf { it.isFile }?.let { JSONObject(it.readText()) } ?: JSONObject()
+        } catch (_: Exception) {
+            JSONObject()
+        }
+
+        private fun rewriteIndex(
+            context: Context,
+            server: String,
+            token: String,
+            stageServer: String,
+            stageToken: String
+        ): Int {
+            val file = indexFile(context)
+            if (!file.isFile) return 0
+            return try {
+                val root = JSONObject(file.readText())
+                val array = root.optJSONArray("entries") ?: return 0
+                for (i in 0 until array.length()) {
+                    val item = array.optJSONObject(i) ?: continue
+                    item.put("server", server)
+                    item.put("token", token)
+                    item.put("stage_server", stageServer)
+                    item.put("stage_token", stageToken)
+                    item.put("attempts", 0)
+                    item.put("lastError", "")
+                    item.put("permanent", false)
+                }
+                file.writeText(root.toString())
+                array.length()
+            } catch (_: Exception) {
+                0
+            }
         }
     }
 }

@@ -94,6 +94,11 @@ def _grow_soft(mask: np.ndarray, size: tuple[int, int] | None) -> np.ndarray:
 
 
 def _rembg_mask(image: np.ndarray, threshold: int = 127) -> np.ndarray:
+    # Cap OpenMP/onnxruntime threads so a large model doesn't allocate one
+    # arena buffer set per core (a common BFCArena OOM on low-RAM hosts).
+    os.environ.setdefault(
+        "OMP_NUM_THREADS", os.environ.get("PIPELINE_REMBG_THREADS", "2")
+    )
     from PIL import Image
     from rembg import new_session, remove
 
@@ -104,7 +109,16 @@ def _rembg_mask(image: np.ndarray, threshold: int = 127) -> np.ndarray:
             _REMBG_SESSIONS[REMBG_MODEL] = session
     small, restore = _shrink_for_mask(image, REMBG_MAX_DIM)
     rgb = cv2.cvtColor(small, cv2.COLOR_BGR2RGB)
-    result = remove(Image.fromarray(rgb), session=session, only_mask=True)
+    try:
+        result = remove(Image.fromarray(rgb), session=session, only_mask=True)
+    except Exception:  # noqa: BLE001 - OOM/runtime failure: retry once at half size
+        with _REMBG_LOCK:
+            _REMBG_SESSIONS.pop(REMBG_MODEL, None)
+            session = new_session(REMBG_MODEL)
+            _REMBG_SESSIONS[REMBG_MODEL] = session
+        small, restore = _shrink_for_mask(image, max(512, REMBG_MAX_DIM // 2))
+        rgb = cv2.cvtColor(small, cv2.COLOR_BGR2RGB)
+        result = remove(Image.fromarray(rgb), session=session, only_mask=True)
     mask = np.array(result)
     if mask.dtype != np.uint8:
         mask = np.clip(mask, 0, 255).astype(np.uint8)

@@ -280,6 +280,7 @@ class BatchStore:
             item["updated"] = now()
             if completed and self.data.get("active") == key:
                 self.data["active"] = ""
+                self.data["activeAt"] = ""
             self._save()
             return json.loads(json.dumps(item))
 
@@ -338,6 +339,14 @@ class BatchStore:
             source["frames"].remove(frame)
             frame["frameId"] = self.next_frame_id(target)
             frame["order"] = len(target["frames"]) + 1
+            # Give the moved frame its own fresh stage id. Never carry the source
+            # stage id, which could share a cleanup dir with the original frame.
+            # Copying the cleaned artifacts is the caller's job (app.move_frame).
+            frame["stage"] = {
+                "status": "queued",
+                "id": new_stage_id(target_key, frame["frameId"]),
+                "queuedAt": now(),
+            }
             frame["decision"] = None
             frame["decidedAt"] = None
             frame["note"] = ""
@@ -411,7 +420,7 @@ class BatchStore:
                 "barcode": item.get("barcode"),
                 "partNumber": item.get("partNumber"),
                 "count": len(approved),
-                "max": 7,
+                "max": max(1, int(os.environ.get("PIPELINE_MAX_PHOTOS", "7"))),
                 "images": approved,
                 "excluded": excluded,
                 "generatedAt": now(),
@@ -556,6 +565,28 @@ def render_to_dir(
             )
         )
     )
+    # Report the mode that ACTUALLY ran, not just the requested one. wash/heal/
+    # clean/glass silently fall back to lightness_stage() on a missing or
+    # implausible mask or a non-paper backdrop; the top-level mode must reflect
+    # that (and surface the reason) so staging stays honest (invariant I11).
+    _actual_raw = str((result.get("lasso_info") or {}).get("mode") or "").strip()
+    actual_mode = {
+        "lightness": "light",
+        "wash": "wash",
+        "clean": "clean",
+        "heal": "heal",
+        "glass": "glass",
+        "stage": "stage",
+    }.get(_actual_raw, mode_name)
+    _params = result.get("params") or {}
+    fallback_reason = str(
+        _params.get("wash_error")
+        or _params.get("wash_skip_reason")
+        or _params.get("clean_error")
+        or _params.get("glass_error")
+        or _params.get("heal_error")
+        or ""
+    )
 
     item_dir.mkdir(parents=True, exist_ok=True)
     write_started = time.perf_counter()
@@ -586,7 +617,10 @@ def render_to_dir(
         "input": str(source),
         "created": created,
         "mask_source": result["mask_source"],
-        "mode": mode_name,
+        "mode": actual_mode,
+        "requestedMode": mode_name,
+        "fallbackReason": fallback_reason,
+        "identityVerified": (not fallback_reason and actual_mode != "light"),
         "barcode": barcode,
         "part_number": barcode,
         "frame_id": frame_id,
@@ -604,7 +638,9 @@ def render_to_dir(
     stage = {
         "status": "done",
         "id": stage_id,
-        "mode": mode_name,
+        "mode": actual_mode,
+        "requestedMode": mode_name,
+        "fallback": bool(fallback_reason),
         "rule": result["rule"],
         "metrics": result["metrics"],
         "hardGate": hard_gate_info,

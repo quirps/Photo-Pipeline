@@ -31,6 +31,8 @@ import base64
 import json
 import os
 import sys
+import time
+import traceback
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -43,6 +45,7 @@ if str(SERVER) not in sys.path:
 
 import cv2  # noqa: E402
 import numpy as np  # noqa: E402
+import pipelog  # noqa: E402
 from fastapi import FastAPI, File, Form, Header, UploadFile  # noqa: E402
 from fastapi.responses import JSONResponse  # noqa: E402
 
@@ -64,6 +67,10 @@ AI_VETO = os.environ.get("PIPELINE_STAGE_AI_VETO", "0") != "0"
 TRACE_PATH = Path(
     os.environ.get("PIPELINE_STAGE_TRACE", str(KIT / "tools" / "stage_service.trace.jsonl"))
 )
+LOG_PATH = Path(
+    os.environ.get("PIPELINE_STAGE_LOG", str(TRACE_PATH.parent / "stage_service.log"))
+)
+LOG = pipelog.PipelineLog(LOG_PATH)
 
 app = FastAPI(title="Photo Pipeline Stage Service", version=VERSION)
 
@@ -89,7 +96,7 @@ def _run_stage(
     if requested == "glass":
         return glass_stage(image)
     if requested == "clean":
-        return clean_stage(image)
+        return clean_stage(image, protect_boxes=protect_boxes)
     if requested == "light":
         return lightness_stage(image)
     return stage_image(image, fast=fast)
@@ -102,7 +109,14 @@ def health() -> dict[str, Any]:
         "version": VERSION,
         "modes": list(MODES),
         "ai": {"enabled": AI_ENABLED, "profile": AI_PROFILE},
+        "logPath": str(LOG_PATH),
     }
+
+
+@app.get("/api/logs")
+def logs(limit: int = 200, level: str = "") -> dict[str, Any]:
+    events = LOG.tail(limit=limit, min_level=level)
+    return {"events": events, "count": len(events), "path": str(LOG_PATH)}
 
 
 @app.post("/stage")
@@ -116,15 +130,33 @@ async def stage(
     condition: str = Form(""),
     description: str = Form(""),
     x_stage_token: str | None = Header(default=None, alias="X-Stage-Token"),
+    x_pipeline_request: str | None = Header(default=None, alias="X-Pipeline-Request"),
 ):
+    pipelog.set_req_id(x_pipeline_request)
+    started = time.perf_counter()
     if not _require_token(x_stage_token):
-        return JSONResponse({"error": "bad stage token"}, status_code=401)
+        LOG.log("stage", "denied", level="warning", part=part or None, reason="bad token")
+        return JSONResponse({"error": "bad stage token", "reqId": pipelog.get_req_id()}, status_code=401)
     data = await file.read()
     if not data:
-        return JSONResponse({"error": "empty image"}, status_code=422)
+        LOG.log("stage", "empty", level="warning", part=part or None)
+        return JSONResponse({"error": "empty image", "reqId": pipelog.get_req_id()}, status_code=422)
     image = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR)
     if image is None:
-        return JSONResponse({"error": "cannot decode image"}, status_code=422)
+        LOG.log("stage", "undecodable", level="warning", part=part or None, bytes=len(data))
+        return JSONResponse({"error": "cannot decode image", "reqId": pipelog.get_req_id()}, status_code=422)
+    LOG.log(
+        "stage",
+        "request",
+        part=part or None,
+        mode=mode,
+        glass=bool(glass),
+        fast=bool(fast),
+        file=file.filename,
+        bytes=len(data),
+        width=image.shape[1],
+        height=image.shape[0],
+    )
 
     limit = int(os.environ.get("PIPELINE_FAST_STAGE_DIM", "1600"))
     longest = max(image.shape[:2])
@@ -163,6 +195,16 @@ async def stage(
             f"regions={len(ai.get('keep_regions') or [])} reason={str(ai.get('reason') or '')[:60]}",
             flush=True,
         )
+        LOG.log(
+            "stage",
+            "ai",
+            level="warning" if ai.get("status") != "ok" else "info",
+            part=part or None,
+            status=ai.get("status"),
+            remove=ai.get("remove"),
+            keep_regions=len(ai.get("keep_regions") or []),
+            reason=str(ai.get("reason") or "")[:200],
+        )
 
     # The capture app may still send "wash" (keeps the paper) on older builds.
     # This deployment wants real removal, so treat wash as clean by default.
@@ -174,7 +216,17 @@ async def stage(
             image, requested, bool(glass), bool(fast), protect_boxes=protect_boxes
         )
     except Exception as exc:  # noqa: BLE001 - report cause to caller
-        return JSONResponse({"error": f"stage failed: {exc}"}, status_code=500)
+        LOG.log(
+            "stage",
+            "failed",
+            level="error",
+            part=part or None,
+            mode=requested,
+            error=str(exc)[:300],
+            tb=traceback.format_exc(),
+            ms=round((time.perf_counter() - started) * 1000, 1),
+        )
+        return JSONResponse({"error": f"stage failed: {exc}", "reqId": pipelog.get_req_id()}, status_code=500)
 
     cleaned = result["cleaned"]
     ok, encoded = cv2.imencode(".png", cleaned)
@@ -186,6 +238,18 @@ async def stage(
         mode_name = requested
     else:
         mode_name = "light"
+    # Report the mode that actually ran (clean/wash/heal can fall back to the
+    # lightness pass); keep the requested mode separately for traceability.
+    _actual = str((result.get("lasso_info") or {}).get("mode") or "").strip()
+    actual_mode = {
+        "lightness": "light",
+        "wash": "wash",
+        "clean": "clean",
+        "heal": "heal",
+        "glass": "glass",
+        "stage": "stage",
+    }.get(_actual, mode_name)
+    mode_name = actual_mode
     metrics = result.get("metrics", {})
     trace = {
         "at": datetime.now(timezone.utc).isoformat(),
@@ -214,6 +278,18 @@ async def stage(
             handle.write(json.dumps(trace) + "\n")
     except Exception:  # noqa: BLE001 - tracing must never break staging
         pass
+    elapsed_ms = round((time.perf_counter() - started) * 1000, 1)
+    fallback = str((result.get("params") or {}).get("wash_skip_reason") or (result.get("params") or {}).get("wash_error") or "")
+    LOG.log(
+        "stage",
+        "done",
+        part=part or None,
+        requested=mode,
+        mode=mode_name,
+        fallback=fallback or None,
+        ms=elapsed_ms,
+        bytes=len(encoded.tobytes()),
+    )
     return {
         "mode": mode_name,
         "mask_source": result.get("mask_source", ""),
@@ -222,6 +298,8 @@ async def stage(
         "rule": result.get("rule", {}),
         "ai": ai,
         "trace": trace,
+        "ms": elapsed_ms,
+        "reqId": pipelog.get_req_id(),
         "image": base64.b64encode(encoded.tobytes()).decode("ascii"),
     }
 

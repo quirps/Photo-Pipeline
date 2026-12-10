@@ -339,7 +339,7 @@ class SessionStore:
         result["imageCount"] = sum(len(card["images"]) for card in cards)
         return result
 
-    def snapshot(self, session_id: str, cards: Any) -> dict[str, Any]:
+    def snapshot(self, session_id: str, cards: Any, allow_empty: bool = False) -> dict[str, Any]:
         today = _today()
         directory = self._session_dir(session_id)
         if directory is None or not directory.is_dir():
@@ -396,6 +396,18 @@ class SessionStore:
                         "height": image.get("height"),
                     })
                 clean_cards.append({"partNumber": part, "title": title, "images": clean_images})
+
+            # A transient empty DOM read on the bulk page must not permanently
+            # delete a session's photos. Refuse to clear a session that still
+            # holds images unless the caller explicitly confirms (allowEmpty).
+            if (
+                not clean_cards
+                and not allow_empty
+                and any((card.get("images") for card in (data.get("cards") or [])))
+            ):
+                raise ValueError(
+                    "refusing to clear a non-empty session; pass allowEmpty to confirm"
+                )
 
             # Drop image files that are no longer referenced.
             for child in directory.iterdir():
