@@ -1,0 +1,323 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Pipeline Status - live checkpoints</title>
+<style>
+  :root {
+    --bg: #0b0e13; --panel: #121722; --panel2: #0f141d; --line: #232b39;
+    --text: #e6eaf2; --muted: #8b95a7; --accent: #7c3aed;
+    --info: #60a5fa; --ok: #34d399; --warn: #f5b94c; --error: #f87171;
+    --decision: #c084fc; --ai: #22d3ee;
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; }
+  body {
+    margin: 0; background: var(--bg); color: var(--text);
+    font: 13px/1.45 system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+  }
+  header {
+    display: flex; align-items: center; gap: 12px; padding: 10px 14px;
+    border-bottom: 1px solid var(--line); background: #0d1119; position: sticky; top: 0; z-index: 5;
+  }
+  header h1 { font-size: 14px; margin: 0; letter-spacing: .2px; }
+  .live { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); font-size: 12px; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--ok); box-shadow: 0 0 8px var(--ok); }
+  .dot.off { background: var(--error); box-shadow: 0 0 8px var(--error); }
+  .spacer { flex: 1; }
+  button {
+    font: inherit; color: var(--text); background: var(--panel); border: 1px solid var(--line);
+    border-radius: 7px; padding: 5px 10px; cursor: pointer;
+  }
+  button:hover { border-color: #3b4658; }
+  button.active { border-color: var(--accent); color: #e9dcff; background: #1d1630; }
+  .chips { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .chip { font-size: 11px; color: var(--muted); border: 1px solid var(--line); border-radius: 999px; padding: 2px 8px; }
+  .chip b { color: var(--text); }
+  main { display: grid; grid-template-columns: minmax(320px, 40%) 1fr; height: calc(100vh - 49px); }
+  #items { overflow: auto; border-right: 1px solid var(--line); padding: 10px; }
+  #logwrap { display: flex; flex-direction: column; min-width: 0; }
+  .bar { display: flex; gap: 8px; align-items: center; padding: 8px 12px; border-bottom: 1px solid var(--line); }
+  #log { overflow: auto; padding: 6px 8px 30px; flex: 1; }
+  details.item { border: 1px solid var(--line); border-radius: 10px; margin-bottom: 8px; background: var(--panel2); }
+  details.item > summary {
+    list-style: none; cursor: pointer; padding: 8px 10px; display: flex; gap: 8px; align-items: center;
+    border-radius: 10px;
+  }
+  details.item > summary::-webkit-details-marker { display: none; }
+  details.item[open] > summary { border-bottom: 1px solid var(--line); border-radius: 10px 10px 0 0; }
+  .pn { font: 700 12.5px ui-monospace, Consolas, monospace; color: #c4a6ff; }
+  .ptitle { color: var(--muted); font-size: 11.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 200px; }
+  .tag { font-size: 10px; border-radius: 999px; padding: 1px 7px; border: 1px solid var(--line); color: var(--muted); }
+  .tag.glass { color: #93c5fd; border-color: #1e3a5f; }
+  .tag.transparent { color: #67e8f9; border-color: #155e63; }
+  .tag.count { color: #d1d5db; }
+  .last { margin-left: auto; font-size: 10.5px; color: var(--muted); max-width: 42%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .frames { display: flex; flex-wrap: wrap; gap: 8px; padding: 10px; }
+  .frame {
+    width: 92px; border: 1px solid var(--line); border-radius: 8px; background: #0b0f16;
+    padding: 4px; cursor: pointer; text-align: left;
+  }
+  .frame:hover { border-color: #3b4658; }
+  .frame.selected { border-color: var(--accent); box-shadow: 0 0 0 1px rgba(124,58,237,.5); }
+  .frame img { width: 84px; height: 84px; object-fit: contain; background: #05070a; border-radius: 5px; display: block; }
+  .frame .fid { font: 700 10.5px ui-monospace, Consolas, monospace; color: #c4a6ff; margin-top: 3px; }
+  .frame .fmode { font-size: 10px; color: var(--muted); display: flex; justify-content: space-between; gap: 4px; }
+  .lv { font-size: 9.5px; font-weight: 700; text-transform: uppercase; border-radius: 4px; padding: 0 4px; }
+  .lv.info { color: #bfdbfe; background: #172554; }
+  .lv.ok { color: #bbf7d0; background: #052e1c; }
+  .lv.warn { color: #fde68a; background: #3a2a06; }
+  .lv.error { color: #fecaca; background: #3a1010; }
+  .lv.decision { color: #e9d5ff; background: #2a1745; }
+  .lv.ai { color: #a5f3fc; background: #083344; }
+  .ev {
+    display: grid; grid-template-columns: 92px 58px 1fr; gap: 8px; align-items: start;
+    padding: 4px 8px; border-bottom: 1px solid #161c26; font-size: 12px;
+  }
+  .ev:hover { background: #10151f; }
+  .ev .t { color: var(--muted); font: 11px ui-monospace, Consolas, monospace; padding-top: 2px; }
+  .ev .who { color: var(--muted); font-size: 11px; }
+  .ev .who b { color: #c4a6ff; font-family: ui-monospace, Consolas, monospace; }
+  .ev .msg { color: var(--text); word-break: break-word; }
+  .ev .code { color: var(--muted); font: 10.5px ui-monospace, Consolas, monospace; margin-left: 6px; }
+  .ev .data { color: #9aa2ad; font: 10.5px ui-monospace, Consolas, monospace; margin-top: 2px; white-space: pre-wrap; display: none; }
+  .ev.open .data { display: block; }
+  .ev.clickable { cursor: pointer; }
+  .empty { color: var(--muted); padding: 20px; text-align: center; }
+  .fchip { display: inline-flex; gap: 6px; align-items: center; font-size: 11px; color: #c4a6ff; border: 1px solid #3b2a5e; background: #1a1230; border-radius: 999px; padding: 2px 8px; }
+  .fchip button { padding: 0 4px; border: none; background: transparent; color: #c4a6ff; }
+  @media (max-width: 860px) { main { grid-template-columns: 1fr; } #items { border-right: none; border-bottom: 1px solid var(--line); max-height: 45vh; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>Pipeline Status</h1>
+  <span class="live"><span id="dot" class="dot"></span><span id="livetext">live</span></span>
+  <div class="chips">
+    <span class="chip">events <b id="cEvents">0</b></span>
+    <span class="chip" style="color:var(--error)">errors <b id="cErrors">0</b></span>
+    <span class="chip" style="color:var(--warn)">warns <b id="cWarns">0</b></span>
+  </div>
+  <div class="spacer"></div>
+  <button id="pause">Pause</button>
+  <button id="clear">Clear view</button>
+  <button id="refresh">Refresh items</button>
+</header>
+<main>
+  <section id="items"><div class="empty">Loading items...</div></section>
+  <section id="logwrap">
+    <div class="bar">
+      <strong style="font-size:12.5px">Checkpoints</strong>
+      <span id="filter" class="fchip" style="display:none"></span>
+      <span class="spacer"></span>
+      <span class="chip" id="cursor">cursor 0</span>
+    </div>
+    <div id="log"><div class="empty">Waiting for events...</div></div>
+  </section>
+</main>
+<script>
+(() => {
+  const $ = (id) => document.getElementById(id);
+  const state = {
+    cursor: 0,
+    paused: false,
+    events: [],
+    items: [],
+    byPart: {},
+    filter: { part: "", frame: "" },
+    timer: null,
+    online: true
+  };
+  const MAX_EVENTS = 4000;
+  const LEVELS = ["info", "ok", "warn", "error", "decision", "ai"];
+
+  function esc(value) {
+    return String(value == null ? "" : value)
+      .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
+  }
+  function timeOf(ts) {
+    try {
+      const d = new Date(ts);
+      return d.toLocaleTimeString([], { hour12: false }) + "." + String(d.getMilliseconds()).padStart(3, "0");
+    } catch (e) { return String(ts || ""); }
+  }
+  function stampOf(ts) {
+    try { return new Date(ts).toLocaleTimeString([], { hour: "numeric", minute: "2-digit", second: "2-digit" }); }
+    catch (e) { return ""; }
+  }
+  function frameUrl(frame) {
+    const stage = frame.stage || {};
+    if (stage.status === "done" && stage.id) return "/cleanup/" + encodeURIComponent(stage.id) + "/cleaned-preview.jpg";
+    return frame.url || "";
+  }
+
+  async function loadItems() {
+    try {
+      const response = await fetch("/api/items", { cache: "no-store" });
+      if (!response.ok) throw new Error("items " + response.status);
+      const data = await response.json();
+      state.items = Array.isArray(data.items) ? data.items : [];
+      state.byPart = {};
+      for (const item of state.items) {
+        const key = String(item.barcode || item.partNumber || "").toUpperCase();
+        if (key) state.byPart[key] = item;
+      }
+      renderItems();
+    } catch (error) {
+      setOnline(false);
+    }
+  }
+
+  function frameStats(partUpper, frameId) {
+    let count = 0; let last = null;
+    for (const ev of state.events) {
+      if (String(ev.part || "").toUpperCase() !== partUpper) continue;
+      if (String(ev.frameId || "") !== String(frameId)) continue;
+      count += 1; last = ev;
+    }
+    return { count, last };
+  }
+
+  function renderItems() {
+    const box = $("items");
+    const items = state.items
+      .map((item) => {
+        const frames = (item.frames || []).filter((f) => (f.stage || {}).status === "done" || f.url);
+        return { item, frames };
+      })
+      .filter((entry) => entry.frames.length);
+    items.sort((a, b) => String(b.item.created || "").localeCompare(String(a.item.created || "")));
+    if (!items.length) {
+      box.innerHTML = '<div class="empty">No staged items yet.</div>';
+      return;
+    }
+    const openState = {};
+    box.querySelectorAll("details.item").forEach((node) => { openState[node.dataset.part] = node.open; });
+    const html = items.map(({ item, frames }) => {
+      const part = String(item.barcode || item.partNumber || "");
+      const upper = part.toUpperCase();
+      const tags = [];
+      if (item.glass) tags.push('<span class="tag glass">glass</span>');
+      if (item.transparent) tags.push('<span class="tag transparent">transparent</span>');
+      tags.push('<span class="tag count">' + frames.length + " img</span>");
+      let lastEv = null;
+      for (const ev of state.events) { if (String(ev.part || "").toUpperCase() === upper) lastEv = ev; }
+      const frameCards = frames.slice(0, 24).map((frame) => {
+        const stats = frameStats(upper, frame.frameId);
+        const level = stats.last ? stats.last.level : "info";
+        const selected = state.filter.part === upper && state.filter.frame === String(frame.frameId) ? " selected" : "";
+        return '<div class="frame' + selected + '" data-part="' + esc(upper) + '" data-frame="' + esc(frame.frameId) + '">' +
+          '<img loading="lazy" src="' + esc(frameUrl(frame)) + '" alt="" onerror="this.style.opacity=.25" />' +
+          '<div class="fid">' + esc(frame.frameId) + '</div>' +
+          '<div class="fmode"><span>' + esc((frame.stage || {}).mode || "queued") + '</span><span class="lv ' + level + '">' + (stats.count || 0) + '</span></div>' +
+          "</div>";
+      }).join("");
+      return '<details class="item" data-part="' + esc(upper) + '"' + (openState[upper] ? " open" : "") + '>' +
+        "<summary>" +
+        '<span class="pn">' + esc(part) + "</span>" +
+        (item.title ? '<span class="ptitle">' + esc(item.title) + "</span>" : "") +
+        tags.join("") +
+        (lastEv ? '<span class="last">' + esc(lastEv.message || lastEv.event) + "</span>" : "") +
+        "</summary>" +
+        '<div class="frames">' + frameCards + "</div>" +
+        "</details>";
+    }).join("");
+    box.innerHTML = html;
+  }
+
+  function renderLog() {
+    const box = $("log");
+    let events = state.events;
+    if (state.filter.part) events = events.filter((ev) => String(ev.part || "").toUpperCase() === state.filter.part);
+    if (state.filter.frame) events = events.filter((ev) => String(ev.frameId || "") === state.filter.frame);
+    events = events.slice(-800);
+    if (!events.length) { box.innerHTML = '<div class="empty">' + (state.filter.part ? "No events for this filter yet." : "Waiting for events...") + "</div>"; return; }
+    const nearBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 120;
+    box.innerHTML = events.map((ev) => {
+      const level = LEVELS.includes(ev.level) ? ev.level : "info";
+      const who = (ev.part ? '<b>' + esc(ev.part) + "</b>" : "") + (ev.frameId ? " " + esc(ev.frameId) : "");
+      const data = ev.data && Object.keys(ev.data).length ? '<div class="data">' + esc(JSON.stringify(ev.data, null, 2)) + "</div>" : "";
+      return '<div class="ev clickable" data-id="' + esc(ev.id) + '">' +
+        '<div class="t">' + esc(timeOf(ev.ts)) + "</div>" +
+        '<div><span class="lv ' + level + '">' + level + "</span></div>" +
+        '<div><div class="who">' + who + "</div>" +
+        '<div class="msg">' + esc(ev.message || ev.event) + '<span class="code">' + esc(ev.event) + "</span></div>" + data + "</div></div>";
+    }).join("");
+    if (nearBottom) box.scrollTop = box.scrollHeight;
+    box.querySelectorAll(".ev").forEach((node) => node.addEventListener("click", () => node.classList.toggle("open")));
+  }
+
+  function renderCounters() {
+    $("cEvents").textContent = state.events.length;
+    $("cErrors").textContent = state.events.filter((e) => e.level === "error").length;
+    $("cWarns").textContent = state.events.filter((e) => e.level === "warn").length;
+    $("cursor").textContent = "cursor " + state.cursor;
+    const chip = $("filter");
+    if (state.filter.part) {
+      chip.style.display = "";
+      chip.innerHTML = "part " + esc(state.filter.part) + (state.filter.frame ? " / " + esc(state.filter.frame) : "") +
+        ' <button id="clearfilter" title="clear filter">x</button>';
+      const btn = $("clearfilter");
+      if (btn) btn.onclick = () => { state.filter = { part: "", frame: "" }; renderItems(); renderLog(); renderCounters(); };
+    } else {
+      chip.style.display = "none";
+    }
+  }
+
+  function setOnline(up) {
+    state.online = up;
+    $("dot").className = "dot" + (up ? "" : " off");
+    $("livetext").textContent = up ? "live" : "offline";
+  }
+
+  async function poll() {
+    if (state.paused) return;
+    try {
+      const response = await fetch("/api/checkpoints?since=" + state.cursor + "&limit=500", { cache: "no-store" });
+      if (!response.ok) throw new Error("checkpoints " + response.status);
+      const data = await response.json();
+      setOnline(true);
+      const events = Array.isArray(data.events) ? data.events : [];
+      if (events.length) {
+        state.events.push(...events);
+        if (state.events.length > MAX_EVENTS) state.events = state.events.slice(-MAX_EVENTS);
+        renderLog();
+        renderCounters();
+        renderItems();
+      }
+      if (typeof data.cursor === "number" && data.cursor > state.cursor) state.cursor = data.cursor;
+    } catch (error) {
+      setOnline(false);
+    }
+  }
+
+  $("items").addEventListener("click", (event) => {
+    const frame = event.target.closest(".frame");
+    if (!frame) return;
+    state.filter = { part: frame.dataset.part, frame: frame.dataset.frame };
+    renderItems();
+    renderLog();
+    renderCounters();
+  });
+  $("pause").addEventListener("click", () => {
+    state.paused = !state.paused;
+    $("pause").textContent = state.paused ? "Resume" : "Pause";
+    $("pause").classList.toggle("active", state.paused);
+    if (!state.paused) poll();
+  });
+  $("clear").addEventListener("click", () => {
+    state.events = [];
+    renderLog(); renderCounters(); renderItems();
+  });
+  $("refresh").addEventListener("click", () => loadItems());
+
+  loadItems();
+  poll();
+  state.timer = setInterval(poll, 1000);
+  setInterval(loadItems, 8000);
+})();
+</script>
+</body>
+</html>

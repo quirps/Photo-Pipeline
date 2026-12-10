@@ -11,6 +11,8 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
+import checkpoints
+
 SAFE = re.compile(r"[^A-Za-z0-9._-]+")
 BARCODE_MAX = 120
 FAST_STAGE_DIM = max(512, int(os.environ.get("PIPELINE_FAST_STAGE_DIM", "1600")))
@@ -106,6 +108,7 @@ class BatchStore:
             item.setdefault("metaError", "")
             item.setdefault("metaFetchedAt", None)
             item.setdefault("glass", False)
+            item.setdefault("transparent", False)
         return data
 
     def _save(self) -> None:
@@ -147,6 +150,7 @@ class BatchStore:
                 "metaError": "",
                 "metaFetchedAt": None,
                 "glass": False,
+                "transparent": False,
                 "frames": [],
             }
             self.data["items"][key] = item
@@ -303,6 +307,18 @@ class BatchStore:
             if item is None:
                 raise KeyError("unknown part number")
             item["glass"] = bool(glass)
+            item["updated"] = now()
+            self._save()
+            return json.loads(json.dumps(item))
+
+    def set_transparent(self, barcode: str, transparent: bool) -> dict[str, Any]:
+        """Transparent items are healed/cloned, never cut out (see _stage)."""
+        key = normalize_barcode(barcode)
+        with self.lock:
+            item = self._item(key, create=False)
+            if item is None:
+                raise KeyError("unknown part number")
+            item["transparent"] = bool(transparent)
             item["updated"] = now()
             self._save()
             return json.loads(json.dumps(item))
@@ -810,6 +826,14 @@ class StageQueue:
             )
         except Exception:
             pass
+        checkpoints.record(
+            "stage.error",
+            part=barcode,
+            frame_id=frame_id,
+            stage_id=str(job.get("stageId") or ""),
+            level="error",
+            message=str(exc),
+        )
 
     def _stage(self, job: dict[str, Any]) -> None:
         if STAGE_EXTERNAL and not job.get("fallback"):
@@ -832,10 +856,35 @@ class StageQueue:
             else STAGE_MODE
         )
         glass_mode = bool((item or {}).get("glass"))
+        transparent_mode = bool((item or {}).get("transparent"))
+        requested_before = requested_mode
+        # Transparent items must never go through a cut-out; heal keeps the real
+        # paper and only repairs anomalies (cloning), so route them to heal.
+        if transparent_mode and requested_mode in ("wash", "clean"):
+            requested_mode = "heal"
+        transparent_routed = (
+            transparent_mode and requested_mode == "heal" and requested_before in ("wash", "clean")
+        )
         if not source.is_file() or not stage_id:
             raise ValueError("missing source frame or stage id")
 
         started_iso = now()
+        checkpoints.record(
+            "stage.start",
+            part=barcode,
+            frame_id=frame_id,
+            stage_id=stage_id,
+            level="info",
+            message="Staging in " + requested_mode + " mode" + (" (transparent → heal)" if transparent_routed else ""),
+            data={
+                "mode": requested_mode,
+                "glass": glass_mode,
+                "transparent": transparent_mode,
+                "fast": fast,
+                "operatorMessage": str(job.get("operatorMessage") or ""),
+                "retakeHints": job.get("retakeHints") or {},
+            },
+        )
         self.store.update_frame(
             barcode,
             frame_id,
@@ -858,6 +907,50 @@ class StageQueue:
             started_iso=started_iso,
         )
         self.store.update_frame(barcode, frame_id, stage=out["stage"])
+        data = out.get("data") or {}
+        metrics = data.get("metrics") or {}
+        rule = data.get("rule") or {}
+        hard = data.get("hard_gate") or {}
+        actual_mode = str(data.get("mode") or out["stage"].get("mode") or "")
+        requested_actual = str(data.get("requestedMode") or requested_mode)
+        fallback_reason = str(data.get("fallbackReason") or "")
+        level = "ok"
+        if hard.get("fail") or str(rule.get("verdict") or "pass") != "pass":
+            level = "error"
+        elif fallback_reason or actual_mode != requested_actual:
+            level = "warn"
+        try:
+            coverage = float(metrics.get("object_mask_coverage") or 0.0) * 100.0
+            changed = float(metrics.get("changed_fraction") or 0.0) * 100.0
+        except (TypeError, ValueError):
+            coverage = 0.0
+            changed = 0.0
+        checkpoints.record(
+            "stage.done",
+            part=barcode,
+            frame_id=frame_id,
+            stage_id=stage_id,
+            level=level,
+            message=(
+                f"{requested_actual} → {actual_mode}"
+                + (f" (fallback: {fallback_reason})" if fallback_reason else "")
+                + f" · mask {coverage:.0f}% · changed {changed:.0f}%"
+            ),
+            data={
+                "mode": actual_mode,
+                "requestedMode": requested_actual,
+                "fallbackReason": fallback_reason,
+                "maskSource": data.get("mask_source"),
+                "rule": rule.get("verdict"),
+                "checks": rule.get("checks"),
+                "hardGate": hard,
+                "objectMaskCoverage": metrics.get("object_mask_coverage"),
+                "changedFraction": metrics.get("changed_fraction"),
+                "productDeltaMax": metrics.get("product_delta_max"),
+                "backgroundP90": metrics.get("background_p90"),
+                "timings": data.get("timings"),
+            },
+        )
         if self.learning is not None:
             try:
                 self.learning.on_stage_done(barcode, frame_id, self.store)

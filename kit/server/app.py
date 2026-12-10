@@ -21,6 +21,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 
 import pipelog
+import checkpoints
 from batch import BatchStore, StageQueue, atomic_json, new_stage_id, normalize_barcode
 from blur import sharpness
 from focus import assess as assess_focus
@@ -35,6 +36,7 @@ BASE = Path(__file__).resolve().parent
 STORAGE = Path(os.environ.get("PIPELINE_STORAGE", BASE / "storage")).resolve()
 CLEANUP_ROOT = Path(os.environ.get("PIPELINE_CLEANUP_ROOT", BASE.parent / "cleanup")).resolve()
 DATA_ROOT = Path(os.environ.get("PIPELINE_DATA_ROOT", STORAGE.parent / "data")).resolve()
+checkpoints.configure(DATA_ROOT / "checkpoints.jsonl")
 THRESHOLD = float(os.environ.get("PIPELINE_BLUR_THRESHOLD", "100"))
 SIMILAR_DISTANCE = max(0, int(os.environ.get("PIPELINE_SIMILAR_DISTANCE", "20")))
 MIN_PHOTOS = max(1, int(os.environ.get("PIPELINE_MIN_PHOTOS", "5")))
@@ -885,6 +887,21 @@ async def upload(
             "home": stage_info,
         }
     )
+    checkpoints.record(
+        "upload.received",
+        part=str(result.get("barcode") or ""),
+        frame_id=str(result.get("frameId") or ""),
+        stage_id=str(result.get("stageId") or ""),
+        level="ok" if quality_verdict == "keep" else "warn",
+        message=f"Uploaded · sharpness {quality_score:.1f} ({quality_verdict})" + (" · prestaged" if prestaged else ""),
+        data={
+            "sharpness": round(quality_score, 2),
+            "verdict": quality_verdict,
+            "prestaged": bool(prestaged),
+            "stageStatus": result.get("stageStatus"),
+            "home": stage_info,
+        },
+    )
     if context:
         try:
             LEARNING.record_capture_context(
@@ -920,9 +937,20 @@ def record_feedback(payload: dict[str, Any] | None = Body(default=None)):
     if part:
         body["part"] = part
     try:
-        return LEARNING.record_feedback(body, STORE)
+        result = LEARNING.record_feedback(body, STORE)
     except Exception as exc:
         return JSONResponse({"error": str(exc)}, status_code=400)
+    kind = str(body.get("kind") or "").strip()
+    if kind:
+        checkpoints.record(
+            "revert" if kind == "revert-original" else "feedback",
+            part=part,
+            frame_id=str(body.get("frameId") or ""),
+            level="decision",
+            message=kind + ((" - " + str(body.get("text"))) if body.get("text") else ""),
+            data={"kind": kind, "kinds": body.get("kinds"), "autoFix": body.get("autoFix")},
+        )
+    return result
 
 
 @app.get("/api/feedback")
@@ -1228,6 +1256,15 @@ def decide_frame(
             "stageId": (frame.get("stage") or {}).get("id"),
         }
     )
+    checkpoints.record(
+        "decision",
+        part=barcode,
+        frame_id=frame_id,
+        stage_id=(frame.get("stage") or {}).get("id") or "",
+        level="decision",
+        message=str(frame.get("decision") or "decision") + ((" - " + str(body.get("note"))) if body.get("note") else ""),
+        data={"decision": frame.get("decision"), "note": body.get("note") or ""},
+    )
     return {"frame": frame}
 
 
@@ -1248,10 +1285,28 @@ def _queue_restage(barcode: str, frame_id: str) -> dict[str, Any] | None:
         stage={"status": "queued", "id": stage_id, "queuedAt": datetime.now(timezone.utc).isoformat()},
         decision=None,
     )
+    operator_message = str(frame.get("retakeMessage") or "")
+    retake_hints = frame.get("retakeHints") or {}
     QUEUE.submit(
-        {"barcode": barcode, "frameId": frame_id, "path": str(source), "stageId": stage_id}
+        {
+            "barcode": barcode,
+            "frameId": frame_id,
+            "path": str(source),
+            "stageId": stage_id,
+            "operatorMessage": operator_message,
+            "retakeHints": retake_hints,
+        }
     )
     _trace({"event": "restage", "barcode": barcode, "frameId": frame_id, "stageId": stage_id})
+    checkpoints.record(
+        "stage.queued",
+        part=barcode,
+        frame_id=frame_id,
+        stage_id=stage_id,
+        level="info",
+        message="Queued for staging" + ((" - " + operator_message) if operator_message else ""),
+        data={"operatorMessage": operator_message, "retakeHints": retake_hints},
+    )
     return {"frameId": frame_id, "stageId": stage_id}
 
 
@@ -1281,7 +1336,63 @@ def set_use_original(
     # The bytes on the page no longer match the previous relay/publish markers.
     CURATION.clear_relayed(barcode)
     CURATION.clear_published(barcode)
+    checkpoints.record(
+        "use-original",
+        part=barcode,
+        frame_id=frame_id,
+        stage_id=(frame.get("stage") or {}).get("id") or "",
+        level="decision",
+        message="Use the untouched original" if value else "Use the cleaned result",
+        data={"useOriginal": value},
+    )
     return {"ok": True, "frameId": frame.get("frameId"), "useOriginal": value}
+
+
+@app.post("/api/items/{barcode}/frames/{frame_id}/retake")
+def retake_frame(
+    barcode: str, frame_id: str, payload: dict[str, Any] | None = Body(default=None)
+):
+    """Retake/re-stage a frame with an operator message and brush hints.
+
+    ``message`` travels with the job to the staging worker so an AI can act on it
+    (e.g. "remove the wire top-left"). ``hints`` carries touched points/areas
+    (x/y/r with keep|remove) plus the displayed image size for coordinate space.
+    """
+    body = payload or {}
+    message = str(body.get("message") or "").strip()[:2000]
+    mode = str(body.get("mode") or "").strip().lower()
+    hints = body.get("hints") if isinstance(body.get("hints"), dict) else {}
+    if mode and mode not in ("auto", "wash", "heal", "clean", "light", "legacy"):
+        return JSONResponse({"error": "invalid mode"}, status_code=400)
+    frame = STORE.update_frame(
+        barcode,
+        frame_id,
+        retakeMessage=message,
+        retakeHints=hints,
+        retakeAt=datetime.now(timezone.utc).isoformat(),
+    )
+    if frame is None:
+        return JSONResponse({"error": "frame not found"}, status_code=404)
+    if mode:
+        try:
+            STORE.set_part_meta(barcode, stage_mode="" if mode == "auto" else mode)
+        except Exception:
+            pass
+    queued = _queue_restage(barcode, frame_id)
+    if queued is None:
+        return JSONResponse({"error": "source frame missing"}, status_code=404)
+    CURATION.clear_relayed(barcode)
+    CURATION.clear_published(barcode)
+    checkpoints.record(
+        "retake.requested",
+        part=barcode,
+        frame_id=frame_id,
+        stage_id=queued.get("stageId") or "",
+        level="decision",
+        message="Retake" + ((" - " + message) if message else "") + (f" (mode={mode})" if mode else ""),
+        data={"message": message, "mode": mode, "hints": hints},
+    )
+    return {"ok": True, "queued": True, "message": message, "hints": hints, **queued}
 
 
 @app.post("/api/items/{barcode}/frames/{frame_id}/stage-done")
@@ -1342,6 +1453,37 @@ def import_stage_done(
             "mode": stage.get("mode"),
         }
     )
+    metrics = stage.get("metrics") or {}
+    rule = stage.get("rule") or {}
+    hard = stage.get("hard_gate") or stage.get("hardGate") or {}
+    level = "error" if hard.get("fail") or str(rule.get("verdict") or "pass") != "pass" else ("warn" if stage.get("fallback") else "ok")
+    try:
+        coverage = float(metrics.get("object_mask_coverage") or 0.0) * 100.0
+    except (TypeError, ValueError):
+        coverage = 0.0
+    checkpoints.record(
+        "stage.done",
+        part=barcode,
+        frame_id=frame_id,
+        stage_id=str(stage.get("id") or ""),
+        level=level,
+        message=(
+            f"{stage.get('requestedMode') or stage.get('mode')} -> {stage.get('mode')}"
+            + (f" (fallback: {stage.get('fallbackReason')})" if stage.get("fallbackReason") else "")
+            + f" - mask {coverage:.0f}%"
+        ),
+        data={
+            "mode": stage.get("mode"),
+            "requestedMode": stage.get("requestedMode"),
+            "fallbackReason": stage.get("fallbackReason"),
+            "rule": rule.get("verdict"),
+            "checks": rule.get("checks"),
+            "hardGate": hard,
+            "objectMaskCoverage": metrics.get("object_mask_coverage"),
+            "changedFraction": metrics.get("changed_fraction"),
+            "stageMs": stage.get("stageMs"),
+        },
+    )
     return {"barcode": barcode, "frameId": frame_id, "stage": frame.get("stage")}
 
 
@@ -1361,7 +1503,41 @@ def set_item_glass(barcode: str, payload: dict[str, Any] | None = Body(default=N
         if queued:
             CURATION.clear_relayed(barcode)
             CURATION.clear_published(barcode)
+    checkpoints.record(
+        "flag.glass",
+        part=barcode,
+        level="decision",
+        message=("Marked as glass" if item.get("glass") else "Unmarked glass"),
+        data={"glass": bool(item.get("glass")), "queued": queued},
+    )
     return {"glass": bool(item.get("glass")), "queued": queued}
+
+
+@app.post("/api/items/{barcode}/transparent")
+def set_item_transparent(barcode: str, payload: dict[str, Any] | None = Body(default=None)):
+    """Mark a transparent item: stage it with heal/clone, never a cut-out."""
+    body = payload or {}
+    try:
+        item = STORE.set_transparent(barcode, bool(body.get("transparent", True)))
+    except KeyError:
+        return JSONResponse({"error": "not found"}, status_code=404)
+    queued: list[str] = []
+    if bool(body.get("restage", True)):
+        for frame in item.get("frames", []):
+            frame_id = frame.get("frameId")
+            if frame_id and _queue_restage(barcode, str(frame_id)):
+                queued.append(str(frame_id))
+        if queued:
+            CURATION.clear_relayed(barcode)
+            CURATION.clear_published(barcode)
+    checkpoints.record(
+        "flag.transparent",
+        part=barcode,
+        level="decision",
+        message=("Marked transparent - routing to heal" if item.get("transparent") else "Unmarked transparent"),
+        data={"transparent": bool(item.get("transparent")), "queued": queued},
+    )
+    return {"transparent": bool(item.get("transparent")), "queued": queued}
 
 
 @app.post("/api/items/{barcode}/stage-mode")
@@ -2084,6 +2260,7 @@ def _stage_frames(item: dict[str, Any]) -> list[dict[str, Any]]:
                 "eval": evaluate_frame(
                     stage,
                     glass=bool(item.get("glass")),
+                    transparent=bool(item.get("transparent")),
                     requested_mode=str(item.get("stage_mode") or ""),
                     use_original=bool(frame.get("useOriginal")),
                     superseded=bool(frame.get("supersededBy")),
@@ -2353,6 +2530,11 @@ def cleanup_artifact(item_id: str, artifact: str):
     if not path.is_file():
         return JSONResponse({"error": "not found"}, status_code=404)
     return FileResponse(path, headers={"Cache-Control": "no-store"})
+
+
+@app.get("/status")
+def status_page():
+    return FileResponse(BASE / "static" / "status.html")
 
 
 @app.get("/review")
@@ -2703,6 +2885,7 @@ def stage_parts(session: str | None = None) -> dict[str, Any]:
                     "pending": pending,
                     "repair": repair,
                     "glass": bool(item.get("glass")),
+                    "transparent": bool(item.get("transparent")),
                     "signature": signature,
                     "publishedFrameIds": (curation or {}).get("publishedFrameIds") or [],
                     "publishedSignature": published_signature,
@@ -2793,6 +2976,21 @@ def stage_parts(session: str | None = None) -> dict[str, Any]:
     }
 
 
+@app.get("/api/checkpoints")
+def api_checkpoints(
+    since: int = 0,
+    part: str | None = None,
+    frame: str | None = None,
+    limit: int = 500,
+) -> dict[str, Any]:
+    return checkpoints.query(since=since, part=part, frame=frame, limit=limit)
+
+
+@app.get("/api/checkpoints/summary")
+def api_checkpoints_summary() -> dict[str, Any]:
+    return checkpoints.summary()
+
+
 @app.get("/api/publish/plan")
 def publish_plan(session: str | None = None) -> dict[str, Any]:
     """Single, explicit publish plan for the current work session.
@@ -2823,6 +3021,7 @@ def publish_plan(session: str | None = None) -> dict[str, Any]:
                 "partNumber": part.get("partNumber"),
                 "title": part.get("title"),
                 "glass": bool(part.get("glass")),
+                "transparent": bool(part.get("transparent")),
                 "selected": selected,
                 "frameIds": [frame.get("frameId") for frame in part.get("frames") or []],
                 "signature": part.get("signature"),
@@ -2883,6 +3082,13 @@ def stage_relayed(barcode: str, payload: dict[str, Any] | None = Body(default=No
     entry = CURATION.mark_relayed(data["barcode"], ids)
     if list(entry.get("relayedFrameIds") or []) != before or not previous.get("relayedAt"):
         _trace({"event": "relay", "barcode": data["barcode"], "frameIds": ids})
+        checkpoints.record(
+            "relay",
+            part=data["barcode"],
+            level="ok",
+            message=f"Relayed {len(ids)} frame(s) to the company page",
+            data={"frameIds": ids},
+        )
     return {"ok": True, "relayedAt": entry.get("relayedAt"), "relayedFrameIds": entry.get("relayedFrameIds")}
 
 
@@ -2912,6 +3118,13 @@ def stage_published(barcode: str, payload: dict[str, Any] | None = Body(default=
                 "frameIds": ids,
                 "rev": entry.get("publishRev"),
             }
+        )
+        checkpoints.record(
+            "publish",
+            part=data["barcode"],
+            level="ok",
+            message=f"Published {len(ids)} frame(s) (rev {entry.get('publishRev')})",
+            data={"frameIds": ids, "rev": entry.get("publishRev")},
         )
     return {
         "ok": True,

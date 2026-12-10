@@ -36,6 +36,7 @@ def evaluate_frame(
     stage: dict[str, Any] | None,
     *,
     glass: bool = False,
+    transparent: bool = False,
     requested_mode: str = "",
     use_original: bool = False,
     superseded: bool = False,
@@ -112,6 +113,12 @@ def evaluate_frame(
 
     if glass:
         add("warn", "glass", "Glass part: check edges, stems and reflections before publishing.")
+
+    if transparent:
+        if mode in ("wash", "clean"):
+            add("block", "transparent-cutout", "Transparent item was cut out; stage with heal/clone instead.")
+        else:
+            add("info", "transparent", "Transparent item: heal/clone is the right path.")
 
     if superseded:
         add("warn", "superseded", "A newer near-identical shot supersedes this frame.")
