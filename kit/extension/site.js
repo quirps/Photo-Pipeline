@@ -1,5 +1,6 @@
 ﻿(() => {
   const PP_VERSION = "0.4.8";
+  console.log("[PP] site.js injected", PP_VERSION, location.href);
   if (window.__ppVersion === PP_VERSION) return;
   window.__ppVersion = PP_VERSION;
   window.__ppSelect = true;

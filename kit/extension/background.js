@@ -638,7 +638,7 @@ function pickCompanyTab(tabs, preferredId) {
 }
 
 function isTargetPage(url) {
-  return looksLikeBulkPage(url) || /swedemom\.com\/hub\//i.test(String(url || ""));
+  return /swedemom\.com/i.test(String(url || ""));
 }
 
 chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {

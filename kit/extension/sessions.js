@@ -1,5 +1,6 @@
 (() => {
   const PP_SESSIONS_VERSION = "0.6.2";
+  console.log("[PP-sess] sessions.js injected", PP_SESSIONS_VERSION, location.href);
   if (window.__ppSessionsVersion === PP_SESSIONS_VERSION) return;
   if (window.__ppSessions) {
     console.warn("[PP-sess] older session manager already running; reload the page");
