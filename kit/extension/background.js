@@ -1194,9 +1194,74 @@ function setCardPhotosInPage(payload) {
   const thumbCount = (node) => node
     ? node.querySelectorAll(".thumbnail-wrapper:not(.placeholder-box) img").length
     : 0;
+  const findInput = () => {
+    const candidates = Array.from(document.querySelectorAll("input, textarea")).filter(visible);
+    let best = null;
+    let bestScore = -1;
+    for (const el of candidates) {
+      const type = String(el.getAttribute("type") || "text").toLowerCase();
+      if (!["", "text", "search", "tel"].includes(type)) continue;
+      const text = [el.getAttribute("placeholder"), el.getAttribute("aria-label"), el.getAttribute("name"), el.id]
+        .join(" ").toLowerCase();
+      let score = 0;
+      if (/part|scan|barcode|sku|item/.test(text)) score += 10;
+      if (el.closest("#itemsContainer")) score -= 25;
+      if (el.closest(".bi-card")) score -= 25;
+      if (type === "text" || type === "") score += 1;
+      if (score > bestScore) { bestScore = score; best = el; }
+    }
+    return best;
+  };
+  const setInputValue = (el, value) => {
+    const proto = el.tagName === "TEXTAREA" ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+    const descriptor = Object.getOwnPropertyDescriptor(proto, "value");
+    if (descriptor && descriptor.set) descriptor.set.call(el, value); else el.value = value;
+  };
+  const pressEnterKey = (el) => {
+    const opts = { key: "Enter", code: "Enter", keyCode: 13, which: 13, bubbles: true, cancelable: true };
+    el.dispatchEvent(new KeyboardEvent("keydown", opts));
+    el.dispatchEvent(new KeyboardEvent("keypress", opts));
+    el.dispatchEvent(new KeyboardEvent("keyup", opts));
+  };
+  const waitForTarget = async (timeoutMs) => {
+    const end = Date.now() + timeoutMs;
+    while (Date.now() < end) {
+      const found = findTarget();
+      if (found) return found;
+      await sleep(150);
+    }
+    return null;
+  };
   let target = findTarget();
-  if (!target) return Promise.resolve({ ok: false, error: "Part " + partNumber + " is not on this page." });
   let card = findCard();
+  if (!target) {
+    // Card not on the page yet: add it by scanning the part number, then sync
+    // its photos. This is what lets "Push staged now" populate parts that were
+    // never opened on the Bulk page.
+    const input = findInput();
+    if (input) {
+      input.focus();
+      setInputValue(input, partNumber);
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      input.dispatchEvent(new Event("change", { bubbles: true }));
+      pressEnterKey(input);
+      target = await waitForTarget(2500);
+      if (!target) {
+        const form = input.closest("form");
+        if (form && typeof form.requestSubmit === "function") {
+          form.requestSubmit();
+        } else {
+          const button = Array.from(document.querySelectorAll("button, [role=button]"))
+            .filter(visible)
+            .find((node) => /^(add|scan|lookup|find|enter)$/i.test((node.textContent || "").trim()));
+          if (button) button.click();
+        }
+        target = await waitForTarget(4000);
+      }
+      card = findCard();
+    }
+  }
+  if (!target) return Promise.resolve({ ok: false, error: "Part " + partNumber + " is not on this page and could not be added." });
 
   async function settleModal() {
     for (let index = 0; index < 8; index += 1) {
