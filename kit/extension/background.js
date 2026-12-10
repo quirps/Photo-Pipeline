@@ -302,26 +302,40 @@ async function stageRelay(barcode, frameIds, tabId) {
     }]
   });
   const result = results && results[0] ? results[0].result : null;
-  if (!result || !result.ok) {
-    serverLog("extension", "relay-failed", { barcode: barcode, error: (result && result.error) || "page rejected" }, "warning", reqId);
-    throw new Error((result && result.error) || "The Bulk Imaging page did not accept the photos.");
+  if (!result) {
+    serverLog("extension", "relay-failed", { barcode: barcode, error: "page rejected" }, "warning", reqId);
+    throw new Error("The Bulk Imaging page did not accept the photos.");
   }
   syncSlots(tab.id, part.barcode || barcode).catch(() => {});
 
-  // Mark only the frames that actually attached as relayed (I8), not every
-  // frame we asked for. Never fall back to the requested list: a partial or
-  // failed page attach must not be recorded as complete.
-  const attachedIds = result && Array.isArray(result.frameIds) ? result.frameIds.filter(Boolean) : [];
+  // Mark only the frames that actually attached as relayed (I8). Attached photos
+  // are recorded even when the attach was partial so a retry does not re-mark
+  // them; the caller still sees a failure and the missing frame ids.
+  const attachedIds = Array.isArray(result.frameIds) ? result.frameIds.filter(Boolean) : [];
   const relayedIds = PP.selectRelayedIds(attachedIds);
-  try {
-    await fetch(SERVER + "/api/stage/" + encodeURIComponent(part.barcode || barcode) + "/relayed", {
-      method: "POST",
-      headers: { "Content-Type": "application/json", "X-Pipeline-Request": reqId },
-      body: JSON.stringify({ frameIds: relayedIds })
-    });
-  } catch (error) {
-    console.warn("[PP-stage] could not mark relayed", error);
-    serverLog("extension", "relay-mark-failed", { barcode: barcode, frameIds: relayedIds, error: String(error && error.message || error) }, "warning", reqId);
+  if (relayedIds.length) {
+    try {
+      await fetch(SERVER + "/api/stage/" + encodeURIComponent(part.barcode || barcode) + "/relayed", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Pipeline-Request": reqId },
+        body: JSON.stringify({ frameIds: relayedIds })
+      });
+    } catch (error) {
+      console.warn("[PP-stage] could not mark relayed", error);
+      serverLog("extension", "relay-mark-failed", { barcode: barcode, frameIds: relayedIds, error: String(error && error.message || error) }, "warning", reqId);
+    }
+  }
+  if (result.ok === false) {
+    const missing = Array.isArray(result.missing) ? result.missing : [];
+    serverLog("extension", "relay-partial", { barcode: barcode, added: relayedIds.length, missing: missing, error: String(result.error || "") }, "warning", reqId);
+    return {
+      ok: false,
+      added: relayedIds.length,
+      total: result.total || images.length,
+      frameIds: relayedIds,
+      missing: missing,
+      error: String(result.error || ("Only " + relayedIds.length + " of " + images.length + " photos attached."))
+    };
   }
   serverLog("extension", "relay", { barcode: barcode, requested: ids.length, added: relayedIds.length, total: result.total || images.length }, "info", reqId);
   return {
@@ -1248,74 +1262,23 @@ function setCardPhotosInPage(payload) {
     }
     if (!files.length) return { ok: false, error: "No photos to add." };
 
-    // Reset re-renders the list and building the files awaited; resolve the
-    // item/card again so processFilesForItem gets a live object. A stale object
-    // is what makes the site dump these files into the global upload area.
-    // Also give the re-render a moment to put the card back before adding.
+    // Give the re-render a moment to put the card back before adding.
     const readyDeadline = Date.now() + 2500;
     do {
       await refreshRefs();
       if (target && card) break;
       await sleep(100);
     } while (Date.now() < readyDeadline);
-    if (!target) {
-      return { ok: false, cleared: true, error: "Part " + partNumber + " disappeared from the page before adding." };
-    }
-    // Resolve a LIVE target immediately before adding; a stale object is what
-    // makes the site dump the files into the page-wide upload area.
-    const liveTarget = findTarget();
-    if (!liveTarget) {
-      return { ok: false, cleared: true, error: "Part " + partNumber + " is not on the page right now; not adding photos (avoids the upload area)." };
-    }
-    target = liveTarget;
-    card = findCard() || card;
-    await addFiles(files, target);
 
-    const attached = async () => {
-      await refreshRefs();
-      if (card && thumbCount(card) >= files.length) return true;
-      return Array.isArray(target.images) && target.images.length >= files.length;
-    };
     const present = () => {
       const model = Array.isArray(target.images) ? target.images.length : 0;
       return Math.max(model, thumbCount(card));
     };
-
-    let ok = false;
-    let deadline = Date.now() + 6000;
-    while (Date.now() < deadline) {
-      if (await attached()) { ok = true; break; }
-      await sleep(120);
-    }
-    if (!ok) {
-      await refreshRefs();
-      // Only retry when nothing landed; otherwise we would risk duplicates.
-      if (target && present() === 0) {
-        try { await addFiles(files, target); } catch (error) { /* reported below */ }
-        deadline = Date.now() + 3000;
-        while (Date.now() < deadline) {
-          if (await attached()) { ok = true; break; }
-          await sleep(120);
-        }
-      }
-    }
-    await settleModal();
-    if (!ok) {
-      return {
-        ok: false,
-        cleared: true,
-        error: "Photos did not attach to " + partNumber +
-          ". Check the page upload area, clear it, and relay again."
-      };
-    }
-    await refreshRefs();
-    const wrappers = card
+    const wrappersOf = () => card
       ? Array.from(card.querySelectorAll(".thumbnail-wrapper")).filter(
           (wrapper) => !wrapper.classList.contains("placeholder-box") && wrapper.querySelector("img")
         )
       : [];
-    const start = Math.max(0, wrappers.length - files.length);
-    window.__ppFrameByImage = window.__ppFrameByImage || {};
     const hashText = (value) => {
       const text = String(value || "");
       let hash = 0;
@@ -1324,22 +1287,64 @@ function setCardPhotosInPage(payload) {
       }
       return String(hash);
     };
-    uniq.slice(0, files.length).forEach((entry, index) => {
-      const wrapper = wrappers[start + index];
-      if (wrapper && entry && entry.frameId) {
-        wrapper.setAttribute("data-pp-frame-id", String(entry.frameId));
+
+    // Add one file at a time and verify each one lands. Handing the site the
+    // whole batch at once is what dropped 2 of 5 (it processes asynchronously
+    // and silently ignores overflow); adding singly also lets us tag exactly
+    // which frame attached so staging marks the right ones relayed.
+    const attachedIds = [];
+    const missing = [];
+    for (let index = 0; index < files.length; index += 1) {
+      const entry = uniq[index] || {};
+      let landed = false;
+      for (let tryIndex = 0; tryIndex < 3 && !landed; tryIndex += 1) {
+        await refreshRefs();
+        const liveTarget = findTarget();
+        if (!liveTarget) break;
+        target = liveTarget;
+        card = findCard() || card;
+        const before = present();
+        try { await addFiles([files[index]], target); } catch (error) { /* retried below */ }
+        const waitUntil = Date.now() + 5000;
+        while (Date.now() < waitUntil) {
+          await sleep(150);
+          await refreshRefs();
+          if (present() > before) { landed = true; break; }
+        }
+        await settleModal();
       }
-      if (entry && entry.frameId && entry.dataUrl) {
-        window.__ppFrameByImage[hashText(entry.dataUrl)] = String(entry.frameId);
+      if (landed) {
+        await refreshRefs();
+        const wrappers = wrappersOf();
+        const wrapper = wrappers[wrappers.length - 1];
+        if (wrapper && entry.frameId) wrapper.setAttribute("data-pp-frame-id", String(entry.frameId));
+        if (entry.frameId) attachedIds.push(String(entry.frameId));
+        window.__ppFrameByImage = window.__ppFrameByImage || {};
+        if (entry.frameId && entry.dataUrl) window.__ppFrameByImage[hashText(entry.dataUrl)] = String(entry.frameId);
+      } else if (entry.frameId) {
+        missing.push(String(entry.frameId));
       }
-    });
-    const total = Array.isArray(target.images) ? target.images.length : thumbCount(card);
+    }
+
+    const total = present();
+    if (missing.length) {
+      return {
+        ok: false,
+        cleared: true,
+        added: attachedIds.length,
+        total,
+        frameIds: attachedIds,
+        missing,
+        error: "Only " + attachedIds.length + " of " + files.length +
+          " photos attached to " + partNumber + ". Retry, or attach the rest by hand."
+      };
+    }
     return {
       ok: true,
-      added: files.length,
+      added: attachedIds.length,
       total,
       cleared: true,
-      frameIds: uniq.slice(0, files.length).map((entry) => entry.frameId).filter(Boolean)
+      frameIds: attachedIds
     };
   })();
 }

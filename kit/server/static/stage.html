@@ -562,7 +562,7 @@ function updatePart(part) {
       pendingRelays.delete(requestId);
       setBusy(part, false);
       toast("No response from the extension. Is it loaded and the Bulk Imaging page open?", true);
-    }, 25000);
+    }, 120000);
     pendingRelays.set(requestId, { part, ids, timer });
     window.postMessage({ source: "pp-stage", type: "relay", requestId, barcode: part.barcode, frameIds: ids, tabId }, "*");
   });
@@ -583,7 +583,8 @@ function handleRelayResult(data) {
   } else {
     part.pending = true;
     updateCounts(part);
-    toast("Relay failed for " + part.barcode + ": " + (data.error || "unknown"), true);
+    const attached = data.added ? " (" + data.added + " attached)" : "";
+    toast("Relay incomplete for " + part.barcode + ": " + (data.error || "unknown") + attached, true);
   }
 }
 
