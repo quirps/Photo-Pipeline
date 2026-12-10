@@ -144,12 +144,37 @@ async function sessionImagePut(id, hash, dataUrl) {
 async function sessionRestore(tabId, id, inputSelector) {
   if (!tabId) throw new Error("No tab to restore into.");
   const session = await getJson("/api/sessions/" + encodeURIComponent(id));
+  // Prefer the CURRENT staged frames for each part (the same source the relay
+  // uses) so restoring never reverts a card to an old, partial snapshot. Only
+  // fall back to the saved snapshot images when a part has no staged frames.
+  const current = await getJson("/api/stage/parts?session=" + encodeURIComponent(id)).catch(() => null);
+  const byPart = new Map();
+  if (current && Array.isArray(current.parts)) {
+    for (const part of current.parts) {
+      const key = String(part.partNumber || part.barcode || "").toLowerCase();
+      if (key) byPart.set(key, part);
+    }
+  }
   const results = [];
   const hashes = [];
   let added = 0;
   for (const card of session.cards || []) {
     const partNumber = String(card.partNumber || "").trim();
     if (!partNumber) continue;
+    const staged = byPart.get(partNumber.toLowerCase());
+    if (staged) {
+      const ids = ((staged.selected && staged.selected.length ? staged.selected : (staged.frames || []).map((f) => f.frameId)) || []).map(String);
+      if (ids.length) {
+        try {
+          const res = await stageRelay(staged.partNumber || staged.barcode || partNumber, ids, tabId);
+          results.push({ part: partNumber, added: res.added, total: res.total, staged: true });
+          if (res.ok) added += 1;
+        } catch (error) {
+          results.push({ part: partNumber, error: String(error.message || error), staged: true });
+        }
+        continue;
+      }
+    }
     const images = [];
     for (const image of card.images || []) {
       if (image.hash) hashes.push(image.hash);
