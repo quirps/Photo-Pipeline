@@ -1,5 +1,5 @@
 (() => {
-  const PP_NOTIFY_VERSION = "0.6.2";
+  const PP_NOTIFY_VERSION = "0.6.3";
   if (window.__ppNotifyVersion === PP_NOTIFY_VERSION) return;
   if (window.__ppNotify) {
     console.warn("[PP-fix] older watcher is already running; reload the page to load", PP_NOTIFY_VERSION);
@@ -18,11 +18,6 @@
   const frameState = new Map(); // frameId -> { attempts, lastAt, direction }
   const busy = new Set(); // `${barcode}|${photoIndex}|${kind}`
   const failed = new Map(); // `${barcode}|${photoIndex}|${kind}` -> timestamp
-  const itemDetailCache = new Map(); // part -> normalized item details (conditions, title, ...)
-  const itemDetailLoading = new Set();
-  const itemDetailFailed = new Map(); // part -> timestamp
-  const analysisCache = new Map(); // part -> { needs, analyzer }
-  const analysisLoading = new Set();
   const feedbackLogged = new Map(); // fingerprint -> timestamp
   const slotSyncAt = new Map(); // part -> timestamp
   const FEEDBACK_TTL_MS = 10 * 60 * 1000;
@@ -281,245 +276,9 @@
     );
   }
 
-  // ---------------------------------------------------------------------
-  // Item conditions from the station â†’ shown as rows inside the card's
-  // existing "Photo check" notifications (.ai-agent).
-  // ---------------------------------------------------------------------
-  function conditionSignature(needs) {
-    return JSON.stringify((needs || []).map((need) => (need.label || "").toLowerCase()));
-  }
-
-  // Only surface a notification for a real, photographable defect, and say what
-  // to shoot. Generic condition text ("good pre-owned condition", "edge wear",
-  // "surface wear", "some wear") is dropped because it names no specific defect.
-  const DEFECT_RULES = [
-    [/(discolou?r|stain|yellow|foxing|water damage|tarnish)/i, "Discoloration", "close-up of the stains/discoloration"],
-    [/(scuff|scratch|scraped|rubbed)/i, "Scuffs", "close-up of the scuffs or scratches"],
-    [/(\bring\b|binder|spine|hinge|alignment)/i, "Spine/rings", "shot showing rings, spine and alignment"],
-    [/(tear|rip|crease|folded|bent)/i, "Tears/creases", "close-up of the tear or crease"],
-    [/(chip|crack|broken|missing|loose|detach|split)/i, "Damage", "close-up of the damage or missing part"],
-    [/(fad|sun[- ]?faded|bleach)/i, "Fading", "shot of the faded area"],
-    [/(writ|ink|pencil|mark|sticker|residue|label)/i, "Markings", "close-up of the markings/labels"],
-    [/(dent|ding|crush|puncture)/i, "Dents", "close-up of the dent or puncture"],
-  ];
-
-  function defectNeeds(text) {
-    const value = String(text || "");
-    const out = [];
-    for (const [pattern, label, prompt] of DEFECT_RULES) {
-      if (out.some((need) => need.label === label)) continue;
-      if (pattern.test(value)) out.push({ label, prompt });
-    }
-    return out;
-  }
-
-  function conditionsToNeeds(conditions) {
-    const needs = [];
-    for (const condition of conditions || []) {
-      const text = [condition && condition.label, condition && condition.text]
-        .filter(Boolean)
-        .join(" ");
-      for (const need of defectNeeds(text)) {
-        if (!needs.some((entry) => entry.label === need.label)) needs.push(need);
-      }
-    }
-    return needs.slice(0, 3);
-  }
-
-  function injectConditionNotifications(card, data) {
-    const needs = conditionsToNeeds((data && data.conditions) || []);
-    const existing = card.querySelector(".pp-condition-rows");
-    if (!needs.length) {
-      if (existing) existing.remove();
-      return;
-    }
-    const signature = conditionSignature(needs);
-    if (existing && existing.getAttribute("data-pp-sig") === signature) return;
-    if (existing) existing.remove();
-
-    let host = card.querySelector(".ai-agent");
-    let rows;
-    if (!host) {
-      host = document.createElement("div");
-      host.className = "ai-agent pp-condition-agent";
-      rows = document.createElement("div");
-      rows.className = "pp-condition-rows";
-      host.appendChild(rows);
-      const body = card.querySelector(".bi-card-body");
-      if (body && body.parentNode === card) card.insertBefore(host, body);
-      else card.appendChild(host);
-    } else {
-      rows = document.createElement("div");
-      rows.className = "pp-condition-rows";
-      const header = host.querySelector(".ai-agent-header");
-      if (header && header.parentNode === host) header.insertAdjacentElement("afterend", rows);
-      else host.insertBefore(rows, host.firstChild);
-    }
-    rows.setAttribute("data-pp-sig", signature);
-
-    const title = document.createElement("div");
-    title.textContent = "Needs a photo";
-    title.style.cssText = "font:700 11px/1.4 system-ui,-apple-system,Segoe UI,sans-serif;letter-spacing:.08em;text-transform:uppercase;color:#5eead4;margin:2px 0 2px;";
-    rows.appendChild(title);
-
-    needs.forEach((need) => {
-      const row = document.createElement("div");
-      row.className = "ai-agent-row pp-condition-row";
-      row.style.cssText = "display:flex;gap:8px;align-items:flex-start;margin:3px 0;padding:6px 8px;border-radius:8px;border-left:3px solid #2dd4bf;background:rgba(13,148,136,.12);color:#ccfbf1;";
-      const icon = document.createElement("i");
-      icon.className = "bi bi-camera ai-agent-row-icon";
-      icon.style.cssText = "color:#2dd4bf;margin-top:2px;flex:none;";
-      const text = document.createElement("span");
-      text.className = "ai-agent-row-text";
-      text.textContent = need.label + " â€” " + need.prompt;
-      row.append(icon, text);
-      rows.appendChild(row);
-    });
-    console.log("[PP-fix] needs shown", data && data.partNumber, needs);
-  }
-
-  async function ensureCardCondition(card) {
-    const part = cardPart(card);
-    if (!part) return;
-    if (itemDetailCache.has(part)) {
-      injectConditionNotifications(card, itemDetailCache.get(part));
-      return;
-    }
-    if (itemDetailLoading.has(part)) return;
-    const failedAt = itemDetailFailed.get(part) || 0;
-    if (Date.now() - failedAt < 120000) return;
-    itemDetailLoading.add(part);
-    try {
-      const response = await send({
-        type: "pipeline:condition",
-        partNumber: part
-      });
-      if (!response.ok || !response.condition) {
-        throw new Error(response.error || "no item details");
-      }
-      itemDetailCache.set(part, response.condition);
-      injectConditionNotifications(card, response.condition);
-    } catch (error) {
-      itemDetailFailed.set(part, Date.now());
-      console.warn("[PP-fix] item details fetch failed", part, error.message || error);
-    } finally {
-      itemDetailLoading.delete(part);
-    }
-  }
-
-  // ---------------------------------------------------------------------
-  // Optional "photo needs" panel (teal) derived from the same details,
-  // shown only on the target card.
-  // ---------------------------------------------------------------------
-  function panelSignature(needs) {
-    return JSON.stringify((needs || []).map((need) => (need.prompt || need.label || "").toLowerCase()));
-  }
-
-  function injectAnalysisPanel(card, data) {
-    const needs = (data && data.needs) || [];
-    const existing = card.querySelector(".pp-photo-needs");
-    if (!needs.length) {
-      if (existing) existing.remove();
-      return;
-    }
-    const signature = panelSignature(needs);
-    if (existing && existing.getAttribute("data-pp-sig") === signature) return;
-    if (existing) existing.remove();
-
-    const panel = document.createElement("div");
-    panel.className = "pp-photo-needs";
-    panel.setAttribute("data-pp-sig", signature);
-    panel.style.cssText = [
-      "margin:8px 12px 10px",
-      "padding:10px 12px",
-      "border-radius:12px",
-      "background:linear-gradient(180deg,#0b2e2b,#06201e)",
-      "border:2px solid #2dd4bf",
-      "color:#ccfbf1",
-      "font:13px/1.45 system-ui,-apple-system,Segoe UI,sans-serif",
-      "box-shadow:0 8px 26px rgba(13,148,136,.28)"
-    ].join(";");
-
-    const header = document.createElement("div");
-    header.style.cssText = "display:flex;align-items:center;gap:8px;margin-bottom:6px;";
-    const dot = document.createElement("span");
-    dot.style.cssText = "width:9px;height:9px;border-radius:50%;background:#2dd4bf;box-shadow:0 0 10px #2dd4bf;";
-    const title = document.createElement("strong");
-    title.textContent = "Photo needs from condition";
-    title.style.cssText = "font-size:13px;letter-spacing:.02em;color:#5eead4;";
-    const badge = document.createElement("span");
-    badge.textContent = data.analyzer === "llm" ? "AI" : "RULES";
-    badge.style.cssText = "margin-left:auto;font-size:10px;letter-spacing:.08em;padding:2px 7px;border-radius:999px;background:rgba(45,212,191,.16);border:1px solid rgba(45,212,191,.5);color:#99f6e4;";
-    header.append(dot, title, badge);
-
-    const list = document.createElement("div");
-    list.style.cssText = "display:flex;flex-direction:column;gap:4px;";
-    needs.slice(0, 6).forEach((need) => {
-      const row = document.createElement("div");
-      row.style.cssText = "display:flex;gap:8px;align-items:flex-start;color:#ccfbf1;";
-      const bullet = document.createElement("span");
-      bullet.textContent = "\u25AA";
-      bullet.style.cssText = "color:#2dd4bf;line-height:1.4;";
-      const text = document.createElement("span");
-      text.textContent = need.prompt || need.label || "";
-      row.append(bullet, text);
-      list.appendChild(row);
-    });
-    panel.append(header, list);
-
-    const anchor = card.querySelector(".ai-agent");
-    if (anchor && anchor.parentNode === card) {
-      card.insertBefore(panel, anchor.nextSibling);
-    } else {
-      const body = card.querySelector(".bi-card-body");
-      if (body && body.parentNode === card) card.insertBefore(panel, body);
-      else card.appendChild(panel);
-    }
-  }
-
-  async function ensureTargetAnalysis() {
-    const target = document.querySelector(".bi-card.pp-target");
-    if (!target) return;
-    const part = cardPart(target);
-    if (!part) return;
-    const info = itemDetailCache.get(part);
-    if (!info) return;
-    const text = [info.conditionDescription, info.description].filter(Boolean).join(" ").trim();
-    if (!text) return;
-    if (analysisCache.has(part)) {
-      injectAnalysisPanel(target, analysisCache.get(part));
-      return;
-    }
-    if (analysisLoading.has(part)) return;
-    analysisLoading.add(part);
-    try {
-      const response = await send({
-        type: "pipeline:analyze-condition",
-        condition: {
-          partNumber: part,
-          title: info.title || "",
-          conditionDescription: info.conditionDescription || "",
-          description: info.description || ""
-        }
-      });
-      if (!response.ok || !response.analysis) throw new Error(response.error || "analysis failed");
-      analysisCache.set(part, response.analysis);
-      injectAnalysisPanel(target, response.analysis);
-      console.log("[PP-fix] condition needs", part, response.analysis.analyzer, response.analysis.needs);
-    } catch (error) {
-      console.warn("[PP-fix] condition analysis failed", part, error.message || error);
-    } finally {
-      analysisLoading.delete(part);
-    }
-  }
-
   function scan() {
     const cards = document.querySelectorAll(".bi-card");
     for (const card of cards) {
-      const hasNotifications = card.querySelector(".ai-agent");
-      if (hasNotifications || card.classList.contains("pp-target")) {
-        ensureCardCondition(card);
-      }
       const barcode = cardPart(card);
       if (!barcode) continue;
       const rows = card.querySelectorAll(".ai-agent-row");
@@ -540,7 +299,6 @@
       }
       requestSlotSync(barcode);
     }
-    ensureTargetAnalysis();
   }
 
   let pending = 0;

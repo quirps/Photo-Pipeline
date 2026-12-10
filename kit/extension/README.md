@@ -25,11 +25,12 @@ after add, remove, edit, or restore. A replacement stays in its old slot; new ph
 Notifications store the order snapshot at the moment they appear, so later slot shifts cannot
 misattribute feedback.
 
-Condition notices ("Needs a photo") only appear for a specific, localized, photographable
-defect (a stain, scratch, tear, chip, missing part, marking, dent, and so on). Generic
-condition wording such as "edge wear", "surface wear", "some wear", or "good used condition"
-is ignored and produces no notice, both in the page rules and in the server's
-`/api/analyze-condition` response.
+The extension no longer injects any notices into the company page (that dynamic
+add/remove caused UI churn). It only reads the page's own `.ai-agent-row-flag`
+notifications to log feedback and to auto-brighten/darken photos. The server's
+`/api/analyze-condition` endpoint still returns only specific, localized defects
+(generic "edge/surface wear" is filtered), but the extension does not render those
+needs on the page.
 
 Reload the unpacked extension after updating; it now needs the `storage` permission and is
 version `0.6.7`. The local server must be running on `http://127.0.0.1:8787`.
