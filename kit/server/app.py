@@ -2450,10 +2450,31 @@ def stage_parts(session: str | None = None) -> dict[str, Any]:
     # only parts that are on that tab's saved session may appear on /stage.
     session_meta: dict[str, Any] | None = None
     wanted: set[str] | None = None
+    session_data: dict[str, Any] | None = None
+    resolved_id = ""
     if session:
-        session_data = SESSIONS.get(session)
-        if session_data is None:
-            return JSONResponse({"error": "session not found"}, status_code=404)
+        candidate = SESSIONS.get(session)
+        if candidate is not None and candidate.get("cards"):
+            session_data = candidate
+            resolved_id = str(candidate.get("id") or session)
+    if session_data is None:
+        # A missing or empty bound session (fresh tab, blank snapshot) must not
+        # hide the operator's real work. Fall back to the most recently updated
+        # non-empty session so the staging page shows real parts, not nothing.
+        try:
+            listing = SESSIONS.list()
+        except Exception:
+            listing = {}
+        ranked = sorted(
+            [s for s in (listing.get("sessions") or []) if (s.get("cardCount") or 0) > 0],
+            key=lambda s: str(s.get("updatedAt") or ""),
+            reverse=True,
+        )
+        if ranked:
+            session_data = SESSIONS.get(str(ranked[0].get("id") or ""))
+            if session_data is not None:
+                resolved_id = str(ranked[0].get("id") or "")
+    if session_data is not None:
         cards = []
         wanted = set()
         for card in session_data.get("cards") or []:
@@ -2463,7 +2484,7 @@ def stage_parts(session: str | None = None) -> dict[str, Any]:
             wanted.add(part.lower())
             cards.append({"partNumber": part, "title": card.get("title") or ""})
         session_meta = {
-            "id": session_data.get("id") or session,
+            "id": resolved_id or str(session_data.get("id") or session or ""),
             "cardCount": len(cards),
             "cards": cards,
             "updatedAt": session_data.get("updatedAt"),

@@ -118,10 +118,10 @@
   async function snapshot() {
     if (restoring) return;
     const cards = readCards();
-    // An empty page is valid once a session exists: the main page is the
-    // source of truth, so removing every card must clear the session too.
-    if (!cards.length && !sessionId) return;
-    if (!cards.length && !document.getElementById("itemsContainer")) return;
+    // Never auto-write an empty card list. A blank or not-yet-rendered page used
+    // to create empty sessions (and could wipe a real one); a reload mid-paint
+    // must never destroy the operator's saved session.
+    if (!cards.length) return;
     if (snapshotRunning) {
       snapshotAgain = true;
       return;
@@ -245,6 +245,25 @@
       sessionId = "";
       sentImages.clear();
       setButtonState();
+    }
+  }
+
+  // When a tab has no binding and the page is blank (fresh tab / reloaded), pull
+  // the most recently updated non-empty session back instead of starting over.
+  async function autoRestoreLatest() {
+    try {
+      const listing = await send({ type: "pipeline:session-list" });
+      if (!listing || !listing.ok) return false;
+      const candidates = (listing.sessions || []).filter((s) => (s.cardCount || 0) > 0);
+      if (!candidates.length) return false;
+      candidates.sort((a, b) => String(b.updatedAt || "").localeCompare(String(a.updatedAt || "")));
+      const newest = candidates[0];
+      if (!newest || !newest.id) return false;
+      console.log("[PP-sess] auto-restoring latest session", newest.id);
+      return await restoreSession(newest.id, true);
+    } catch (error) {
+      console.warn("[PP-sess] auto-restore latest failed", error.message || error);
+      return false;
     }
   }
 
@@ -711,6 +730,7 @@
     const bound = sessionStorage.getItem(SESSION_KEY) || "";
     if (initial.length === 0) {
       if (bound) await autoRestoreIfNeeded();
+      else await autoRestoreLatest();
     } else {
       // The page already had cards at load; do not overwrite a stale binding.
       sessionId = "";
