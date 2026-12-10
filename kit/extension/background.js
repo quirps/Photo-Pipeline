@@ -267,22 +267,8 @@ async function stageRelay(barcode, frameIds, tabId) {
   }
   if (!picked.length) throw new Error("The selected photos are no longer available.");
 
-  let tab = null;
-  const wantedTab = Number(tabId || 0);
-  if (wantedTab) {
-    try {
-      const candidate = await chrome.tabs.get(wantedTab);
-      // Trust the tab staging was opened from; the URL may not match a legacy
-      // pattern even though it is the correct company page.
-      if (candidate && candidate.id) tab = candidate;
-    } catch (error) {
-      tab = null;
-    }
-  }
-  if (!tab) {
-    const tabs = await chrome.tabs.query({});
-    tab = tabs.find((entry) => looksLikeBulkPage(entry.url));
-  }
+  const tabs = await chrome.tabs.query({});
+  const tab = pickCompanyTab(tabs, tabId);
   if (!tab || !tab.id) throw new Error("Open the company Bulk Imaging page first.");
 
   const images = [];
@@ -600,6 +586,30 @@ async function injectSite(tabId) {
 
 function looksLikeBulkPage(url) {
   return /bulkimaging|bulk[-_]imaging/i.test(String(url || ""));
+}
+
+// Pick the company tab to relay into. Accept ANY swedemom.com page (the bulk
+// page's URL does not always contain "bulkimaging"), prefer the tab staging was
+// opened from, then the active company tab, then any bulk-imaging tab.
+function pickCompanyTab(tabs, preferredId) {
+  const isLocal = (url) => /127\.0\.0\.1|localhost/i.test(String(url || ""));
+  const company = (tabs || []).filter(
+    (tab) => tab && tab.id && /swedemom\.com/i.test(String(tab.url || "")) && !isLocal(tab.url)
+  );
+  if (!company.length) return null;
+  const bulk = company.filter((tab) => looksLikeBulkPage(tab.url));
+  const preferred = Number(preferredId || 0);
+  if (preferred) {
+    const match = company.find((tab) => tab.id === preferred);
+    if (match) return match;
+  }
+  return (
+    bulk.find((tab) => tab.active) ||
+    company.find((tab) => tab.active) ||
+    bulk[0] ||
+    company[0] ||
+    null
+  );
 }
 
 function isTargetPage(url) {

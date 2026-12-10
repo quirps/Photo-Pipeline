@@ -39,6 +39,8 @@ class StatusActivity : Activity() {
 
     @Volatile
     private var loading = false
+    @Volatile
+    private var showOlder = false
     private var lastSignature = ""
 
     private data class Card(
@@ -50,6 +52,7 @@ class StatusActivity : Activity() {
         val statusColor: Int,
         val error: String,
         val meta: String,
+        val journey: String,
         val kind: String,      // "server" | "queue"
         val pending: Boolean,
         val order: Int = 0,
@@ -100,9 +103,17 @@ class StatusActivity : Activity() {
         val refresh = smallButton("Refresh", Color.rgb(36, 42, 54), Color.rgb(235, 238, 245))
         refresh.setOnClickListener { load() }
         row.addView(refresh, LinearLayout.LayoutParams(0, dp(44), 1f).apply { marginEnd = dp(8) })
-        val resend = smallButton("Resend queue", Color.rgb(44, 52, 66), Color.rgb(235, 238, 245))
+        val resend = smallButton("Resend", Color.rgb(44, 52, 66), Color.rgb(235, 238, 245))
         resend.setOnClickListener { resendQueue() }
-        row.addView(resend, LinearLayout.LayoutParams(0, dp(44), 1f))
+        row.addView(resend, LinearLayout.LayoutParams(0, dp(44), 1f).apply { marginEnd = dp(8) })
+        val older = smallButton("Show old", Color.rgb(36, 42, 54), Color.rgb(235, 238, 245))
+        older.setOnClickListener {
+            showOlder = !showOlder
+            older.text = if (showOlder) "Recent only" else "Show old"
+            lastSignature = ""
+            load()
+        }
+        row.addView(older, LinearLayout.LayoutParams(0, dp(44), 1f))
         root.addView(row, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
         ))
@@ -187,11 +198,19 @@ class StatusActivity : Activity() {
         val cards = ArrayList<Card>()
         val json = ServerClient.getJson(server, "/api/items", token)
         val items = json.optJSONArray("items") ?: JSONArray()
+        val activeBarcode = json.optString("active")
+        val nowMs = System.currentTimeMillis()
+        val includeOlder = showOlder
         for (i in 0 until items.length()) {
             val item = items.optJSONObject(i) ?: continue
             val barcode = item.optString("barcode")
             val part = item.optString("partNumber").ifBlank { barcode }
             if (part.isBlank()) continue
+            val isActive = barcode.isNotBlank() && barcode.equals(activeBarcode, true)
+            if (!includeOlder && !isActive) {
+                val updatedMs = parseIsoMs(item.optString("updated"))
+                if (updatedMs > 0 && nowMs - updatedMs > RECENT_WINDOW_MS) continue
+            }
             val title = item.optString("title")
             val frames = item.optJSONArray("frames") ?: JSONArray()
             for (j in 0 until frames.length()) {
@@ -220,6 +239,14 @@ class StatusActivity : Activity() {
                     "error", "failed" -> Color.rgb(255, 150, 150)
                     else -> Color.rgb(180, 190, 205)
                 }
+                val step = when (status) {
+                    "done" -> "staged"
+                    "running" -> "staging now"
+                    "queued", "" -> "uploaded · waiting to stage"
+                    "error", "failed" -> "stage failed"
+                    else -> status
+                }
+                val journey = "Captured ▸ Uploaded ▸ " + step
                 val metaParts = ArrayList<String>()
                 if (frame.optString("verdict").isNotBlank()) metaParts.add("verdict " + frame.optString("verdict"))
                 if (frame.optString("decision").isNotBlank()) metaParts.add("decision " + frame.optString("decision"))
@@ -235,6 +262,7 @@ class StatusActivity : Activity() {
                         statusColor = statusColor,
                         error = stage.optString("error"),
                         meta = metaParts.joinToString(" · "),
+                        journey = journey,
                         kind = "server",
                         pending = status != "done",
                         order = order,
@@ -245,7 +273,9 @@ class StatusActivity : Activity() {
             }
         }
         // Photos still on the phone (never uploaded, or failed) get their own cards.
+        var queueIndex = 0
         for (item in UploadQueue.queueItems(this)) {
+            queueIndex += 1
             val part = item.barcode.ifBlank { "(no part)" }
             val statusText = when {
                 item.permanent -> "Upload FAILED — will not retry"
@@ -257,6 +287,11 @@ class StatusActivity : Activity() {
                 item.attempts > 0 -> Color.rgb(240, 190, 110)
                 else -> Color.rgb(180, 190, 205)
             }
+            val journey = "Captured ▸ On phone #" + queueIndex + " in upload queue ▸ " + when {
+                item.permanent -> "failed"
+                item.attempts > 0 -> "retrying"
+                else -> "waiting to upload"
+            }
             cards.add(
                 Card(
                     key = "q|${item.id}",
@@ -267,6 +302,7 @@ class StatusActivity : Activity() {
                     statusColor = statusColor,
                     error = item.lastError,
                     meta = if (item.attempts > 0) "${item.attempts} failed attempt(s)" else "",
+                    journey = journey,
                     kind = "queue",
                     pending = true,
                     barcode = item.barcode,
@@ -291,7 +327,7 @@ class StatusActivity : Activity() {
             for (card in cards) {
                 append(card.key).append('|').append(card.label).append('|')
                     .append(card.statusText).append('|').append(card.error).append('|')
-                    .append(card.meta).append('\n')
+                    .append(card.meta).append('|').append(card.journey).append('\n')
             }
             append(summaryText).append('\n').append(queueText)
         }
@@ -367,6 +403,15 @@ class StatusActivity : Activity() {
         stateView.setTypeface(Typeface.DEFAULT_BOLD)
         stateView.setPadding(0, dp(3), 0, 0)
         box.addView(stateView)
+
+        if (card.journey.isNotBlank()) {
+            val journeyView = TextView(this)
+            journeyView.text = card.journey
+            journeyView.setTextColor(Color.rgb(120, 170, 210))
+            journeyView.textSize = 11f
+            journeyView.setPadding(0, dp(2), 0, 0)
+            box.addView(journeyView)
+        }
 
         if (card.error.isNotBlank()) {
             val errView = TextView(this)
@@ -506,11 +551,21 @@ class StatusActivity : Activity() {
     private fun serverUrl(): String =
         (prefs.getString("server", DiagUploader.DEFAULT_SERVER) ?: DiagUploader.DEFAULT_SERVER).trim()
 
+    private fun parseIsoMs(value: String): Long {
+        if (value.isBlank()) return 0L
+        return try {
+            java.time.OffsetDateTime.parse(value).toInstant().toEpochMilli()
+        } catch (e: Exception) {
+            0L
+        }
+    }
+
     private fun enc(value: String): String = Uri.encode(value)
 
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
 
     companion object {
         private const val POLL_MS = 2000L
+        private const val RECENT_WINDOW_MS = 6L * 60 * 60 * 1000
     }
 }
