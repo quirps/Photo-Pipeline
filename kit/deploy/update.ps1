@@ -52,10 +52,16 @@ foreach ($folder in @("server", "tools", "extension")) {
     Copy-Item -Path (Join-Path $source "*") -Destination $target -Recurse -Force
     if ($savedApk) {
         $apkDir = Join-Path $target "static"
-        New-Item -ItemType Directory -Path $apkDir -Force | Out-Null
-        Copy-Item $savedApk (Join-Path $apkDir "capture-app.apk") -Force
+        $apkDest = Join-Path $apkDir "capture-app.apk"
+        if (-not (Test-Path $apkDest)) {
+            # Only restore a locally-added APK when the kit did not ship one.
+            New-Item -ItemType Directory -Path $apkDir -Force | Out-Null
+            Copy-Item $savedApk $apkDest -Force
+            Write-Step "Preserved server\static\capture-app.apk"
+        } else {
+            Write-Step "Using the APK shipped in the kit"
+        }
         Remove-Item $savedApk -Force -ErrorAction SilentlyContinue
-        Write-Step "Preserved installed server\static\capture-app.apk (kit ships none)"
     }
 }
 Remove-Item -Path (Join-Path $ServerDir "storage") -Recurse -Force -ErrorAction SilentlyContinue
