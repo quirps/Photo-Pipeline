@@ -20,7 +20,7 @@ import java.net.URL
  */
 object AppUpdater {
     private const val APK_PATH = "/capture-app.apk"
-    const val DEFAULT_UPDATE_URL = "http://100.67.69.72:8787/capture-app.apk"
+    const val DEFAULT_UPDATE_URL = "http://100.67.69.72:8789/capture-app.apk"
 
     fun currentVersionCode(context: Context): Int = try {
         val info = context.packageManager.getPackageInfo(context.packageName, 0)
@@ -35,7 +35,7 @@ object AppUpdater {
         "?"
     }
 
-    fun checkAndUpdate(activity: Activity, status: (String) -> Unit) {
+    fun checkAndUpdate(activity: Activity, updateUrlOverride: String? = null, status: (String) -> Unit) {
         val app = activity.applicationContext
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
             !app.packageManager.canRequestPackageInstalls()
@@ -55,13 +55,17 @@ object AppUpdater {
         }
 
         val prefs = app.getSharedPreferences("capture", Context.MODE_PRIVATE)
-        val configured = (prefs.getString("update_url", "") ?: "").trim()
+        // Prefer the URL currently shown in the field (Settings passes it in);
+        // fall back to the saved pref, then the built-in default. Previously the
+        // button ignored the on-screen field unless Save had been pressed first.
+        val configured = (updateUrlOverride?.trim().takeUnless { it.isNullOrBlank() }
+            ?: (prefs.getString("update_url", "") ?: "").trim())
         val serverBase = (prefs.getString("server", DiagUploader.DEFAULT_SERVER)
             ?: DiagUploader.DEFAULT_SERVER).trim().trimEnd('/')
         val candidates = LinkedHashSet<String>()
         candidates.add(configured.ifBlank { DEFAULT_UPDATE_URL })
         if (serverBase.isNotBlank()) candidates.add(serverBase + APK_PATH)
-        status("Checking for update...")
+        status("Checking " + candidates.first() + " ...")
 
         Thread {
             val file = File(app.cacheDir, "capture-app-update.apk")

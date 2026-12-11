@@ -143,8 +143,10 @@ class SettingsActivity : Activity() {
         root.addView(probe, matchWrap())
 
         val update = button("Check for app update") {
+            val url = updateUrl.text.toString().trim()
+            if (url.isNotEmpty()) prefs.edit().putString("update_url", url).apply()
             status.text = "Checking for update..."
-            AppUpdater.checkAndUpdate(this) { message -> status.text = message }
+            AppUpdater.checkAndUpdate(this, url) { message -> status.text = message }
         }
         root.addView(update, matchWrap())
 

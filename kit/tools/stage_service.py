@@ -48,7 +48,7 @@ import cv2  # noqa: E402
 import numpy as np  # noqa: E402
 import pipelog  # noqa: E402
 from fastapi import FastAPI, File, Form, Header, UploadFile  # noqa: E402
-from fastapi.responses import JSONResponse  # noqa: E402
+from fastapi.responses import FileResponse, JSONResponse  # noqa: E402
 
 VERSION = "0.2.1"
 TOKEN = ""
@@ -125,6 +125,23 @@ def health() -> dict[str, Any]:
         "ai": {"enabled": AI_ENABLED, "profile": AI_PROFILE},
         "logPath": str(LOG_PATH),
     }
+
+
+# Serve the capture APK from this always-on Tailscale service so the phone can
+# self-update from http://<home-tailscale>:8789/capture-app.apk without depending
+# on the main server being reachable or on a separate static server.
+APP_APK = SERVER / "static" / "capture-app.apk"
+
+
+@app.get("/capture-app.apk")
+def capture_app() -> Any:
+    if not APP_APK.is_file():
+        return JSONResponse({"error": "apk not found", "path": str(APP_APK)}, status_code=404)
+    return FileResponse(
+        APP_APK,
+        media_type="application/vnd.android.package-archive",
+        filename="capture-app.apk",
+    )
 
 
 @app.get("/api/logs")
