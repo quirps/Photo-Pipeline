@@ -47,7 +47,7 @@ if str(SERVER) not in sys.path:
 import cv2  # noqa: E402
 import numpy as np  # noqa: E402
 import pipelog  # noqa: E402
-from fastapi import FastAPI, File, Form, Header, UploadFile  # noqa: E402
+from fastapi import FastAPI, File, Form, Header, Request, Response, UploadFile  # noqa: E402
 from fastapi.responses import FileResponse, JSONResponse  # noqa: E402
 
 VERSION = "0.2.1"
@@ -133,15 +133,20 @@ def health() -> dict[str, Any]:
 APP_APK = SERVER / "static" / "capture-app.apk"
 
 
-@app.get("/capture-app.apk")
-def capture_app() -> Any:
+@app.api_route("/capture-app.apk", methods=["GET", "HEAD"])
+def capture_app(request: Request) -> Any:
     if not APP_APK.is_file():
         return JSONResponse({"error": "apk not found", "path": str(APP_APK)}, status_code=404)
-    return FileResponse(
-        APP_APK,
-        media_type="application/vnd.android.package-archive",
-        filename="capture-app.apk",
-    )
+    headers = {
+        "Content-Type": "application/vnd.android.package-archive",
+        "Content-Disposition": 'attachment; filename="capture-app.apk"',
+        "Cache-Control": "no-store",
+    }
+    if request.method == "HEAD":
+        headers["Content-Length"] = str(APP_APK.stat().st_size)
+        return Response(status_code=200, headers=headers)
+    return FileResponse(APP_APK, media_type="application/vnd.android.package-archive",
+                        filename="capture-app.apk", headers=headers)
 
 
 @app.get("/api/logs")
