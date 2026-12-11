@@ -679,11 +679,31 @@ def test_stage_parts_surfaces_stage_errors(client, appmod, make_barcode):
     assert body["frameId"] in part["available"]
 
 
-def test_stage_parts_blank_without_current_session(client, appmod):
-    # A new session starts blank: with no session for today, the board must not
-    # fall back to a previous day or leak staged parts from the rolling window.
+def test_stage_parts_shows_today_snap_without_session(client, appmod, make_barcode):
+    # A fresh snap must appear even before the extension registers a session;
+    # only parts last snapped on a previous day are sanitized off the board.
     for entry in appmod.SESSIONS.list().get("sessions", []):
         appmod.SESSIONS.delete(entry["id"])
+    bc = make_barcode("TODAY")
+    up = client.post(
+        "/upload",
+        files={"file": ("shot.jpg", _jpeg(47), "image/jpeg")},
+        data={"barcode": bc, "fast": "1"},
+    )
+    assert up.status_code == 200, up.text
     board = client.get("/api/stage/parts").json()
-    assert board["parts"] == []
-    assert board["session"] is None
+    assert any(part["barcode"] == bc for part in board["parts"])
+
+
+def test_item_snapped_today_sanitizes_old(appmod):
+    now = datetime.now(timezone.utc)
+    today = now.astimezone().date().isoformat()
+    old = (now - timedelta(days=3)).isoformat()
+    assert appmod._item_snapped_today({"created": now.isoformat()}, today)
+    assert not appmod._item_snapped_today(
+        {"created": old, "frames": [{"received": old}]}, today
+    )
+    # A re-snap on an old barcode still counts as today's work.
+    assert appmod._item_snapped_today(
+        {"created": old, "frames": [{"received": now.isoformat()}]}, today
+    )

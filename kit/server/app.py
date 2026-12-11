@@ -2950,6 +2950,30 @@ def android_app():
     )
 
 
+@app.get("/capture-app.apk")
+def capture_app():
+    """Serve the built capture app so the phone's in-app updater can fetch it.
+
+    The updater requests ``/capture-app.apk`` on the server base; copy the
+    Gradle-built ``capture-app-debug.apk`` here as ``capture-app.apk`` (kit and
+    installed ``server/static``) after a build.
+    """
+    path = BASE / "static" / "capture-app.apk"
+    if not path.is_file():
+        return JSONResponse(
+            {
+                "error": "capture-app.apk is not deployed",
+                "hint": "build it (gradlew assembleDebug) and copy it to server/static/capture-app.apk",
+            },
+            status_code=404,
+        )
+    return FileResponse(
+        path,
+        media_type="application/vnd.android.package-archive",
+        filename="capture-app.apk",
+    )
+
+
 @app.get("/ca.crt")
 def ca_certificate():
     path = CERT_DIR / "capture-ca-cert.pem"
@@ -3091,6 +3115,22 @@ def _item_staged_today(item: dict[str, Any], today: str) -> bool:
     return _local_date(created) == today
 
 
+def _item_snapped_today(item: dict[str, Any], today: str) -> bool:
+    """True when the part was snapped today (local date).
+
+    The board shows live work: a part created today, or one with a frame
+    received today even if the item is older (a re-snap on an existing barcode).
+    Anything last snapped on a previous day is sanitized off the board, so an
+    extremely old part can never sit on top of the list.
+    """
+    if _local_date(item.get("created")) == today:
+        return True
+    return any(
+        _local_date(frame.get("received")) == today
+        for frame in item.get("frames", [])
+    )
+
+
 @app.get("/api/stage/parts")
 def stage_parts(session: str | None = None) -> dict[str, Any]:
     data = STORE.list_items()
@@ -3191,10 +3231,12 @@ def stage_parts(session: str | None = None) -> dict[str, Any]:
             item_by_key.setdefault(key, item)
         frames = _stage_frames(item, include_pending=True)
         in_session = bool(keys & session_keys)
-        # Strict session scope: only parts that belong to the current session are
-        # shown. Parts staged outside it (another day, or not yet scanned onto
-        # this page) stay off the board until they are part of a session.
-        if frames and in_session:
+        # Show today's work even before it lands on a session (a fresh upload or
+        # a phone-relay stage is visible immediately), plus anything in today's
+        # session. Parts last snapped on a previous day are sanitized off the
+        # board so a stale part can never sit at the top.
+        snapped_today = _item_snapped_today(item, today)
+        if frames and (in_session or snapped_today):
             matched |= keys
             done_frames = [frame for frame in frames if frame.get("stageStatus") == "done"]
             available = [frame["frameId"] for frame in done_frames]
@@ -3375,6 +3417,25 @@ def stage_parts(session: str | None = None) -> dict[str, Any]:
                 str(entry.get("barcode") or ""),
             )
         )
+
+    # Operators read the board newest-first: the part snapped most recently is on
+    # top, regardless of the main page's DOM order. Tie-break on barcode so the
+    # order is stable across refreshes.
+    def _latest_ms(entry: dict[str, Any]) -> float:
+        stamps = [
+            frame.get("receivedMs")
+            for frame in entry.get("frames") or []
+            if frame.get("receivedMs")
+        ]
+        return float(max(stamps)) if stamps else 0.0
+
+    parts.sort(
+        key=lambda entry: (
+            _latest_ms(entry),
+            str(entry.get("partNumber") or entry.get("barcode") or ""),
+        ),
+        reverse=True,
+    )
 
     missing: list[dict[str, Any]] = []
     return {

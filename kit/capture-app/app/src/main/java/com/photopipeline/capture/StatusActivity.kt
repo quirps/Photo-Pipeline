@@ -376,7 +376,8 @@ class StatusActivity : Activity() {
                     .append(expanded.contains(part.key)).append('\n')
                 for (photo in part.photos) {
                     append(photo.key).append('|').append(photo.statusText).append('|')
-                        .append(photo.journey).append('|').append(photo.error).append('\n')
+                        .append(photo.journey).append('|').append(photo.error)
+                        .append('|').append(relTime(photo.receivedMs)).append('\n')
                 }
             }
         }
@@ -596,6 +597,15 @@ class StatusActivity : Activity() {
         journey.setPadding(0, dp(2), 0, 0)
         row.addView(journey)
 
+        if (photo.receivedMs > 0L) {
+            val snapped = TextView(this)
+            snapped.text = "snapped " + relTime(photo.receivedMs)
+            snapped.setTextColor(Color.rgb(150, 160, 175))
+            snapped.textSize = 11f
+            snapped.setPadding(0, dp(2), 0, 0)
+            row.addView(snapped)
+        }
+
         if (photo.error.isNotBlank()) {
             val err = TextView(this)
             err.text = photo.error
@@ -714,6 +724,21 @@ class StatusActivity : Activity() {
 
     private fun serverUrl(): String =
         (prefs.getString("server", DiagUploader.DEFAULT_SERVER) ?: DiagUploader.DEFAULT_SERVER).trim()
+
+    /** Short relative time ("3m ago") from a snap timestamp in ms. */
+    private fun relTime(ms: Long): String {
+        if (ms <= 0L) return ""
+        val diff = System.currentTimeMillis() - ms
+        if (diff < 0L) return "just now"
+        val s = diff / 1000L
+        if (s < 10L) return "just now"
+        if (s < 60L) return "${s}s ago"
+        val m = s / 60L
+        if (m < 60L) return "${m}m ago"
+        val h = m / 60L
+        if (h < 24L) return "${h}h ago"
+        return "${h / 24L}d ago"
+    }
 
     private fun parseIsoMs(value: String): Long {
         if (value.isBlank()) return 0L

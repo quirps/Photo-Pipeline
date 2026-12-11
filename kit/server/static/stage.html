@@ -34,6 +34,9 @@
   .part.active { border-color:#b58cff; box-shadow:0 0 0 2px rgba(168,85,247,.35), 0 0 22px rgba(168,85,247,.16); }
   .targetbadge { font-size:9.5px; font-weight:800; letter-spacing:.06em; color:#f3e8ff; background:linear-gradient(115deg,#4c1d95,#7c3aed,#a855f7); border:1px solid #b58cff; border-radius:999px; padding:3px 8px; }
   .head { display:flex; align-items:center; gap:8px; padding:10px 12px; border-bottom:1px solid var(--line); flex-wrap:wrap; }
+  .head .chev { margin-left:auto; font-size:14px; color:var(--muted); width:18px; text-align:center; }
+  .part.folded .frames, .part.folded .errors, .part.folded .actions { display:none; }
+  .part.folded .head { border-bottom:0; }
   .pn { font:700 14px ui-monospace,Consolas,monospace; color:#c4a6ff; }
   .title { flex:1; min-width:120px; color:var(--muted); font-size:12px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
   .badge { font-size:10.5px; font-weight:700; letter-spacing:.04em; padding:3px 8px; border-radius:999px; border:1px solid #333b47; color:var(--muted); }
@@ -52,6 +55,11 @@
   .frame .mark { position:absolute; right:5px; top:5px; width:20px; height:20px; border-radius:50%; background:var(--ok); color:#052e1c; font:800 12px/20px system-ui; text-align:center; }
   .frame .dup { position:absolute; left:5px; top:5px; background:rgba(245,185,76,.92); color:#2a2114; font:700 9px/1 system-ui; padding:3px 5px; border-radius:5px; }
   .frame .ix { position:absolute; left:5px; bottom:5px; background:rgba(6,8,12,.78); color:#dfe8fb; font:700 9.5px/1 system-ui; padding:2px 5px; border-radius:5px; }
+  .frame .snaptime { position:absolute; left:4px; bottom:24px; display:flex; align-items:center; gap:3px; max-width:104px; padding:2px 5px; border-radius:5px; background:rgba(6,8,12,.82); color:#cbd5e1; font:700 8.5px/1.1 system-ui; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .frame .snaptime b { color:#dfe8fb; font-weight:800; }
+  .frame .snaptime b.done { color:#86efac; }
+  .frame .snaptime b.error { color:#fecaca; }
+  .frame .snaptime b.queued, .frame .snaptime b.running { color:#fcd34d; }
   .frame .remove { position:absolute; right:4px; top:4px; width:22px; height:22px; padding:0; border-radius:50%; border:1px solid #5b2a2a; background:rgba(36,20,23,.92); color:#fecaca; font:700 12px/20px system-ui; text-align:center; cursor:pointer; }
   .frame .remove:hover { background:#7f1d1d; color:#fff; }
   .frame .ev { position:absolute; left:5px; top:5px; font:800 8.5px/1 system-ui; padding:3px 5px; border-radius:5px; letter-spacing:.04em; }
@@ -198,6 +206,7 @@ let lastStageNotice = null;
 let lastStageData = null;
 const state = new Map();
 const pendingRelays = new Map();
+const expanded = new Set();
 let toastTimer = 0;
 let sessionId = "";
 let tabId = "";
@@ -232,6 +241,44 @@ function fmtTime(iso) {
   if (!Number.isFinite(t)) return "";
   return new Date(t).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
 }
+
+// Relative "time ago" for a snap/stage timestamp, so the board reads like a
+// live feed instead of a wall of dates. Kept short (e.g. "3m ago").
+function relTime(ms) {
+  if (!Number.isFinite(ms) || ms <= 0) return "";
+  const diff = Date.now() - ms;
+  if (diff < 0) return "just now";
+  const s = Math.round(diff / 1000);
+  if (s < 10) return "just now";
+  if (s < 60) return s + "s ago";
+  const m = Math.round(s / 60);
+  if (m < 60) return m + "m ago";
+  const h = Math.round(m / 60);
+  if (h < 24) return h + "h ago";
+  return Math.round(h / 24) + "d ago";
+}
+
+function snapMs(frame) {
+  if (Number.isFinite(frame.receivedMs) && frame.receivedMs > 0) return frame.receivedMs;
+  const t = frame.received ? new Date(frame.received).getTime() : NaN;
+  return Number.isFinite(t) ? t : 0;
+}
+
+function statusWord(frame) {
+  const status = frame.stageStatus || "done";
+  if (status === "done") return "staged";
+  if (status === "error") return "failed";
+  if (status === "running") return "staging";
+  if (status === "queued") return "queued";
+  return status;
+}
+
+// Tick every second so "2m ago" becomes "3m ago" without a full refresh.
+setInterval(() => {
+  document.querySelectorAll(".snaptime [data-ms]").forEach((el) => {
+    el.textContent = relTime(Number(el.dataset.ms) || 0);
+  });
+}, 1000);
 
 function requestContext() {
   return new Promise((resolve) => {
@@ -406,7 +453,7 @@ function updateCounts(part) {
     badge.textContent = part.noItem ? "No item yet" : "No photos yet";
     badge.classList.add("new");
   } else if (!part.pending && part.relayedAt) {
-    badge.textContent = "Updated " + fmtTime(part.relayedAt);
+    badge.textContent = "Updated " + relTime(new Date(part.relayedAt).getTime());
     badge.classList.add("updated");
   } else if (part.relayedAt) {
     badge.textContent = "Unsaved changes";
@@ -493,12 +540,16 @@ function frameEl(part, frame) {
   const remove = document.createElement("button");
   remove.type = "button";
   remove.className = "remove";
-  remove.title = pendingStage ? "Wait for staging to finish" : "Remove this photo and free its space";
+  const runningStage = status === "running";
+  // Deleting a queued photo is allowed: it stops that photo going forward.
+  remove.title = runningStage
+    ? "Wait for this photo to finish staging"
+    : "Delete this photo (stops it going forward)";
   remove.textContent = "\u2715";
-  remove.disabled = pendingStage;
+  remove.disabled = runningStage;
   remove.addEventListener("click", (event) => {
     event.stopPropagation();
-    if (pendingStage) return;
+    if (runningStage) return;
     removeFrame(part, frame);
   });
   el.appendChild(remove);
@@ -526,6 +577,18 @@ function frameEl(part, frame) {
   });
   minis.append(orig, retake);
   el.appendChild(minis);
+  const ms = snapMs(frame);
+  const snap = document.createElement("span");
+  snap.className = "snaptime";
+  snap.title = "Snapped " + (ms ? new Date(ms).toLocaleString() : "unknown");
+  const sw = document.createElement("b");
+  sw.className = statusWord(frame);
+  sw.textContent = statusWord(frame);
+  const st = document.createElement("span");
+  st.dataset.ms = String(ms);
+  st.textContent = relTime(ms);
+  snap.append(sw, st);
+  el.appendChild(snap);
   return el;
 }
 
@@ -1071,6 +1134,21 @@ async function setBackgroundMode(part, mode) {
   }
 }
 
+function applyFold(el, part) {
+  const key = String(part.barcode || "").toLowerCase();
+  const open = expanded.has(key);
+  el.classList.toggle("folded", !open);
+  const chev = el.querySelector(".chev");
+  if (chev) chev.textContent = open ? "\u25be" : "\u25b8";
+}
+
+function toggleFold(part, el) {
+  const key = String(part.barcode || "").toLowerCase();
+  if (expanded.has(key)) expanded.delete(key);
+  else expanded.add(key);
+  applyFold(el, part);
+}
+
 function renderPart(part) {
   const el = document.createElement("section");
   el.className = "part";
@@ -1099,10 +1177,11 @@ function renderPart(part) {
     '<span class="title" title="' + esc(part.title) + '">' + esc(part.title) + '</span>' +
     '<span class="targetbadge"' + (isActive(part) ? '' : ' hidden') + '>ACTIVE</span>' +
     '<span class="badge"></span>' +
-    '<span class="count"></span>';
-  head.title = "Click to target this part on the camera";
+    '<span class="count"></span>' +
+    '<span class="chev"></span>';
+  head.title = "Tap to show or hide this part's photos";
   head.style.cursor = "pointer";
-  head.addEventListener("click", () => targetPart(part));
+  head.addEventListener("click", () => toggleFold(part, el));
   if (isActive(part)) el.classList.add("active");
   el.appendChild(head);
 
@@ -1110,6 +1189,7 @@ function renderPart(part) {
   frames.className = "frames";
   part.frames.forEach((frame) => frames.appendChild(frameEl(part, frame)));
   el.appendChild(frames);
+  applyFold(el, part);
 
   if (part.errorCount) {
     const errors = document.createElement("div");
