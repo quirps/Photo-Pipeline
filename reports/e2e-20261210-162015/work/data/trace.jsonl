@@ -1,6 +1,0 @@
-{"at": "2026-12-11T00:20:20.865819+00:00", "event": "upload", "barcode": "TEST0001", "frameId": "0001", "stageId": "TEST0001-fb7ecebc-0001", "prestaged": false, "stageStatus": "queued", "upload_id": null, "home": null}
-{"at": "2026-12-11T00:20:20.923778+00:00", "event": "upload-error", "level": "error", "barcode": "TEST0001", "upload_id": null, "error": "cannot decode image: cannot decode image: 20261211T002020892541.jpg. Upload JPEG, not RAW."}
-{"at": "2026-12-11T00:20:20.975278+00:00", "event": "stage-done", "barcode": "TEST0001", "frameId": "0001", "stageId": "TEST0001-fb7ecebc-0001", "mode": "wash"}
-{"at": "2026-12-11T00:20:21.050564+00:00", "event": "publish", "barcode": "TEST0001", "frameIds": ["0001"], "rev": 1}
-{"at": "2026-12-11T00:20:21.312572+00:00", "event": "decision", "barcode": "TEST0001", "frameId": "0001", "decision": "approved", "stageId": "TEST0001-fb7ecebc-0001"}
-{"at": "2026-12-11T00:20:21.481315+00:00", "event": "restage", "barcode": "TEST0001", "frameId": "0001", "stageId": "TEST0001-fb7ecebc-0001"}
