@@ -3113,27 +3113,36 @@ def stage_parts(session: str | None = None) -> dict[str, Any]:
                 cards.append({"partNumber": part, "title": card.get("title") or ""})
         return cards
 
+    today = datetime.now().astimezone().date().isoformat()
+
     # Resolve the main-page session. The session card order IS the main page
     # order. If the staging page told us which session its company tab is bound
     # to, that session is authoritative (operators can have several Bulk pages
     # open). Otherwise use the newest substantial session, skipping 1-card strays.
+    #
+    # Strict session scoping: the board only ever shows the current (today's)
+    # session. We never fall back to a previous day's session and never leak
+    # staged parts from the rolling time window that are not part of it, so a
+    # new session starts blank until its cards are scanned onto the page.
     try:
         listing = SESSIONS.list()
     except Exception:
         listing = {}
-    summaries = [s for s in (listing.get("sessions") or []) if (s.get("cardCount") or 0) > 0]
-    all_session_keys: set[str] = set()
-    for summary in summaries:
-        for card in summary.get("cards") or []:
-            part = str(card.get("partNumber") or "").strip().lower()
-            if part:
-                all_session_keys.add(part)
+    summaries = [
+        s
+        for s in (listing.get("sessions") or [])
+        if (s.get("cardCount") or 0) > 0 and str(s.get("day") or "") == today
+    ]
 
     chosen: tuple[dict[str, Any], list[dict[str, str]], str] | None = None
     if session:
         candidate = SESSIONS.get(session)
         cards = _session_cards(candidate)
-        if candidate is not None and cards:
+        if (
+            candidate is not None
+            and cards
+            and str(candidate.get("day") or "") == today
+        ):
             chosen = (candidate, cards, str(candidate.get("id") or session))
     if chosen is None and summaries:
         ranked = sorted(
@@ -3162,7 +3171,6 @@ def stage_parts(session: str | None = None) -> dict[str, Any]:
             "updatedAt": session_data.get("updatedAt"),
         }
 
-    today = datetime.now().astimezone().date().isoformat()
     session_keys = {str(card["partNumber"]).lower() for card in session_cards}
     repair_target = _repair_only_target()
 
@@ -3183,12 +3191,10 @@ def stage_parts(session: str | None = None) -> dict[str, Any]:
             item_by_key.setdefault(key, item)
         frames = _stage_frames(item, include_pending=True)
         in_session = bool(keys & session_keys)
-        in_other_page = bool(keys & all_session_keys) and not in_session
-        staged_today = bool(frames) and _item_staged_today(item, today)
-        # Show this page's parts plus brand-new staged parts that are not on ANY
-        # page yet (they are about to be pushed here). Parts that live on a
-        # different Bulk page are excluded, so staging matches the main page.
-        if frames and staged_today and (in_session or not in_other_page):
+        # Strict session scope: only parts that belong to the current session are
+        # shown. Parts staged outside it (another day, or not yet scanned onto
+        # this page) stay off the board until they are part of a session.
+        if frames and in_session:
             matched |= keys
             done_frames = [frame for frame in frames if frame.get("stageStatus") == "done"]
             available = [frame["frameId"] for frame in done_frames]
@@ -3278,8 +3284,8 @@ def stage_parts(session: str | None = None) -> dict[str, Any]:
                     "needsPublish": bool(pending or repair or dirty),
                 }
             )
-        elif in_session and _item_staged_today(item, today):
-            # On the main page but no staged photos yet (today only).
+        elif in_session:
+            # On the current session's page but no staged photos yet.
             matched |= keys
             curation = CURATION.get(barcode)
             errors = [

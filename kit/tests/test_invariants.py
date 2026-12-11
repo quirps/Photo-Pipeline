@@ -55,6 +55,20 @@ def _frame(appmod, barcode: str, frame_id: str) -> dict | None:
     return next((f for f in item.get("frames", []) if f.get("frameId") == frame_id), None)
 
 
+def _session_with(appmod, *barcodes: str) -> str:
+    """Create today's session containing the given barcodes.
+
+    The staging board is strictly scoped to the current session, so board tests
+    must put their barcode on the session before asserting it appears.
+    """
+    session = appmod.SESSIONS.create("pytest")
+    sid = str(session["id"])
+    appmod.SESSIONS.snapshot(
+        sid, [{"partNumber": bc, "title": "", "images": []} for bc in barcodes]
+    )
+    return sid
+
+
 def test_direct_upload_keeps_raw_and_tags_barcode(client, appmod, make_barcode):
     bc = make_barcode("UP")
     resp = client.post(
@@ -502,8 +516,9 @@ def test_stage_parts_shows_pending_and_versions(client, appmod, make_barcode):
     body = up.json()
     fid = body["frameId"]
     sid = body["stageId"]
+    sess = _session_with(appmod, bc)
 
-    parts = client.get("/api/stage/parts").json()
+    parts = client.get(f"/api/stage/parts?session={sess}").json()
     part = next(p for p in parts["parts"] if p["barcode"] == bc)
     frame = next(f for f in part["frames"] if f["frameId"] == fid)
     assert frame["stageStatus"] == "queued"
@@ -530,7 +545,7 @@ def test_stage_parts_shows_pending_and_versions(client, appmod, make_barcode):
             "hard_gate": {"fail": False, "violations": []},
         },
     )
-    parts = client.get("/api/stage/parts").json()
+    parts = client.get(f"/api/stage/parts?session={sess}").json()
     part = next(p for p in parts["parts"] if p["barcode"] == bc)
     frame = next(f for f in part["frames"] if f["frameId"] == fid)
     assert frame["stageStatus"] == "done"
@@ -542,7 +557,7 @@ def test_stage_parts_shows_pending_and_versions(client, appmod, make_barcode):
     # the preview URL carries the new stage version.
     restage = client.post(f"/api/items/{bc}/frames/{fid}/restage")
     assert restage.status_code == 200
-    parts = client.get("/api/stage/parts").json()
+    parts = client.get(f"/api/stage/parts?session={sess}").json()
     part = next(p for p in parts["parts"] if p["barcode"] == bc)
     frame = next(f for f in part["frames"] if f["frameId"] == fid)
     assert frame["stageStatus"] == "queued"
@@ -647,6 +662,7 @@ def test_relay_of_nothing_keeps_pending(client, appmod, make_barcode):
 def test_stage_parts_surfaces_stage_errors(client, appmod, make_barcode):
     bc = make_barcode("ERRP")
     body = _two_hop(client, bc, 96)
+    sess = _session_with(appmod, bc)
     # Add a second, failed frame so the part still lists (it has one done frame)
     # and the failure is visible instead of silently lowering the count.
     appmod.STORE.add_frame(bc, {"name": "bad.jpg", "path": str(appmod.STORAGE / "bad.jpg")})
@@ -654,10 +670,20 @@ def test_stage_parts_surfaces_stage_errors(client, appmod, make_barcode):
     appmod.STORE.update_frame(
         bc, bad_id, stage={"status": "error", "id": "bad-stage", "error": "rembg OOM"}
     )
-    parts = client.get("/api/stage/parts").json()["parts"]
+    parts = client.get(f"/api/stage/parts?session={sess}").json()["parts"]
     part = next(p for p in parts if p["barcode"] == bc)
     assert part["errorCount"] == 1
     assert part["errors"][0]["frameId"] == bad_id
     assert "OOM" in part["errors"][0]["error"]
     # The successful frame is still relayable.
     assert body["frameId"] in part["available"]
+
+
+def test_stage_parts_blank_without_current_session(client, appmod):
+    # A new session starts blank: with no session for today, the board must not
+    # fall back to a previous day or leak staged parts from the rolling window.
+    for entry in appmod.SESSIONS.list().get("sessions", []):
+        appmod.SESSIONS.delete(entry["id"])
+    board = client.get("/api/stage/parts").json()
+    assert board["parts"] == []
+    assert board["session"] is None
