@@ -105,12 +105,9 @@ class SettingsActivity : Activity() {
         }
         root.addView(transparent)
 
-        root.addView(label("App update URL"))
-        updateUrl = field(
-            prefs.getString("update_url", AppUpdater.DEFAULT_UPDATE_URL)
-                ?: AppUpdater.DEFAULT_UPDATE_URL
-        )
-        updateUrl.hint = "Full URL to the latest capture APK"
+        root.addView(label("App update URL (home Tailscale)"))
+        updateUrl = field(DiagUploader.updateUrl(prefs.getString("update_url", "")))
+        updateUrl.hint = DiagUploader.DEFAULT_UPDATE_URL + " (any other value is ignored)"
         root.addView(updateUrl)
 
         root.addView(label("Barcode override, optional"))
@@ -127,7 +124,7 @@ class SettingsActivity : Activity() {
                 .putString("stage_token", stageToken.text.toString().trim())
                 .putString("stage_mode", stageMode.text.toString().trim().lowercase().ifBlank { "clean" })
                 .putBoolean("transparent", transparent.isChecked)
-                .putString("update_url", updateUrl.text.toString().trim())
+                .putString("update_url", DiagUploader.updateUrl(updateUrl.text.toString()))
                 .putString("barcode", barcode.text.toString().trim())
                 .apply()
             finish()
@@ -143,8 +140,9 @@ class SettingsActivity : Activity() {
         root.addView(probe, matchWrap())
 
         val update = button("Check for app update") {
-            val url = updateUrl.text.toString().trim()
-            if (url.isNotEmpty()) prefs.edit().putString("update_url", url).apply()
+            val url = DiagUploader.updateUrl(updateUrl.text.toString())
+            prefs.edit().putString("update_url", url).apply()
+            updateUrl.setText(url)
             status.text = "Checking for update..."
             AppUpdater.checkAndUpdate(this, url) { message -> status.text = message }
         }

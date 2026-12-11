@@ -19,8 +19,7 @@ import java.net.URL
  * installs it. Mirrors the relay app's Updater so both apps update the same way.
  */
 object AppUpdater {
-    private const val APK_PATH = "/capture-app.apk"
-    const val DEFAULT_UPDATE_URL = "http://100.67.69.72:8789/capture-app.apk"
+    const val DEFAULT_UPDATE_URL = DiagUploader.DEFAULT_UPDATE_URL
 
     fun currentVersionCode(context: Context): Int = try {
         val info = context.packageManager.getPackageInfo(context.packageName, 0)
@@ -55,17 +54,16 @@ object AppUpdater {
         }
 
         val prefs = app.getSharedPreferences("capture", Context.MODE_PRIVATE)
-        // Prefer the URL currently shown in the field (Settings passes it in);
-        // fall back to the saved pref, then the built-in default. Previously the
-        // button ignored the on-screen field unless Save had been pressed first.
-        val configured = (updateUrlOverride?.trim().takeUnless { it.isNullOrBlank() }
-            ?: (prefs.getString("update_url", "") ?: "").trim())
-        val serverBase = (prefs.getString("server", DiagUploader.DEFAULT_SERVER)
-            ?: DiagUploader.DEFAULT_SERVER).trim().trimEnd('/')
+        // Always resolve to the home stage-service APK endpoint. A saved LAN/work
+        // URL (e.g. 192.168.1.145:8787/capture-app.apk) 404s and must not be used;
+        // it was the reason the update check kept reporting stale/failed.
+        val configured = DiagUploader.updateUrl(
+            updateUrlOverride?.takeUnless { it.isNullOrBlank() }
+                ?: prefs.getString("update_url", "")
+        )
         val candidates = LinkedHashSet<String>()
-        candidates.add(configured.ifBlank { DEFAULT_UPDATE_URL })
-        if (serverBase.isNotBlank()) candidates.add(serverBase + APK_PATH)
-        status("Checking " + candidates.first() + " ...")
+        candidates.add(configured)
+        status("Checking $configured ...")
 
         Thread {
             val file = File(app.cacheDir, "capture-app-update.apk")

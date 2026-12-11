@@ -35,6 +35,29 @@ object DiagUploader {
         return if (tailscale && port == 8789) "http://$host:8789" else DEFAULT_STAGE_SERVER
     }
 
+    // The capture APK is served by the home stage service (:8789). A LAN/work
+    // server URL (e.g. 192.168.1.145:8787/capture-app.apk) returns 404 and a
+    // browser saves that HTML page as a .apk, which Android reports as an
+    // invalid package. Resolve any non-home value to the canonical endpoint.
+    const val DEFAULT_UPDATE_URL = "http://100.67.69.72:8789/capture-app.apk"
+
+    fun updateUrl(raw: String?): String {
+        val value = (raw ?: "").trim()
+        val host: String
+        val port: Int
+        try {
+            val uri = java.net.URI(if (value.contains("://")) value else "http://$value")
+            host = uri.host ?: ""
+            port = if (uri.port > 0) uri.port else 80
+        } catch (_: Exception) {
+            return DEFAULT_UPDATE_URL
+        }
+        val parts = host.split('.')
+        val tailscale = host.endsWith(".ts.net") ||
+            (parts.size == 4 && parts[0] == "100" && (parts[1].toIntOrNull() ?: -1) in 64..127)
+        return if (tailscale && port == 8789) "http://$host:8789/capture-app.apk" else DEFAULT_UPDATE_URL
+    }
+
     fun normalize(server: String): String = server.trim().trimEnd('/')
 
     fun post(server: String, json: String): String {
