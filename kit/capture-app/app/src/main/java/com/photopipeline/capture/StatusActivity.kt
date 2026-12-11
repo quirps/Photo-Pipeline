@@ -464,7 +464,7 @@ class StatusActivity : Activity() {
 
         if (part.photos.isNotEmpty()) {
             val stripScroll = HorizontalScrollView(this)
-            stripScroll.horizontalScrollBarEnabled = false
+            stripScroll.isHorizontalScrollBarEnabled = false
             stripScroll.isFillViewport = false
             val strip = LinearLayout(this)
             strip.orientation = LinearLayout.HORIZONTAL

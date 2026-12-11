@@ -61,7 +61,9 @@ object ServerClient {
         try {
             connection.requestMethod = "POST"
             connection.connectTimeout = 8000
-            connection.readTimeout = 60000
+            // rembg on a big frame can take well over a minute. Do not time out
+            // early and silently degrade to a raw upload; wait generously.
+            connection.readTimeout = 180000
             connection.doOutput = true
             connection.setFixedLengthStreamingMode(payload.size)
             connection.setRequestProperty("Content-Type", "multipart/form-data; boundary=$boundary")
@@ -220,9 +222,13 @@ object ServerClient {
             text("Content-Disposition: form-data; name=\"stageinfo\"\r\n\r\n")
             text("$stageinfo\r\n")
         }
+        // The staged payload is a cleaned PNG (stage_service writes cleaned.png);
+        // send it as such so a strict parser does not reject it. Raw uploads stay JPEG.
+        val fileExt = if (prestaged) "png" else "jpg"
+        val mime = if (prestaged) "image/png" else "image/jpeg"
         text("--$boundary\r\n")
-        text("Content-Disposition: form-data; name=\"file\"; filename=\"capture.jpg\"\r\n")
-        text("Content-Type: image/jpeg\r\n\r\n")
+        text("Content-Disposition: form-data; name=\"file\"; filename=\"capture.$fileExt\"\r\n")
+        text("Content-Type: $mime\r\n\r\n")
         body.write(jpeg)
         text("\r\n")
         if (original != null) {

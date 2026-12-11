@@ -251,27 +251,41 @@ class UploadQueue(context: Context, private val listener: Listener) {
         val started = SystemClock.elapsedRealtime()
         try {
             val raw = file.readBytes()
+            val label = entry.barcode.ifBlank { entry.id }
             var relayed = entry.stageServer.isNotBlank()
             var payload = raw
             var stageInfo = ""
-            if (relayed) {
+            var stageError: String? = null
+            if (!relayed) {
+                // Blank "Stage server" URL (even with a token set) silently
+                // produces a raw upload; log it so a stuck queue is explainable.
+                AppLog.i("stage", "$label: not relayed (stage_server blank) -> raw upload")
+            } else {
+                val stageMode = if (entry.transparent) "heal" else entry.stageMode.ifBlank { "clean" }
                 try {
                     val staged = ServerClient.stage(
                         base = entry.stageServer,
                         token = entry.stageToken,
                         jpeg = raw,
-                        mode = if (entry.transparent) "heal" else entry.stageMode.ifBlank { "clean" },
+                        mode = stageMode,
                         transparent = entry.transparent,
                         requestId = entry.id
                     )
                     payload = staged.bytes
                     stageInfo = staged.info
+                    AppLog.i("stage", "$label: staged ok (mode=$stageMode, ${staged.bytes.size}B)")
                 } catch (error: Exception) {
-                    // Stage service down/refused: do NOT lose the photo or retry
-                    // the two-hop forever. Upload the raw image unstaged.
+                    // Stage service down/refused/timed out/bad token: the photo
+                    // is NOT lost, but it degrades to a raw upload the work
+                    // server leaves queued. Record WHY instead of swallowing it.
                     relayed = false
                     payload = raw
                     stageInfo = ""
+                    stageError = error.message ?: error.javaClass.simpleName
+                    AppLog.e(
+                        "stage",
+                        "$label: stage FAILED ($stageError) -> RAW fallback (queued on work server)"
+                    )
                 }
             }
             var response: JSONObject
@@ -297,6 +311,10 @@ class UploadQueue(context: Context, private val listener: Listener) {
                 val code = Regex("HTTP (\\d{3})").find(error.message ?: "")
                     ?.groupValues?.get(1)?.toIntOrNull()
                 if (relayed && code != null && code != 401 && code != 403) {
+                    AppLog.e(
+                        "upload",
+                        "$label: prestaged upload rejected (HTTP $code: ${error.message}) -> retrying as RAW"
+                    )
                     relayed = false
                     stageInfo = ""
                     response = ServerClient.upload(
@@ -316,6 +334,20 @@ class UploadQueue(context: Context, private val listener: Listener) {
                 } else {
                     throw error
                 }
+            }
+            val prestagedFlag = response.optBoolean("prestaged", relayed)
+            val stageStatus = response.optString("stageStatus")
+            if (relayed) {
+                AppLog.i(
+                    "upload",
+                    "$label: prestaged upload ok (prestaged=$prestagedFlag, stageStatus=$stageStatus)"
+                )
+            } else {
+                val why = stageError?.let { "stage failed: $it" } ?: "stage_server blank"
+                AppLog.e(
+                    "upload",
+                    "$label: RAW upload ok (prestaged=$prestagedFlag, stageStatus=$stageStatus) - $why"
+                )
             }
             file.delete()
             synchronized(lock) {
@@ -355,7 +387,7 @@ class UploadQueue(context: Context, private val listener: Listener) {
             main.post {
                 val text = when {
                     permanent && clientError -> "Upload stopped (will not retry): $message"
-                    permanent -> "Upload failed ${entry.attempts}× — kept in Status to Retry/Remove: $message"
+                    permanent -> "Upload failed ${entry.attempts}ï¿½ ï¿½ kept in Status to Retry/Remove: $message"
                     else -> "Upload retry ${entry.attempts}/$MAX_ATTEMPTS: $message"
                 }
                 listener.onUploadFailed(text)
