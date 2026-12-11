@@ -206,7 +206,9 @@ let lastStageNotice = null;
 let lastStageData = null;
 const state = new Map();
 const pendingRelays = new Map();
-const expanded = new Set();
+// Parts are expanded by default so photos are always visible; tapping a card
+// folds it shut. Track only the ones the operator explicitly collapsed.
+const collapsed = new Set();
 let toastTimer = 0;
 let sessionId = "";
 let tabId = "";
@@ -1136,7 +1138,7 @@ async function setBackgroundMode(part, mode) {
 
 function applyFold(el, part) {
   const key = String(part.barcode || "").toLowerCase();
-  const open = expanded.has(key);
+  const open = !collapsed.has(key);
   el.classList.toggle("folded", !open);
   const chev = el.querySelector(".chev");
   if (chev) chev.textContent = open ? "\u25be" : "\u25b8";
@@ -1144,8 +1146,8 @@ function applyFold(el, part) {
 
 function toggleFold(part, el) {
   const key = String(part.barcode || "").toLowerCase();
-  if (expanded.has(key)) expanded.delete(key);
-  else expanded.add(key);
+  if (collapsed.has(key)) collapsed.delete(key);
+  else collapsed.add(key);
   applyFold(el, part);
 }
 
