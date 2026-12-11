@@ -689,7 +689,8 @@ class MainActivity : Activity() {
     }
 
     private fun loadSettings() {
-        server = DiagUploader.server(prefs.getString("server", ""))
+        server = (prefs.getString("server", DiagUploader.DEFAULT_SERVER) ?: DiagUploader.DEFAULT_SERVER)
+            .trim().ifEmpty { DiagUploader.DEFAULT_SERVER }
         token = prefs.getString("token", "") ?: ""
         stageServer = DiagUploader.stageServer(prefs.getString("stage_server", ""))
         stageToken = prefs.getString("stage_token", "") ?: ""

@@ -58,26 +58,6 @@ object DiagUploader {
         return if (tailscale && port == 8789) "http://$host:8789/capture-app.apk" else DEFAULT_UPDATE_URL
     }
 
-    // The main pipeline server runs on the home PC and is reached over Tailscale.
-    // A LAN address (e.g. 192.168.1.145) only works while the phone is on that
-    // same LAN and then times out elsewhere, so resolve it to the Tailscale host.
-    fun server(raw: String?): String {
-        val value = (raw ?: "").trim()
-        val host: String
-        val port: Int
-        try {
-            val uri = java.net.URI(if (value.contains("://")) value else "http://$value")
-            host = uri.host ?: ""
-            port = if (uri.port > 0) uri.port else 80
-        } catch (_: Exception) {
-            return DEFAULT_SERVER
-        }
-        val parts = host.split('.')
-        val tailscale = host.endsWith(".ts.net") ||
-            (parts.size == 4 && parts[0] == "100" && (parts[1].toIntOrNull() ?: -1) in 64..127)
-        return if (tailscale && port == 8787) "http://$host:8787" else DEFAULT_SERVER
-    }
-
     fun normalize(server: String): String = server.trim().trimEnd('/')
 
     fun post(server: String, json: String): String {

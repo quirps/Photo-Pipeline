@@ -723,7 +723,7 @@ class StatusActivity : Activity() {
     }
 
     private fun serverUrl(): String =
-        DiagUploader.server(prefs.getString("server", ""))
+        (prefs.getString("server", DiagUploader.DEFAULT_SERVER) ?: DiagUploader.DEFAULT_SERVER).trim()
 
     /** Short relative time ("3m ago") from a snap timestamp in ms. */
     private fun relTime(ms: Long): String {

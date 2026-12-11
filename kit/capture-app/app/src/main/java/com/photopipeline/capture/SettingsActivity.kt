@@ -75,7 +75,7 @@ class SettingsActivity : Activity() {
         root.addView(versionInfo)
 
         root.addView(label("Server URL"))
-        server = field(DiagUploader.server(prefs.getString("server", "")))
+        server = field(prefs.getString("server", DiagUploader.DEFAULT_SERVER) ?: DiagUploader.DEFAULT_SERVER)
         root.addView(server)
 
         root.addView(label("Pipeline token, optional"))
@@ -116,7 +116,7 @@ class SettingsActivity : Activity() {
         root.addView(barcode)
 
         val save = button("Save") {
-            val base = DiagUploader.server(server.text.toString())
+            val base = server.text.toString().trim().ifEmpty { DiagUploader.DEFAULT_SERVER }
             prefs.edit()
                 .putString("server", base)
                 .putString("token", token.text.toString().trim())
@@ -170,7 +170,7 @@ class SettingsActivity : Activity() {
         sb.append(AppUpdater.currentVersionCode(this))
         sb.append(")\n")
         sb.append("android ").append(Build.VERSION.RELEASE).append(" ").append(Build.MODEL).append("\n")
-        sb.append("server ").append(DiagUploader.server(prefs.getString("server", ""))).append("\n")
+        sb.append("server ").append(prefs.getString("server", "")).append("\n")
         sb.append("stage_server ").append(DiagUploader.stageServer(prefs.getString("stage_server", ""))).append("\n")
         sb.append("stage_mode ").append(prefs.getString("stage_mode", "clean")).append("\n")
         sb.append("transparent ").append(prefs.getBoolean("transparent", false)).append("\n")
@@ -198,7 +198,7 @@ class SettingsActivity : Activity() {
         startActivity(Intent.createChooser(intent, "Share log"))
     }
 
-    private fun testServer() {        val base = DiagUploader.server(server.text.toString())
+    private fun testServer() {        val base = server.text.toString().trim().ifEmpty { DiagUploader.DEFAULT_SERVER }
         val secret = token.text.toString().trim()
         status.text = "Testing $base ..."
         executor.execute {
