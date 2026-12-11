@@ -15,7 +15,7 @@ from urllib.parse import quote
 
 import base64
 
-from fastapi import Body, FastAPI, File, Form, Header, Request, UploadFile
+from fastapi import Body, FastAPI, File, Form, Header, Request, Response, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
@@ -2958,8 +2958,8 @@ def android_app():
     )
 
 
-@app.get("/capture-app.apk")
-def capture_app():
+@app.api_route("/capture-app.apk", methods=["GET", "HEAD"])
+def capture_app(request: Request):
     """Serve the built capture app so the phone's in-app updater can fetch it.
 
     The updater requests ``/capture-app.apk`` on the server base; copy the
@@ -2975,10 +2975,16 @@ def capture_app():
             },
             status_code=404,
         )
+    headers = {"Cache-Control": "no-store"}
+    if request.method == "HEAD":
+        headers["Content-Length"] = str(path.stat().st_size)
+        headers["Content-Type"] = "application/vnd.android.package-archive"
+        return Response(status_code=200, headers=headers)
     return FileResponse(
         path,
         media_type="application/vnd.android.package-archive",
         filename="capture-app.apk",
+        headers=headers,
     )
 
 

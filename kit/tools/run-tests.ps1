@@ -6,6 +6,12 @@
 #   powershell -ExecutionPolicy Bypass -File kit\tools\run-tests.ps1
 #
 # Exit code is non-zero if any suite fails.
+#
+#   -Full  also runs the mandatory end-to-end suite (kit\tools\e2e\run_full.py):
+#          real main + stage servers, real rembg, Android emulator + capture APK,
+#          headless browser. Slower; see DIRECTIVE-E2E-TESTS.md.
+
+param([switch]$Full)
 
 $ErrorActionPreference = "Stop"
 
@@ -62,6 +68,10 @@ try {
     } else {
         Write-Host ""
         Write-Host "== extension logic (node) == SKIPPED (node not found)" -ForegroundColor Yellow
+    }
+
+    if ($Full) {
+        Run-Step "full e2e (servers + emulator + browser)" $Python @((Join-Path $Kit "tools\e2e\run_full.py"))
     }
 } finally {
     Set-Location $startedFrom
