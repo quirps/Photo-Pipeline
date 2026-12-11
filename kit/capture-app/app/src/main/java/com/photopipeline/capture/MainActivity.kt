@@ -2,6 +2,7 @@ package com.photopipeline.capture
 
 import android.Manifest
 import android.app.Activity
+import android.app.AlertDialog
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -31,6 +32,7 @@ import android.view.WindowInsetsController
 import android.view.WindowManager
 import android.widget.Button
 import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.PopupMenu
 import android.widget.SeekBar
@@ -151,6 +153,17 @@ class MainActivity : Activity() {
     )
 
     private val pendingCaptures = ArrayDeque<PendingCapture>()
+
+    private data class BlurReview(
+        val jpeg: ByteArray,
+        val score: Double,
+        val barcode: String,
+        val context: String
+    )
+
+    private val pendingBlurReviews = ArrayDeque<BlurReview>()
+    private var blurDialog: AlertDialog? = null
+    private val blurAlertsEnabled: Boolean by lazy { prefs.getBoolean("blur_alert", true) }
     private var lastUploadErrorAt = 0L
 
     private val hideToast = Runnable { toastView.visibility = View.GONE }
@@ -588,8 +601,17 @@ class MainActivity : Activity() {
                         pending.guideSide
                     )
                 }.getOrElse { jpeg }
-                queue.enqueue(processed, barcode, server, token, context, stageServer, stageToken)
-                runOnUiThread { showToast("Queued ${processed.size / 1024} KB") }
+                // Instant local blur check: a soft shot must not silently upload.
+                val blurScore = if (blurAlertsEnabled) {
+                    runCatching { BlurEstimator.score(processed) }.getOrDefault(Double.MAX_VALUE)
+                } else {
+                    Double.MAX_VALUE
+                }
+                if (blurScore >= BlurEstimator.ALERT_THRESHOLD) {
+                    enqueueCapture(processed, barcode, context)
+                } else {
+                    runOnUiThread { queueBlurReview(BlurReview(processed, blurScore, barcode, context)) }
+                }
             }
         }
     }
@@ -1127,6 +1149,71 @@ class MainActivity : Activity() {
         toastView.visibility = View.VISIBLE
         handler.removeCallbacks(hideToast)
         handler.postDelayed(hideToast, 2600)
+    }
+
+    private fun enqueueCapture(jpeg: ByteArray, barcode: String, context: String) {
+        queue.enqueue(jpeg, barcode, server, token, context, stageServer, stageToken)
+        runOnUiThread { showToast("Queued ${jpeg.size / 1024} KB") }
+    }
+
+    private fun queueBlurReview(review: BlurReview) {
+        pendingBlurReviews.addLast(review)
+        if (blurDialog == null) showNextBlurReview()
+    }
+
+    /** Pop the captured image with Accept / Retake. Retake discards the shot. */
+    private fun showNextBlurReview() {
+        val review = if (pendingBlurReviews.isEmpty()) null else pendingBlurReviews.removeFirst()
+        if (review == null) {
+            blurDialog = null
+            return
+        }
+        val preview = runCatching { BlurEstimator.preview(review.jpeg) }.getOrNull()
+        val density = resources.displayMetrics.density
+        val pad = (16 * density).roundToInt()
+        val column = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(pad, pad, pad, pad)
+        }
+        val image = ImageView(this).apply {
+            setImageBitmap(preview)
+            adjustViewBounds = true
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                (240 * density).roundToInt()
+            )
+        }
+        val note = TextView(this).apply {
+            text = String.format(
+                Locale.US,
+                "Sharpness %.0f (alert below %.0f). Retake this shot?",
+                review.score,
+                BlurEstimator.ALERT_THRESHOLD
+            )
+            textSize = 13f
+            setPadding(0, (10 * density).roundToInt(), 0, 0)
+        }
+        column.addView(image)
+        column.addView(note)
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("Blurry shot - " + review.barcode)
+            .setView(column)
+            .setCancelable(false)
+            .setPositiveButton("Accept") { _, _ ->
+                processor.execute { enqueueCapture(review.jpeg, review.barcode, review.context) }
+            }
+            .setNegativeButton("Retake") { _, _ ->
+                showToast("Retake - adjust and shoot again", warn = true)
+            }
+            .create()
+        dialog.setOnDismissListener {
+            if (preview != null && !preview.isRecycled) preview.recycle()
+            blurDialog = null
+            if (pendingBlurReviews.isNotEmpty()) handler.post { showNextBlurReview() }
+        }
+        blurDialog = dialog
+        dialog.show()
     }
 
     private fun updateLayoutInsets() {
