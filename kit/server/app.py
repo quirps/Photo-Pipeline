@@ -2875,6 +2875,8 @@ def stage_parts(session: str | None = None) -> dict[str, Any]:
                 # Brake: never hand the background sync anything to re-push.
                 pending = False
                 repair = False
+            frame_evals = [frame["eval"] for frame in frames if frame.get("eval")]
+            eval_summary = summarise_evals(frame_evals)
             parts.append(
                 {
                     "barcode": barcode,
@@ -2891,6 +2893,8 @@ def stage_parts(session: str | None = None) -> dict[str, Any]:
                     "glass": bool(item.get("glass")),
                     "transparent": bool(item.get("transparent")),
                     "signature": signature,
+                    "ready": eval_summary["ready"],
+                    "evalSummary": eval_summary,
                     "publishedFrameIds": (curation or {}).get("publishedFrameIds") or [],
                     "publishedSignature": published_signature,
                     "publishedAt": (curation or {}).get("publishedAt"),

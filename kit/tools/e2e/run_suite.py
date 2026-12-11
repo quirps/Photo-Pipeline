@@ -559,6 +559,23 @@ def live_tests(suite: Suite, live: Live) -> None:
 
     r("GET /api/publish/plan is ready with eval + brightness", plan_ready)
 
+    def stage_ready():
+        response = requests.get(live.base + "/api/stage/parts", timeout=15)
+        assert response.ok, response.text
+        parts = response.json().get("parts") or []
+        part = next((p for p in parts if p.get("barcode") == "TEST0001"), None)
+        assert part is not None, [p.get("barcode") for p in parts]
+        assert part.get("ready") is True, part.get("evalSummary")
+        assert (part.get("evalSummary") or {}).get("verdict") == "ok", part.get("evalSummary")
+        frame = (part.get("frames") or [{}])[0]
+        brightness = (frame.get("eval") or {}).get("brightness") or {}
+        assert brightness.get("target") is not None, frame
+        return "pass", json.dumps({"ready": part.get("ready"),
+                                   "frames": len(part.get("frames") or []),
+                                   "brightnessTarget": brightness.get("target")})
+
+    r("GET /api/stage/parts exposes eval + ready", stage_ready)
+
     def publish_once():
         response = requests.post(
             live.base + "/api/stage/TEST0001/published",
@@ -694,7 +711,7 @@ def browser_tests(suite: Suite, live: Live) -> None:
         suite.add("browser", "headless Chrome available", "skip", "Chrome/Edge not found")
         return
 
-    for path in ("/", "/review", "/verify", "/status"):
+    for path in ("/", "/review", "/verify", "/status", "/stage"):
         def check(path=path):
             response = requests.get(live.base + path, timeout=10)
             assert response.status_code == 200, f"{path} -> {response.status_code}"

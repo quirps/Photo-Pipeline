@@ -44,7 +44,7 @@
     }
     if (data.type === "push-all") {
       chrome.runtime.sendMessage(
-        { type: "pipeline:push-all-staged", tabId: data.tabId },
+        { type: "pipeline:push-all-staged", tabId: data.tabId, allowBlocked: Boolean(data.allowBlocked) },
         (response) => {
           const result = response || { ok: false, error: "no response" };
           post(Object.assign({ type: "push-all-result", requestId: data.requestId }, result));

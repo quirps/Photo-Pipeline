@@ -2031,21 +2031,30 @@ function fetchPartConditionInPage(arg) {
   })();
 }
 
-async function pushAllStaged(tabId) {
+async function pushAllStaged(tabId, allowBlocked = false) {
   // Non-destructive full sync: for every part with staged frames, ensure each
   // selected photo is present by APPENDING missing ones (creates missing cards).
   // Existing photos are never cleared, so this cannot delete the operator's work.
+  // Parts the evals mark as not ready are skipped unless explicitly overridden.
   const parts = await getStageParts(tabId);
   const list = Array.isArray(parts.parts) ? parts.parts : [];
   let partsDone = 0;
   let photos = 0;
   const failed = [];
+  const blocked = [];
   for (const part of list) {
     const frames = (part.selected && part.selected.length)
       ? part.selected
       : (part.frames || []).map((frame) => frame.frameId);
     const ids = (frames || []).map(String);
     if (!ids.length) continue;
+    if (!allowBlocked && part.ready === false) {
+      blocked.push({
+        part: part.partNumber || part.barcode,
+        reason: (part.evalSummary && part.evalSummary.blocks) || 0
+      });
+      continue;
+    }
     try {
       const res = await repairPart(tabId, part.partNumber || part.barcode, "");
       if (res && res.ok !== false) {
@@ -2058,7 +2067,7 @@ async function pushAllStaged(tabId) {
       failed.push({ part: part.partNumber || part.barcode, error: String(error.message || error) });
     }
   }
-  return { ok: failed.length === 0, parts: partsDone, photos, failed };
+  return { ok: failed.length === 0, parts: partsDone, photos, blocked, failed };
 }
 
 // Automatically push staged parts that are NOT on the main page yet. Asynchronous
@@ -2683,7 +2692,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   }
   if (message.type === "pipeline:push-all-staged") {
     const tabId = Number(message.tabId || (sender && sender.tab && sender.tab.id) || 0);
-    pushAllStaged(tabId)
+    pushAllStaged(tabId, Boolean(message.allowBlocked))
       .then((result) => sendResponse({ ok: true, ...result }))
       .catch((error) => sendResponse({ ok: false, error: String(error.message || error) }));
     return true;

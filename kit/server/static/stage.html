@@ -52,6 +52,18 @@
   .frame .ix { position:absolute; left:5px; bottom:5px; background:rgba(6,8,12,.78); color:#dfe8fb; font:700 9.5px/1 system-ui; padding:2px 5px; border-radius:5px; }
   .frame .remove { position:absolute; right:4px; top:4px; width:22px; height:22px; padding:0; border-radius:50%; border:1px solid #5b2a2a; background:rgba(36,20,23,.92); color:#fecaca; font:700 12px/20px system-ui; text-align:center; cursor:pointer; }
   .frame .remove:hover { background:#7f1d1d; color:#fff; }
+  .frame .ev { position:absolute; left:5px; top:5px; font:800 8.5px/1 system-ui; padding:3px 5px; border-radius:5px; letter-spacing:.04em; }
+  .frame .ev.ok { background:rgba(52,211,153,.92); color:#052e1c; }
+  .frame .ev.warn { background:rgba(245,185,76,.94); color:#2a2114; }
+  .frame .ev.block { background:rgba(248,113,113,.96); color:#2a0d0d; }
+  .frame .dup { left:auto; right:30px; }
+  .frame .minis { position:absolute; right:4px; bottom:4px; display:flex; gap:3px; }
+  .frame .mini { font:700 9px/1 system-ui; padding:3px 5px; border-radius:5px; border:1px solid #33415c; background:rgba(6,8,12,.84); color:#dfe8fb; cursor:pointer; }
+  .frame .mini:hover { border-color:#5a6b91; }
+  .frame .mini.on { background:#1f3a2e; border-color:#2f7a55; color:#c9f7e1; }
+  .part.blocked { border-color:#7f1d1d; }
+  .part.blocked .count { color:#fca5a5; }
+  .btn.primary.blocked { background:linear-gradient(115deg,#7f1d1d,#b91c1c); border-color:#f87171; }
   .actions { display:flex; gap:8px; flex-wrap:wrap; padding:10px 12px; border-top:1px solid var(--line); align-items:center; }
   .actions .spacer { flex:1; }
   .empty { color:var(--muted); text-align:center; padding:40px; }
@@ -263,14 +275,29 @@ function orderedSelected(part) {
   return part.frames.map((frame) => frame.frameId);
 }
 
+function blockReasons(part) {
+  const out = [];
+  (part.frames || []).forEach((frame) => {
+    const ev = frame.eval;
+    if (!ev || ev.verdict !== "block") return;
+    (ev.checks || []).forEach((check) => {
+      if (check.level === "block") out.push("#" + (frame.order || frame.frameId) + ": " + check.detail);
+    });
+  });
+  return out.length ? out : ["Blocking eval issue"];
+}
+
 function updateCounts(part) {
   const count = part.el.querySelector(".count");
   const n = part.frames.length;
+  const blocked = part.ready === false;
   let hint = "";
   if (n < MIN) hint = " \u2022 need " + (MIN - n) + " more";
   else if (n > MAX) hint = " \u2022 remove " + (n - MAX);
-  else hint = " \u2022 ready";
+  else hint = blocked ? " \u2022 review" : " \u2022 ready";
+  if (blocked) hint += " \u2022 blocked";
   count.innerHTML = "<b>" + n + "</b> / " + MAX + " photos" + hint;
+  part.el.classList.toggle("blocked", blocked);
   const badge = part.el.querySelector(".badge");
   badge.className = "badge";
   if (part.busy) {
@@ -293,7 +320,9 @@ function updateCounts(part) {
   part.el.classList.toggle("updated", !part.pending && Boolean(part.relayedAt));
   const updateBtn = part.el.querySelector('[data-act="update"]');
   updateBtn.disabled = part.busy || n === 0 || n > MAX;
-  updateBtn.textContent = part.busy ? "Relaying..." : "Update main page";
+  updateBtn.classList.toggle("blocked", blocked && !part.busy);
+  updateBtn.textContent = part.busy ? "Relaying..." : (blocked ? "Blocked - review" : "Update main page");
+  updateBtn.title = blocked ? blockReasons(part).join("\n") : "";
 }
 
 function frameEl(part, frame) {
@@ -321,6 +350,14 @@ function frameEl(part, frame) {
     dup.textContent = "dup";
     el.appendChild(dup);
   }
+  if (frame.eval) {
+    const ev = document.createElement("span");
+    ev.className = "ev " + (frame.eval.verdict || "ok");
+    ev.textContent = frame.eval.verdict === "block" ? "BLOCK" : frame.eval.verdict === "warn" ? "CHECK" : "OK";
+    const checks = (frame.eval.checks || []).map((check) => String(check.level).toUpperCase() + ": " + check.detail);
+    ev.title = checks.slice(0, 8).join("\n");
+    el.appendChild(ev);
+  }
   const ix = document.createElement("span");
   ix.className = "ix";
   ix.textContent = "#" + (frame.order || frame.frameId);
@@ -335,7 +372,72 @@ function frameEl(part, frame) {
     removeFrame(part, frame);
   });
   el.appendChild(remove);
+  const minis = document.createElement("div");
+  minis.className = "minis";
+  const orig = document.createElement("button");
+  orig.type = "button";
+  orig.className = "mini" + (frame.useOriginal ? " on" : "");
+  orig.textContent = "Orig";
+  orig.title = frame.useOriginal ? "Using the untouched original (click for cleaned)" : "Use the untouched original";
+  orig.addEventListener("click", (event) => {
+    event.stopPropagation();
+    setUseOriginal(part, frame, !frame.useOriginal);
+  });
+  const retake = document.createElement("button");
+  retake.type = "button";
+  retake.className = "mini";
+  retake.textContent = "Retake";
+  retake.title = "Re-stage with an instruction for the AI";
+  retake.addEventListener("click", (event) => {
+    event.stopPropagation();
+    retakeFrame(part, frame);
+  });
+  minis.append(orig, retake);
+  el.appendChild(minis);
   return el;
+}
+
+async function setUseOriginal(part, frame, value) {
+  toast((value ? "Using the untouched original" : "Using the cleaned image") +
+    " for #" + (frame.order || frame.frameId) + "...");
+  try {
+    const response = await fetch(
+      "/api/items/" + encodeURIComponent(part.barcode) + "/frames/" +
+      encodeURIComponent(frame.frameId) + "/use-original",
+      { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ value }) }
+    );
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(data.error || ("use-original returned " + response.status));
+    frame.useOriginal = value;
+    refresh({ quiet: true });
+  } catch (error) {
+    toast("Could not switch photo: " + (error.message || error), true);
+  }
+}
+
+async function retakeFrame(part, frame) {
+  const message = window.prompt("Retake instruction for the AI (e.g. remove the wire top-left):", "");
+  if (message === null) return;
+  const mode = window.prompt("Mode: auto, heal, wash, light or clean (blank = auto):", "heal");
+  if (mode === null) return;
+  toast("Queueing retake for #" + (frame.order || frame.frameId) + "...");
+  try {
+    const response = await fetch(
+      "/api/items/" + encodeURIComponent(part.barcode) + "/frames/" +
+      encodeURIComponent(frame.frameId) + "/retake",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ message, mode: String(mode || "").trim().toLowerCase(), hints: {} })
+      }
+    );
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(data.error || ("retake returned " + response.status));
+    toast("Retake queued with the operator message.");
+    refresh({ quiet: true });
+  } catch (error) {
+    toast("Retake failed: " + (error.message || error), true);
+  }
 }
 
 async function moveFrameTo(targetPart, drag) {
@@ -388,6 +490,35 @@ async function toggleGlass(part) {
     part.glass = !next;
     paintGlass();
     toast("Could not set glass mode: " + (error.message || error), true);
+  }
+}
+
+async function toggleTransparent(part) {
+  if (part.busy) return;
+  const next = !part.transparent;
+  part.transparent = next;
+  const btn = part.el && part.el.querySelector('[data-act="transparent"]');
+  const paint = () => {
+    if (!btn) return;
+    btn.textContent = part.transparent ? "Transparent \u2713" : "Transparent";
+    btn.classList.toggle("on", part.transparent);
+  };
+  paint();
+  toast((next ? "Transparent item: heal/clone, no cut-out" : "Transparent marked off") +
+    "; re-staging " + part.barcode + "...");
+  try {
+    const response = await fetch("/api/items/" + encodeURIComponent(part.barcode) + "/transparent", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ transparent: next, restage: true })
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(data.error || ("transparent returned " + response.status));
+    setTimeout(() => refresh(), 1500);
+  } catch (error) {
+    part.transparent = !next;
+    paint();
+    toast("Could not set transparent: " + (error.message || error), true);
   }
 }
 
@@ -459,6 +590,14 @@ function renderPart(part) {
   targetBtn.textContent = isActive(part) ? "Targeted" : "Target";
   targetBtn.addEventListener("click", () => targetPart(part));
 
+  const transparentBtn = document.createElement("button");
+  transparentBtn.type = "button";
+  transparentBtn.className = "btn small" + (part.transparent ? " on" : "");
+  transparentBtn.dataset.act = "transparent";
+  transparentBtn.textContent = part.transparent ? "Transparent \u2713" : "Transparent";
+  transparentBtn.title = "Transparent item: heal/clone the real paper instead of cutting out. Click to toggle and re-stage.";
+  transparentBtn.addEventListener("click", () => toggleTransparent(part));
+
   const spacer = document.createElement("span");
   spacer.className = "spacer";
 
@@ -469,7 +608,7 @@ function renderPart(part) {
   updateBtn.textContent = "Update main page";
   updateBtn.addEventListener("click", () => updatePart(part));
 
-  actions.append(addLabel, glassBtn, targetBtn, spacer, updateBtn);
+  actions.append(addLabel, glassBtn, transparentBtn, targetBtn, spacer, updateBtn);
   el.appendChild(actions);
 
   part.el = el;
@@ -556,6 +695,14 @@ function updatePart(part) {
   const ids = orderedSelected(part);
   if (!ids.length) { toast("Select at least one photo for " + part.barcode + ".", true); return; }
   if (ids.length > MAX) { toast("Select " + MAX + " or fewer before updating " + part.barcode + ".", true); return; }
+  if (part.ready === false) {
+    const reasons = blockReasons(part);
+    const okay = window.confirm(
+      "This part is blocked by the evals:\n\n" + reasons.join("\n") +
+      "\n\nPublish it to the main page anyway?"
+    );
+    if (!okay) return;
+  }
   savePart(part).then(() => {
     setBusy(part, true);
     const requestId = Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 7);
@@ -623,7 +770,7 @@ function pushAll() {
     setSync("push all timed out", "bad");
     toast("No response from the extension. Is it loaded and a company page open?", true);
   }, 900000);
-  window.postMessage({ source: "pp-stage", type: "push-all", requestId, tabId }, "*");
+  window.postMessage({ source: "pp-stage", type: "push-all", requestId, tabId, allowBlocked: false }, "*");
 }
 
 function handlePushAllResult(data) {
@@ -633,11 +780,14 @@ function handlePushAllResult(data) {
   button.disabled = false;
   button.textContent = "Put all in main page";
   const failed = Array.isArray(data.failed) ? data.failed.length : 0;
+  const blocked = Array.isArray(data.blocked) ? data.blocked.length : 0;
   if (data.ok) {
     toast("Put " + (data.parts || 0) + " part(s) and " + (data.photos || 0) +
-      " photo(s) on the main page" + (failed ? "; " + failed + " failed" : "") + ".");
-  } else if (data.parts) {
-    toast("Put " + data.parts + " part(s); " + (failed || 1) + " failed. Check the page.", true);
+      " photo(s) on the main page" + (failed ? "; " + failed + " failed" : "") +
+      (blocked ? "; " + blocked + " blocked by evals" : "") + ".");
+  } else if (data.parts || blocked) {
+    toast("Put " + (data.parts || 0) + " part(s); " + (failed || 0) + " failed; " +
+      blocked + " blocked by evals. Review the blocked cards below.", true);
   } else {
     toast("Put all failed: " + (data.error || "unknown"), true);
   }
@@ -663,9 +813,12 @@ setInterval(() => {
 function signatureOf(data) {
   const parts = (data.parts || []).map((part) => [
     part.barcode,
-    (part.frames || []).map((frame) => frame.frameId + (frame.supersededBy ? "@" + frame.supersededBy : "")).join(","),
+    (part.frames || []).map((frame) => frame.frameId + (frame.supersededBy ? "@" + frame.supersededBy : "") +
+      ":" + ((frame.eval && frame.eval.verdict) || "")).join(","),
     (part.selected || []).join(","),
     part.pending ? 1 : 0,
+    part.ready === false ? 1 : 0,
+    part.transparent ? 1 : 0,
     part.relayedAt || ""
   ].join("~"));
   const missing = (data.missing || []).map((card) => card.partNumber);

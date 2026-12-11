@@ -1,5 +1,5 @@
 (() => {
-  const PP_VERSION = "0.4.13";
+  const PP_VERSION = "0.4.14";
   console.log("[PP] site.js injected", PP_VERSION, location.href);
   if (window.__ppVersion === PP_VERSION) return;
   window.__ppVersion = PP_VERSION;
@@ -208,7 +208,7 @@
           <button id="clear" class="ghost" type="button">Clear target</button>
           <button id="sessions" class="ghost" type="button">Sessions</button>
           <button id="staging" class="ghost" type="button">Open staging</button>
-          <div class="hint">Click a photo to put its un-washed original back. Click a card's number/name (not a photo) to target it. v0.4.13</div>
+          <div class="hint">Click a photo to put its un-washed original back. Click a card's number/name (not a photo) to target it. v0.4.14</div>
           <div class="message" id="message"></div>
         </div>
       </div>
@@ -495,10 +495,12 @@
           return;
         }
         const failed = Array.isArray(res.failed) ? res.failed.length : 0;
+        const blocked = Array.isArray(res.blocked) ? res.blocked.length : 0;
         message(
           "Published " + (res.parts || 0) + " part(s), " + (res.photos || 0) + " photo(s) from staging" +
-          (failed ? " — " + failed + " part(s) failed" : "") + ".",
-          failed ? "bad" : "ok"
+          (failed ? " — " + failed + " part(s) failed" : "") +
+          (blocked ? " — " + blocked + " part(s) blocked by evals" : "") + ".",
+          failed || blocked ? "bad" : "ok"
         );
         refresh();
       } finally {
