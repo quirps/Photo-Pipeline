@@ -692,7 +692,7 @@ class MainActivity : Activity() {
         server = (prefs.getString("server", DiagUploader.DEFAULT_SERVER) ?: DiagUploader.DEFAULT_SERVER)
             .trim().ifEmpty { DiagUploader.DEFAULT_SERVER }
         token = prefs.getString("token", "") ?: ""
-        stageServer = (prefs.getString("stage_server", "") ?: "").trim()
+        stageServer = DiagUploader.stageServer(prefs.getString("stage_server", ""))
         stageToken = prefs.getString("stage_token", "") ?: ""
         stageMode = (prefs.getString("stage_mode", "clean") ?: "clean").trim().ifBlank { "clean" }
         transparentItem = prefs.getBoolean("transparent", false)

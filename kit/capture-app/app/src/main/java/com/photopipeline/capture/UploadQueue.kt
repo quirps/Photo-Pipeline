@@ -252,7 +252,11 @@ class UploadQueue(context: Context, private val listener: Listener) {
         try {
             val raw = file.readBytes()
             val label = entry.barcode.ifBlank { entry.id }
-            var relayed = entry.stageServer.isNotBlank()
+            // Resolve the stage host every attempt: blank/LAN values fall back
+            // to the home Tailscale URL, so old queued entries (saved before the
+            // default existed) still relay instead of uploading raw.
+            val stageBase = DiagUploader.stageServer(entry.stageServer)
+            var relayed = stageBase.isNotBlank()
             var payload = raw
             var stageInfo = ""
             var stageError: String? = null
@@ -264,7 +268,7 @@ class UploadQueue(context: Context, private val listener: Listener) {
                 val stageMode = if (entry.transparent) "heal" else entry.stageMode.ifBlank { "clean" }
                 try {
                     val staged = ServerClient.stage(
-                        base = entry.stageServer,
+                        base = stageBase,
                         token = entry.stageToken,
                         jpeg = raw,
                         mode = stageMode,

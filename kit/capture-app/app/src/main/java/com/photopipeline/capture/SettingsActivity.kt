@@ -83,9 +83,9 @@ class SettingsActivity : Activity() {
         token.hint = "Only when PIPELINE_TOKEN is set"
         root.addView(token)
 
-        root.addView(label("Stage server (home PC), optional"))
-        stageServer = field(prefs.getString("stage_server", "") ?: "")
-        stageServer.hint = "http://100.67.69.72:8789 — blank = clean on the main PC"
+        root.addView(label("Stage server (home PC, Tailscale)"))
+        stageServer = field(DiagUploader.stageServer(prefs.getString("stage_server", "")))
+        stageServer.hint = DiagUploader.DEFAULT_STAGE_SERVER + " (Tailscale; any other value is ignored)"
         root.addView(stageServer)
 
         root.addView(label("Stage token, optional"))
@@ -123,7 +123,7 @@ class SettingsActivity : Activity() {
             prefs.edit()
                 .putString("server", base)
                 .putString("token", token.text.toString().trim())
-                .putString("stage_server", stageServer.text.toString().trim())
+                .putString("stage_server", DiagUploader.stageServer(stageServer.text.toString()))
                 .putString("stage_token", stageToken.text.toString().trim())
                 .putString("stage_mode", stageMode.text.toString().trim().lowercase().ifBlank { "clean" })
                 .putBoolean("transparent", transparent.isChecked)
@@ -171,7 +171,7 @@ class SettingsActivity : Activity() {
         sb.append(")\n")
         sb.append("android ").append(Build.VERSION.RELEASE).append(" ").append(Build.MODEL).append("\n")
         sb.append("server ").append(prefs.getString("server", "")).append("\n")
-        sb.append("stage_server ").append(prefs.getString("stage_server", "")).append("\n")
+        sb.append("stage_server ").append(DiagUploader.stageServer(prefs.getString("stage_server", ""))).append("\n")
         sb.append("stage_mode ").append(prefs.getString("stage_mode", "clean")).append("\n")
         sb.append("transparent ").append(prefs.getBoolean("transparent", false)).append("\n")
         sb.append("stage_token ").append(if ((prefs.getString("stage_token", "") ?: "").isBlank()) "blank" else "set").append("\n")
