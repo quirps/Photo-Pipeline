@@ -17,16 +17,22 @@ object DiagUploader {
 
     fun stageServer(raw: String?): String {
         val value = (raw ?: "").trim().trimEnd('/')
-        if (value.isEmpty()) return DEFAULT_STAGE_SERVER
-        val host = try {
-            java.net.URI(if (value.contains("://")) value else "http://$value").host ?: ""
+        val host: String
+        val port: Int
+        try {
+            val uri = java.net.URI(if (value.contains("://")) value else "http://$value")
+            host = uri.host ?: ""
+            port = if (uri.port > 0) uri.port else 80
         } catch (_: Exception) {
-            ""
+            return DEFAULT_STAGE_SERVER
         }
-        val octets = host.split('.')
+        val parts = host.split('.')
         val tailscale = host.endsWith(".ts.net") ||
-            (octets.size == 4 && octets[0] == "100" && (octets[1].toIntOrNull() ?: -1) in 64..127)
-        return if (tailscale) value else DEFAULT_STAGE_SERVER
+            (parts.size == 4 && parts[0] == "100" && (parts[1].toIntOrNull() ?: -1) in 64..127)
+        // The stage service is the home rembg service on :8789. A stale port such
+        // as :8790 (the bgremover UI, which has no /stage) must never be used, so
+        // only keep a Tailscale host that actually points at :8789.
+        return if (tailscale && port == 8789) "http://$host:8789" else DEFAULT_STAGE_SERVER
     }
 
     fun normalize(server: String): String = server.trim().trimEnd('/')
