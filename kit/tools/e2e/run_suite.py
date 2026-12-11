@@ -344,6 +344,43 @@ def brightness_tests(suite: Suite) -> None:
 
     suite.run("brightness", "paper lift measured with product contrast preserved", fn)
 
+    def render_hook():
+        import tempfile
+
+        from batch import render_to_dir
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "src.jpg"
+            size = 600
+            rng = np.random.default_rng(3)
+            image = np.clip(
+                np.full((size, size, 3), 200, np.float32) + rng.normal(0, 4, (size, size, 3)),
+                0,
+                255,
+            ).astype(np.uint8)
+            cv2.rectangle(image, (200, 160), (400, 440), (70, 110, 190), -1)
+            cv2.imwrite(str(source), image)
+            out = render_to_dir(
+                source,
+                root / "out",
+                mode="light",
+                glass=False,
+                fast=True,
+                barcode="BRIGHT1",
+                frame_id="0001",
+                stage_id="BRIGHT1-0001",
+            )
+            metrics = out["stage"]["metrics"]
+            for key in ("background_l", "product_l", "product_contrast", "highlight_clip_fraction"):
+                assert key in metrics, f"{key} missing from stage metrics"
+            assert metrics["product_contrast"] > 40, metrics
+            return "pass", json.dumps({k: metrics.get(k) for k in
+                                       ("background_l", "product_l", "product_contrast",
+                                        "highlight_clip_fraction")})
+
+    suite.run("brightness", "render_to_dir emits brightness metrics", render_hook)
+
 
 # ---------------------------------------------------------------------------
 # 3/4. live server + headless browser
