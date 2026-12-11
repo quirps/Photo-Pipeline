@@ -1,0 +1,338 @@
+{
+  "stamp": "20261210-162015",
+  "started": "2026-12-10T16:20:15-08:00",
+  "duration": 12.333865,
+  "counts": {
+    "pass": 39,
+    "fail": 0,
+    "warn": 0,
+    "skip": 1
+  },
+  "rows": [
+    {
+      "section": "evals",
+      "name": "clean requested but produced light -> block",
+      "status": "pass",
+      "detail": "verdict=block score=10 codes=['background-bright', 'fallback', 'mask-too-large']",
+      "ms": 0.1,
+      "images": []
+    },
+    {
+      "section": "evals",
+      "name": "auto fell back to light -> warn",
+      "status": "pass",
+      "detail": "verdict=warn score=88 codes=['background-bright', 'fallback-auto']",
+      "ms": 0.0,
+      "images": []
+    },
+    {
+      "section": "evals",
+      "name": "mask covers whole frame -> block",
+      "status": "pass",
+      "detail": "verdict=block score=55 codes=['background-bright', 'mask-too-large']",
+      "ms": 0.0,
+      "images": []
+    },
+    {
+      "section": "evals",
+      "name": "mask covers almost nothing -> block",
+      "status": "pass",
+      "detail": "verdict=block score=55 codes=['background-bright', 'mask-too-small']",
+      "ms": 0.0,
+      "images": []
+    },
+    {
+      "section": "evals",
+      "name": "low coverage + heavy rewrite -> warn",
+      "status": "pass",
+      "detail": "verdict=warn score=88 codes=['background-bright', 'mask-likely-missed']",
+      "ms": 0.0,
+      "images": []
+    },
+    {
+      "section": "evals",
+      "name": "product pixels changed -> block",
+      "status": "pass",
+      "detail": "verdict=block score=55 codes=['background-bright', 'product-changed']",
+      "ms": 0.0,
+      "images": []
+    },
+    {
+      "section": "evals",
+      "name": "rule gate rejected -> block",
+      "status": "pass",
+      "detail": "verdict=block score=55 codes=['background-bright', 'rule']",
+      "ms": 0.0,
+      "images": []
+    },
+    {
+      "section": "evals",
+      "name": "hard gate failed -> block",
+      "status": "pass",
+      "detail": "verdict=block score=55 codes=['background-bright', 'hard-gate']",
+      "ms": 0.0,
+      "images": []
+    },
+    {
+      "section": "evals",
+      "name": "transparent item cut out -> block",
+      "status": "pass",
+      "detail": "verdict=block score=55 codes=['background-bright', 'transparent-cutout']",
+      "ms": 0.0,
+      "images": []
+    },
+    {
+      "section": "evals",
+      "name": "transparent item healed -> ok",
+      "status": "pass",
+      "detail": "verdict=ok score=100 codes=['background-bright', 'transparent']",
+      "ms": 0.0,
+      "images": []
+    },
+    {
+      "section": "evals",
+      "name": "glass part -> warn",
+      "status": "pass",
+      "detail": "verdict=warn score=88 codes=['background-bright', 'glass']",
+      "ms": 0.0,
+      "images": []
+    },
+    {
+      "section": "evals",
+      "name": "superseded shot -> warn",
+      "status": "pass",
+      "detail": "verdict=warn score=88 codes=['background-bright', 'superseded']",
+      "ms": 0.0,
+      "images": []
+    },
+    {
+      "section": "evals",
+      "name": "use original overrides a bad wash -> ok",
+      "status": "pass",
+      "detail": "verdict=ok score=100 codes=['original']",
+      "ms": 0.0,
+      "images": []
+    },
+    {
+      "section": "evals",
+      "name": "dark paper with headroom -> can lighten",
+      "status": "pass",
+      "detail": "verdict=ok score=100 codes=['can-lighten']",
+      "ms": 0.0,
+      "images": []
+    },
+    {
+      "section": "evals",
+      "name": "bright background, low contrast -> block",
+      "status": "pass",
+      "detail": "verdict=block score=55 codes=['background-bright', 'low-contrast']",
+      "ms": 0.0,
+      "images": []
+    },
+    {
+      "section": "evals",
+      "name": "transparent uses a higher contrast floor -> block",
+      "status": "pass",
+      "detail": "verdict=block score=10 codes=['background-bright', 'low-contrast', 'transparent-cutout']",
+      "ms": 0.0,
+      "images": []
+    },
+    {
+      "section": "evals",
+      "name": "highlight clipping -> block",
+      "status": "pass",
+      "detail": "verdict=block score=55 codes=['background-bright', 'highlight-clipping']",
+      "ms": 0.1,
+      "images": []
+    },
+    {
+      "section": "evals",
+      "name": "handled brightness, whiteness headroom -> can lighten",
+      "status": "pass",
+      "detail": "verdict=ok score=100 codes=['can-lighten']",
+      "ms": 0.0,
+      "images": []
+    },
+    {
+      "section": "brightness",
+      "name": "paper lift measured with product contrast preserved",
+      "status": "pass",
+      "detail": "{\"background_l\": 237.0, \"product_l\": 111.0, \"product_contrast\": 126.0, \"highlight_clip_fraction\": 0.0}",
+      "ms": 73.6,
+      "images": []
+    },
+    {
+      "section": "live",
+      "name": "GET /health",
+      "status": "pass",
+      "detail": "{\"ok\":true,\"threshold\":100.0,\"count\":0,\"version\":\"0.3.0\"}",
+      "ms": 8.2,
+      "images": []
+    },
+    {
+      "section": "live",
+      "name": "POST /upload (valid) returns frame + quality",
+      "status": "pass",
+      "detail": "{\"barcode\": \"TEST0001\", \"frameId\": \"0001\", \"stageId\": \"TEST0001-fb7ecebc-0001\", \"stageStatus\": \"queued\", \"quality\": {\"sharpness\": 544.71, \"verdict\": \"keep\", \"threshold\": 100.0}}",
+      "ms": 664.6,
+      "images": []
+    },
+    {
+      "section": "live",
+      "name": "POST /upload (corrupt) rejected 422",
+      "status": "pass",
+      "detail": "corrupt image rejected with 422",
+      "ms": 50.0,
+      "images": []
+    },
+    {
+      "section": "live",
+      "name": "GET /api/checkpoints records upload",
+      "status": "pass",
+      "detail": "1 checkpoint(s), includes upload.received",
+      "ms": 16.4,
+      "images": []
+    },
+    {
+      "section": "live",
+      "name": "POST stage-done accepts finished artifacts",
+      "status": "pass",
+      "detail": "frame marked done with fabricated artifacts",
+      "ms": 42.4,
+      "images": []
+    },
+    {
+      "section": "live",
+      "name": "GET /api/publish/plan is ready with eval + brightness",
+      "status": "pass",
+      "detail": "{\"ready\": true, \"selected\": [\"0001\"], \"brightnessTarget\": 238.0}",
+      "ms": 27.7,
+      "images": []
+    },
+    {
+      "section": "live",
+      "name": "POST published records revision 1",
+      "status": "pass",
+      "detail": "{\"publishedRev\": 1, \"publishedFrameIds\": [\"0001\"]}",
+      "ms": 43.4,
+      "images": []
+    },
+    {
+      "section": "live",
+      "name": "POST published is idempotent; board clean",
+      "status": "pass",
+      "detail": "repeat publish is a no-op; board is clean",
+      "ms": 27.2,
+      "images": []
+    },
+    {
+      "section": "live",
+      "name": "transparent item blocks a cut-out",
+      "status": "pass",
+      "detail": "transparent cut-out blocked, then cleared",
+      "ms": 95.9,
+      "images": []
+    },
+    {
+      "section": "live",
+      "name": "use-original is publishable",
+      "status": "pass",
+      "detail": "use-original clears the gate",
+      "ms": 89.5,
+      "images": []
+    },
+    {
+      "section": "live",
+      "name": "POST decision approved",
+      "status": "pass",
+      "detail": "approved after stage done + rule pass",
+      "ms": 39.5,
+      "images": []
+    },
+    {
+      "section": "live",
+      "name": "sessions: idempotent snapshot, shrink refused",
+      "status": "pass",
+      "detail": "create + idempotent snapshot + shrink refused",
+      "ms": 130.4,
+      "images": []
+    },
+    {
+      "section": "live",
+      "name": "retake carries message + brush hints",
+      "status": "pass",
+      "detail": "message + hints stored and checkpointed",
+      "ms": 75.0,
+      "images": []
+    },
+    {
+      "section": "live",
+      "name": "failure paths return correct codes",
+      "status": "pass",
+      "detail": "missing frame 404; empty publish 422",
+      "ms": 55.7,
+      "images": []
+    },
+    {
+      "section": "browser",
+      "name": "GET /",
+      "status": "pass",
+      "detail": "/ -> 200 (30392 bytes)",
+      "ms": 171.9,
+      "images": []
+    },
+    {
+      "section": "browser",
+      "name": "GET /review",
+      "status": "pass",
+      "detail": "/review -> 200 (75461 bytes)",
+      "ms": 171.6,
+      "images": []
+    },
+    {
+      "section": "browser",
+      "name": "GET /verify",
+      "status": "pass",
+      "detail": "/verify -> 200 (31057 bytes)",
+      "ms": 100.2,
+      "images": []
+    },
+    {
+      "section": "browser",
+      "name": "GET /status",
+      "status": "pass",
+      "detail": "/status -> 200 (15427 bytes)",
+      "ms": 19.7,
+      "images": []
+    },
+    {
+      "section": "browser",
+      "name": "status page renders items + checkpoint log",
+      "status": "pass",
+      "detail": "Status DOM rendered with item + log (19947 chars)",
+      "ms": 2762.0,
+      "images": []
+    },
+    {
+      "section": "browser",
+      "name": "status screenshot captured",
+      "status": "pass",
+      "detail": "screenshot 54731 bytes",
+      "ms": 2510.5,
+      "images": [
+        {
+          "path": "img/status.png",
+          "caption": "Headless Chrome: live Status page"
+        }
+      ]
+    },
+    {
+      "section": "spot",
+      "name": "spot retake heal removes blemish, keeps product",
+      "status": "skip",
+      "detail": "--skip-slow set",
+      "ms": null,
+      "images": []
+    }
+  ]
+}

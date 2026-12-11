@@ -1481,6 +1481,10 @@ def import_stage_done(
             "hardGate": hard,
             "objectMaskCoverage": metrics.get("object_mask_coverage"),
             "changedFraction": metrics.get("changed_fraction"),
+            "backgroundL": metrics.get("background_l"),
+            "productL": metrics.get("product_l"),
+            "productContrast": metrics.get("product_contrast"),
+            "highlightClip": metrics.get("highlight_clip_fraction"),
             "stageMs": stage.get("stageMs"),
         },
     )

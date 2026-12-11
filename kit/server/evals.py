@@ -32,6 +32,121 @@ def _num(value: Any) -> float | None:
         return None
 
 
+def _brightness(
+    metrics: dict[str, Any], *, glass: bool, transparent: bool, mode: str
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """Lightness/contrast layers: whitest possible paper without losing the item.
+
+    Background L is measured from the paper border, product L from the product
+    mask, so ``contrast`` is how separated the item is from the paper. The
+    recommended target is lower for glass, transparent and white-on-white items,
+    because lifting the paper eats their contrast first.
+    """
+    checks: list[dict[str, Any]] = []
+    background = _num(metrics.get("background_l"))
+    if background is None:
+        background = _num(metrics.get("background_p90"))
+    if background is None:
+        background = _num(metrics.get("background_level"))
+    product = _num(metrics.get("product_l"))
+    contrast = _num(metrics.get("product_contrast"))
+    clip = _num(metrics.get("highlight_clip_fraction"))
+    if contrast is None and background is not None and product is not None:
+        contrast = abs(background - product)
+    if contrast is not None and product is not None and background is not None:
+        if abs(background - product) > contrast:
+            contrast = abs(background - product)
+
+    light_product = bool(transparent) or bool(
+        product is not None and product >= 200.0 and (contrast or 0.0) < 35.0
+    )
+    if transparent:
+        target, min_contrast = 224.0, 36.0
+    elif glass:
+        target, min_contrast = 230.0, 30.0
+    elif light_product:
+        target, min_contrast = 226.0, 30.0
+    else:
+        target, min_contrast = 238.0, 24.0
+
+    headroom = max(0.0, target - background) if background is not None else 0.0
+    can_lighten = headroom > 4.0
+
+    if background is None:
+        checks.append(
+            {
+                "level": "info",
+                "code": "brightness-unmeasured",
+                "detail": "No background lightness metric yet; re-stage to measure it.",
+            }
+        )
+    else:
+        detail = f"Paper L {background:.0f}, target {target:.0f}"
+        if product is not None:
+            detail += f", product L {product:.0f}"
+        if contrast is not None:
+            detail += f", contrast {contrast:.0f} (floor {min_contrast:.0f})"
+        if background >= target - 3.0:
+            checks.append({"level": "ok", "code": "background-bright", "detail": detail + "."})
+        elif can_lighten:
+            if contrast is not None and contrast - headroom < min_contrast:
+                checks.append(
+                    {
+                        "level": "warn",
+                        "code": "lighten-would-remove-contrast",
+                        "detail": detail
+                        + f"; lifting by {headroom:.0f} would leave only {contrast - headroom:.0f}.",
+                    }
+                )
+            else:
+                checks.append(
+                    {
+                        "level": "info",
+                        "code": "can-lighten",
+                        "detail": detail + f"; can lift ~{headroom:.0f} and still keep {min_contrast:.0f}+.",
+                    }
+                )
+        else:
+            checks.append(
+                {
+                    "level": "info",
+                    "code": "brightness-headroom-small",
+                    "detail": detail + "; little safe headroom.",
+                }
+            )
+
+    if clip is not None and clip > 0.015:
+        checks.append(
+            {
+                "level": "block",
+                "code": "highlight-clipping",
+                "detail": f"{clip * 100:.1f}% of the product is clipped at pure white.",
+            }
+        )
+    if contrast is not None and contrast < min_contrast:
+        checks.append(
+            {
+                "level": "block",
+                "code": "low-contrast",
+                "detail": f"Product/paper contrast {contrast:.0f} is below the {min_contrast:.0f} floor for this item type.",
+            }
+        )
+
+    summary = {
+        "backgroundL": background,
+        "productL": product,
+        "contrast": contrast,
+        "highlightClip": clip,
+        "target": target,
+        "minContrast": min_contrast,
+        "headroom": round(headroom, 1),
+        "canLighten": can_lighten,
+        "lightProduct": light_product,
+        "mode": mode,
+    }
+    return checks, summary
+
+
 def evaluate_frame(
     stage: dict[str, Any] | None,
     *,
@@ -63,6 +178,7 @@ def evaluate_frame(
             "recommendation": "original",
             "mode": mode,
             "requestedMode": requested,
+            "brightness": None,
         }
 
     coverage = _num(metrics.get("object_mask_coverage"))
@@ -123,6 +239,11 @@ def evaluate_frame(
     if superseded:
         add("warn", "superseded", "A newer near-identical shot supersedes this frame.")
 
+    brightness_checks, brightness_summary = _brightness(
+        metrics, glass=glass, transparent=transparent, mode=mode
+    )
+    checks.extend(brightness_checks)
+
     blocks = sum(1 for c in checks if c["level"] == "block")
     warns = sum(1 for c in checks if c["level"] == "warn")
     score = max(0, 100 - blocks * 45 - warns * 12)
@@ -142,6 +263,7 @@ def evaluate_frame(
         "recommendation": recommendation,
         "mode": mode,
         "requestedMode": requested,
+        "brightness": brightness_summary,
     }
 
 

@@ -633,6 +633,17 @@ def render_to_dir(
         or ""
     )
 
+    # Brightness/contrast measurement for the lightness eval: how white the paper
+    # ended up and how much contrast the product kept against it.
+    try:
+        from brightness import measure as measure_brightness
+
+        result.setdefault("metrics", {}).update(
+            measure_brightness(result.get("original"), result.get("cleaned"))
+        )
+    except Exception:  # noqa: BLE001 - measurement must never break staging
+        pass
+
     item_dir.mkdir(parents=True, exist_ok=True)
     write_started = time.perf_counter()
     write_stage_artifacts(item_dir, result, fast=artifact_fast)
@@ -948,6 +959,10 @@ class StageQueue:
                 "changedFraction": metrics.get("changed_fraction"),
                 "productDeltaMax": metrics.get("product_delta_max"),
                 "backgroundP90": metrics.get("background_p90"),
+                "backgroundL": metrics.get("background_l"),
+                "productL": metrics.get("product_l"),
+                "productContrast": metrics.get("product_contrast"),
+                "highlightClip": metrics.get("highlight_clip_fraction"),
                 "timings": data.get("timings"),
             },
         )
