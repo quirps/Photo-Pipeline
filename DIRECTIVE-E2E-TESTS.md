@@ -110,3 +110,30 @@ Concurrency / safety
   the emulator + headless-browser drivers alongside it.
 - The emulator + APK build run on the home PC (this PC has no Android SDK); the
   headless-browser + server E2E runs anywhere.
+
+## Implementation status (home PC, 2026-12-11)
+
+Single entrypoint: `python kit\tools\e2e\run_full.py` (also `kit\tools\run-tests.ps1 -Full`).
+It spawns the real main FastAPI server + real `stage_service.py` (rembg) + a fake stage
+backend in isolated temp roots, drives the phone two-hop relay over real HTTP, and
+covers: relay done + artifacts + trace + training snapshot; real rembg modes
+(wash/clean/heal/light/glass/transparent); stage-down raw fallback; guards
+(corrupt/RAW/blank + disable env); idempotent retry; tokens (upload + stage 401);
+update APK GET/HEAD + aapt version; board scoping; concurrency; headless page 200s;
+and the **Android emulator** (AVD boots, installs the built `capture-app.apk`,
+launches, screenshots).
+
+Latest run: **18 pass / 0 fail / 2 skip**. Writes
+`reports/full-latest/{results.json,junit.xml,emulator.png}` plus `main.log`,
+`alt.log`, `stage-service.log`, `work/data/items.json`, `work/data/trace.jsonl`
+and `work/cleanup/`.
+
+Host-limited skips on this box (install/enable to close):
+- Headless Chrome `--dump-dom` hangs on this host (never exits) → skipped.
+- Playwright is not installed → the browser page-drive case is skipped;
+  enable with `pip install playwright` then `playwright install chromium`.
+
+Still outstanding for full directive coverage: drive `/stage`, `/review`, `/verify`
+with Playwright and load the unpacked MV3 extension into a persistent Chromium
+context against a mocked company Bulk-Imaging page (scan, session snapshot, inject,
+relay/publish, notification feedback).
