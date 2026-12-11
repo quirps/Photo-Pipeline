@@ -38,6 +38,7 @@ Git repo: `origin` = https://github.com/quirps/Photo-Pipeline.git, branch `main`
 
 - Remote: `origin` → https://github.com/quirps/Photo-Pipeline.git (branch `main`).
 - **Push after every commit** (`git push origin main`). Never leave commits unpushed; every agent must follow this.
+- **Pull at the start of every prompt** (`git pull --ff-only origin main`) so work starts from the latest pushed tree.
 - Only `kit/` sources and docs are tracked. `/server`, `/extension`, `/tools`, `/venv`, `data/`, `storage/`, `cleanup/`, `chrome/`, `backups/`, logs, `*.onnx` and `*.exe` are gitignored runtime/media.
 
 ## Read this first
