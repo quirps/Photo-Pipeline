@@ -91,7 +91,15 @@ def _first_picture(obj: Any) -> str:
 
 def _collect_item_dicts(obj: Any, out: list[dict[str, Any]]) -> None:
     if isinstance(obj, dict):
-        if _find_key(obj, {"itemid"}) not in (None, "", 0, "0"):
+        # Only a dict that *directly* carries an item id is an item. Using the
+        # recursive ``_find_key`` here made every ancestor wrapper dict qualify
+        # too, duplicating the result list and making the "exact match" search
+        # see phantom candidates.
+        direct = any(
+            str(key).lower() in {"itemid"} and value not in (None, "", 0, "0")
+            for key, value in obj.items()
+        )
+        if direct:
             out.append(obj)
         for value in obj.values():
             _collect_item_dicts(value, out)
@@ -162,7 +170,16 @@ def resolve_part(part_no: str, cookie: str, origin: str) -> dict[str, Any]:
             chosen = entry
             break
     if chosen is None and entries:
-        chosen = entries[0]
+        # No exact part-number match. Only trust the search when it is
+        # unambiguous (a single candidate); otherwise attaching the first hit
+        # could give this item another part's title/reference photo.
+        if len(entries) == 1:
+            chosen = entries[0]
+        else:
+            raise StationFetchError(
+                f"no exact station match for {part} ({len(entries)} candidates); "
+                "refusing to attach an ambiguous part"
+            )
 
     item_id = _find_key(chosen, {"itemid"}) if chosen else None
     title = _text(_pick(chosen, "Title", "ShortDescription", "Description")) if chosen else ""

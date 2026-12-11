@@ -1607,6 +1607,24 @@ def lightness_stage(
     diff_gray = cv2.cvtColor(cv2.absdiff(image, final), cv2.COLOR_BGR2GRAY)
     after_mean = float(blended.mean())
     after_std = float(blended.std())
+    # Estimate how much the *subject* moved. The light pass has no segmentation,
+    # so use the background-likeness weight already computed: low weight = likely
+    # product. Measured over an eroded core so feathered edges are not counted.
+    # Reported separately (subject_delta_*) so it is visible without changing the
+    # product_delta_* hard gate, which needs a real mask (audit item B4).
+    subject = (weight < 0.5).astype(np.uint8) * 255
+    subject_cov = 0.0
+    subject_mean = 0.0
+    subject_max = 0
+    if subject.any():
+        edge = max(3, int(min(height, width) * 0.01))
+        core = cv2.erode(subject, _ellipse(edge))
+        if core.any():
+            values = diff_gray[core > 0]
+            subject_cov = round(float(core.mean()), 6)
+            if values.size:
+                subject_mean = round(float(values.mean()), 3)
+                subject_max = int(values.max())
     metrics = {
         "width": int(width),
         "height": int(height),
@@ -1621,6 +1639,10 @@ def lightness_stage(
         "seam_delta": 0.0,
         "product_delta_mean": 0.0,
         "product_delta_max": 0,
+        "subject_delta_mean": subject_mean,
+        "subject_delta_max": subject_max,
+        "subject_coverage": subject_cov,
+        "subject_mask_source": "lightness-weight",
         "lasso_diff_pixels": 0,
         "lasso_diff_fraction": 0.0,
         "lasso_diff_level": "low",

@@ -43,6 +43,8 @@
   .count { font-size:11.5px; color:var(--muted); margin-left:auto; }
   .count b { color:var(--text); }
   .frames { display:flex; flex-wrap:wrap; gap:8px; padding:12px; min-height:40px; }
+  .errors { margin:0 12px 10px; padding:8px 10px; border-radius:8px; border:1px solid #7f1d1d; background:rgba(127,29,29,.18); color:#fecaca; font:600 11.5px/1.4 system-ui; }
+  .errors .etitle { display:block; font-weight:800; color:#fca5a5; margin-bottom:2px; }
   .frame { position:relative; width:118px; height:118px; padding:0; border-radius:10px; overflow:hidden; border:2px solid #33415c; background:#0b0d10; }
   .frame img { width:100%; height:100%; object-fit:cover; display:block; }
   .frame.selected { border-color:var(--ok); box-shadow:0 0 0 2px rgba(52,211,153,.2); }
@@ -561,6 +563,21 @@ function renderPart(part) {
   frames.className = "frames";
   part.frames.forEach((frame) => frames.appendChild(frameEl(part, frame)));
   el.appendChild(frames);
+
+  if (part.errorCount) {
+    const errors = document.createElement("div");
+    errors.className = "errors";
+    const title = document.createElement("span");
+    title.className = "etitle";
+    title.textContent = part.errorCount + " photo(s) failed to stage";
+    errors.appendChild(title);
+    (part.errors || []).forEach((entry) => {
+      const line = document.createElement("div");
+      line.textContent = (entry.frameId || "?") + ": " + (entry.error || "unknown error");
+      errors.appendChild(line);
+    });
+    el.appendChild(errors);
+  }
 
   const actions = document.createElement("div");
   actions.className = "actions";

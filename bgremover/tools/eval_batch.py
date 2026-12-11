@@ -135,7 +135,8 @@ def eval_item(item_dir: Path) -> dict:
                 shadow_frac = float(residual.sum()) / max(1, int(outside.sum()))
 
     identity_pass = (
-        identity["id_max"] <= 10
+        identity["id_pixels"] > 0
+        and identity["id_max"] <= 10
         and identity["id_mae"] <= 2.0
         and identity["id_frac_gt8"] <= 0.002
     )

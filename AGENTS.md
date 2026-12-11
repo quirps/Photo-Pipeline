@@ -144,7 +144,12 @@ python -m venv .venv
 
 Note the naming mismatch: source/dev uses `.venv`; the installed tree uses `venv`. `tools\play.ps1` and `tools\setup-windows.ps1` assume `.venv` and hard-code a `C:\Users\Joe\...` launcher/auth path — do not trust those paths here.
 
-**Tests:** `tools\smoke_test.py`, `tools\test_api.py`, `tools\test_judge.py` (run with the venv Python).
+**Tests:** run the whole suite with `powershell -ExecutionPolicy Bypass -File kit\tools\run-tests.ps1` (or individually with the venv Python). It runs:
+- `python -m pytest kit\tests -q` — the main regression suite (pytest; needs `pytest` + `httpx`; `kit\pytest.ini` sets `testpaths=tests`). Covers API/pages, invariants I1-I11, staging modes/fallbacks, image engine, sessions, curation, learning, partmeta, concurrency, admin rescue, and the bgremover identity gate (`kit\tests\test_eval_identity.py`).
+- `kit\tools\test_pipeline_e2e.py` (contract emulation, ~120 checks), `test_fixes.py`, `test_api.py`, `smoke_test.py`, `test_stage_service.py`.
+- `node kit\extension\tests\pp-logic.test.js` — pure relay/push decisions.
+
+The pytest suite isolates into throwaway `PIPELINE_DATA_ROOT/STORAGE/CLEANUP_ROOT` temp dirs and forces `PIPELINE_STAGE_EXTERNAL=1`, so it never runs rembg or touches live data. Staging tests drive `batch.render_to_dir` with a monkeypatched `stage._rembg_mask`.
 
 **URLs:** `/` = Batch Imaging, `/mobile` = phone intake PWA, `/review` = cockpit, `/review-classic`, `/verify`, `/app` = APK download, `/health`, `/api/info`.
 
@@ -206,6 +211,7 @@ This PC is too slow to run the CPU-heavy rembg wash inline, and it has no Tailsc
 - `POST /upload` — multipart `file`, optional form `barcode`; also `X-Pipeline-Token`, `X-Pipeline-Barcode`
 - `GET /api/photos` — raw uploads with sharpness/focus
 - `GET /api/items`, `GET /api/items/{barcode}`
+- `GET /api/items/{barcode}/audit` — per-frame invariants I1-I4 (artifacts, raw, shared stage id, product delta) + `problems`; the one-call version of the sweep
 - `POST /api/items/active` (`{"barcode": ...}`), `POST /api/items/active/clear`
 - `POST /api/items/{barcode}/frames/{frame_id}/decision` (`{"decision":"approved|rejected|held","note":...}`)
 - `POST /api/items/{barcode}/frames/{frame_id}/restage`

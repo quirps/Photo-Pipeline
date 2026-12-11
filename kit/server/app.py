@@ -826,12 +826,23 @@ async def upload(
                 handle.write(chunk)
     media_path = original_path or path
     save_ms = round((time.perf_counter() - started) * 1000, 1)
+    # Record where the attribution came from (sweep runbook #6): an explicit
+    # form/header barcode, the operator's active scan, or none at all.
+    if normalize_barcode(barcode):
+        barcode_source = "form"
+    elif normalize_barcode(x_pipeline_barcode):
+        barcode_source = "header"
+    elif not prestaged and STORE.active():
+        barcode_source = "active"
+    else:
+        barcode_source = "none"
     LOG.log(
         "upload",
         "saved",
         prestaged=bool(prestaged),
         upload_id=upload_key or None,
         barcode=requested_barcode or None,
+        barcodeSource=barcode_source,
         size=media_path.stat().st_size if media_path.exists() else None,
     )
     # Validate the photo decodes BEFORE creating any frame. On the fast path a
@@ -884,6 +895,7 @@ async def upload(
             "prestaged": bool(prestaged),
             "stageStatus": result.get("stageStatus"),
             "upload_id": upload_key or None,
+            "barcodeSource": barcode_source,
             "home": stage_info,
         }
     )
@@ -927,6 +939,7 @@ async def upload(
     result["timings"] = timings
     result["reqId"] = pipelog.get_req_id()
     result["duplicate"] = False
+    result["barcodeSource"] = barcode_source
     return JSONResponse(result)
 
 
@@ -1965,6 +1978,96 @@ def item_frames(barcode: str):
     }
 
 
+@app.get("/api/items/{barcode}/audit")
+def item_audit(barcode: str):
+    """Per-frame invariant audit (I1-I4) in one call (sweep runbook task 5)."""
+    import cv2
+
+    from stage import PRODUCT_DELTA_MAX
+
+    data = STORE.get(barcode)
+    if data is None:
+        return JSONResponse({"error": "not found"}, status_code=404)
+
+    # I1: stage ids must be unique across the whole store.
+    shared: dict[str, list[str]] = {}
+    for other_bc, other in (STORE.snapshot().get("items") or {}).items():
+        for other_frame in other.get("frames", []):
+            sid = str((other_frame.get("stage") or {}).get("id") or "")
+            if sid:
+                shared.setdefault(sid, []).append(f"{other_bc}/{other_frame.get('frameId')}")
+
+    problems: list[dict[str, Any]] = []
+    frames: list[dict[str, Any]] = []
+    for frame in data.get("frames", []):
+        stage = frame.get("stage") or {}
+        sid = str(stage.get("id") or "")
+        status = str(stage.get("status") or "")
+        issues: list[str] = []
+
+        # I2: done => the three deliverables exist.
+        artifacts: dict[str, bool] = {}
+        product_delta = None
+        if status == "done":
+            directory = (CLEANUP_ROOT / sid).resolve()
+            if directory.parent != CLEANUP_ROOT or not directory.is_dir():
+                issues.append("stage dir missing")
+            else:
+                for artifact in ("cleaned.png", "cleaned-preview.jpg", "result.json"):
+                    present = (directory / artifact).is_file()
+                    artifacts[artifact] = present
+                    if not present:
+                        issues.append(f"missing {artifact}")
+                result_path = directory / "result.json"
+                if result_path.is_file():
+                    try:
+                        result = json.loads(result_path.read_text(encoding="utf-8"))
+                        product_delta = (result.get("metrics") or {}).get("product_delta_max")
+                    except (OSError, ValueError):
+                        issues.append("result.json unreadable")
+
+        # I1: no two frames share a stage dir.
+        if sid and len(shared.get(sid, [])) > 1:
+            issues.append("shared stage id")
+
+        # I3: the raw original still exists.
+        raw = STORAGE / str(frame.get("name") or "")
+        raw_ok = bool(frame.get("name")) and raw.is_file()
+        if not raw_ok:
+            issues.append("raw missing")
+
+        # I4: the cleaned product matches this raw (use product_delta, not a
+        # whole-frame dHash which false-positives when only the background is
+        # washed; see audit item F1).
+        if product_delta is not None and int(product_delta) > PRODUCT_DELTA_MAX:
+            issues.append(f"product changed (delta_max={product_delta})")
+
+        frames.append(
+            {
+                "frameId": frame.get("frameId"),
+                "stageId": sid,
+                "status": status,
+                "decision": frame.get("decision"),
+                "artifacts": artifacts,
+                "rawExists": raw_ok,
+                "productDeltaMax": product_delta,
+                "ok": not issues,
+            }
+        )
+        problems.extend(
+            {"frameId": frame.get("frameId"), "problem": issue} for issue in issues
+        )
+
+    return {
+        "barcode": data.get("barcode"),
+        "ok": not problems,
+        "frameCount": len(frames),
+        "frames": frames,
+        "problems": problems,
+        "sharedStageIds": {sid: refs for sid, refs in shared.items() if len(refs) > 1},
+    }
+
+
 @app.post("/api/items/{barcode}/match-photo")
 def match_photo(barcode: str, payload: dict[str, Any] | None = Body(default=None)):
     import cv2
@@ -2877,6 +2980,17 @@ def stage_parts(session: str | None = None) -> dict[str, Any]:
                 repair = False
             frame_evals = [frame["eval"] for frame in frames if frame.get("eval")]
             eval_summary = summarise_evals(frame_evals)
+            # Failed frames never reach ``available`` (done only), so surface
+            # them explicitly or the operator just sees a lower count (D4).
+            errors = [
+                {
+                    "frameId": frame.get("frameId"),
+                    "stageId": (frame.get("stage") or {}).get("id"),
+                    "error": str((frame.get("stage") or {}).get("error") or ""),
+                }
+                for frame in item.get("frames", [])
+                if (frame.get("stage") or {}).get("status") == "error"
+            ]
             parts.append(
                 {
                     "barcode": barcode,
@@ -2892,6 +3006,8 @@ def stage_parts(session: str | None = None) -> dict[str, Any]:
                     "repair": repair,
                     "glass": bool(item.get("glass")),
                     "transparent": bool(item.get("transparent")),
+                    "errors": errors,
+                    "errorCount": len(errors),
                     "signature": signature,
                     "ready": eval_summary["ready"],
                     "evalSummary": eval_summary,
@@ -2907,6 +3023,15 @@ def stage_parts(session: str | None = None) -> dict[str, Any]:
             # On the main page but no staged photos yet (today only).
             matched |= keys
             curation = CURATION.get(barcode)
+            errors = [
+                {
+                    "frameId": frame.get("frameId"),
+                    "stageId": (frame.get("stage") or {}).get("id"),
+                    "error": str((frame.get("stage") or {}).get("error") or ""),
+                }
+                for frame in item.get("frames", [])
+                if (frame.get("stage") or {}).get("status") == "error"
+            ]
             parts.append(
                 {
                     "barcode": barcode,
@@ -2922,6 +3047,8 @@ def stage_parts(session: str | None = None) -> dict[str, Any]:
                     "missing": True,
                     "noItem": False,
                     "glass": bool(item.get("glass")),
+                    "errors": errors,
+                    "errorCount": len(errors),
                 }
             )
     # Session cards whose part has no local item at all (e.g. scanned only on the
@@ -2936,6 +3063,15 @@ def stage_parts(session: str | None = None) -> dict[str, Any]:
         if existing_item is not None and not _item_staged_today(existing_item, today):
             continue
         curation = CURATION.get(part)
+        errors = [
+            {
+                "frameId": frame.get("frameId"),
+                "stageId": (frame.get("stage") or {}).get("id"),
+                "error": str((frame.get("stage") or {}).get("error") or ""),
+            }
+            for frame in (existing_item.get("frames", []) if existing_item else [])
+            if (frame.get("stage") or {}).get("status") == "error"
+        ]
         parts.append(
             {
                 "barcode": part,
@@ -2951,6 +3087,8 @@ def stage_parts(session: str | None = None) -> dict[str, Any]:
                 "missing": True,
                 "noItem": True,
                 "glass": False,
+                "errors": errors,
+                "errorCount": len(errors),
             }
         )
         matched.add(key)
@@ -3085,6 +3223,18 @@ def stage_relayed(barcode: str, payload: dict[str, Any] | None = Body(default=No
             {"error": f"too many frames relayed ({len(ids)} > {MAX_PHOTOS})"},
             status_code=422,
         )
+    if not ids:
+        # A failed/partial attach must not clear/overwrite relay state by
+        # relaying nothing: leave it untouched so the operator still sees work
+        # to do (I8). Callers that only inspect the response still get [].
+        entry = CURATION.get(data["barcode"]) or {}
+        return {
+            "ok": True,
+            "relayed": False,
+            "relayedAt": entry.get("relayedAt"),
+            "relayedFrameIds": entry.get("relayedFrameIds") or [],
+            "note": "no staged frames matched; relay state unchanged",
+        }
     previous = CURATION.get(data["barcode"]) or {}
     before = list(previous.get("relayedFrameIds") or [])
     entry = CURATION.mark_relayed(data["barcode"], ids)
@@ -3097,7 +3247,7 @@ def stage_relayed(barcode: str, payload: dict[str, Any] | None = Body(default=No
             message=f"Relayed {len(ids)} frame(s) to the company page",
             data={"frameIds": ids},
         )
-    return {"ok": True, "relayedAt": entry.get("relayedAt"), "relayedFrameIds": entry.get("relayedFrameIds")}
+    return {"ok": True, "relayed": True, "relayedAt": entry.get("relayedAt"), "relayedFrameIds": entry.get("relayedFrameIds")}
 
 
 @app.post("/api/stage/{barcode}/published")
