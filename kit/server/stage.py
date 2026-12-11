@@ -98,6 +98,15 @@ HEAL_TEXTURE = float(os.environ.get("PIPELINE_HEAL_TEXTURE", "4"))
 # Thin dark features (hairs, faint scratches, lint) often have a small tone
 # deviation but a strong black-hat response, so they get their own detector.
 HEAL_LINE = float(os.environ.get("PIPELINE_HEAL_LINE", "5"))
+# The black-hat line detector also answers to sensor grain: on a noisy but
+# otherwise clean paper shot it can light up most of the frame, which merges
+# every real blemish into one giant, unclassifiable component. When more than
+# this fraction of the open paper trips the line test, the shot is grain-limited
+# and the detector is re-run on a lightly denoised copy so real defects stay
+# separated. Smooth paper keeps the raw, more sensitive response.
+HEAL_LINE_FLOOD_PCT = float(
+    os.environ.get("PIPELINE_HEAL_LINE_FLOOD_PCT", "0.05")
+)
 HEAL_MIN_DEFECT_AREA = int(os.environ.get("PIPELINE_HEAL_MIN_DEFECT_AREA", "6"))
 # Small anomalies (dust, hairs, specks, faint scratches) are cloned from nearby
 # real paper. Above this area they are treated as shadows/creases and filled with
@@ -110,6 +119,77 @@ HEAL_INPAINT_MAX_AREA = int(
 HEAL_FILL_MAX_PCT = float(os.environ.get("PIPELINE_HEAL_FILL_MAX_PCT", "12"))
 HEAL_INPAINT_RADIUS = max(
     1, int(os.environ.get("PIPELINE_HEAL_INPAINT_RADIUS", "5"))
+)
+# Only grow a remove seed to its whole object when the seed really differs from
+# the local paper/background. A mark on clean paper stays a patch; a dark bar or
+# a foreign object deviates and is grown to its visible mask.
+HEAL_OBJECT_MIN_DEV = float(
+    os.environ.get("PIPELINE_HEAL_OBJECT_MIN_DEV", "12")
+)
+# When a remove stroke crosses the product mask, reassess each removed pixel.
+# A neutral pixel whose lightness is near the paper field is background showing
+# through a mask gap (for example between two legs): conform it to the paper
+# backdrop instead of cloning garment texture into it. A saturated or much
+# darker pixel is the object crossing real product, so continue the garment.
+HEAL_OVER_BG_MAX_CHROMA = float(
+    os.environ.get("PIPELINE_HEAL_OVER_BG_MAX_CHROMA", "24")
+)
+HEAL_OVER_BG_MAX_DROP = float(
+    os.environ.get("PIPELINE_HEAL_OVER_BG_MAX_DROP", "60")
+)
+# Low-contrast subject rescue. White/clear products on a pale backdrop are often
+# under-segmented (only shadows/edges caught) and then painted over by the
+# background fill. A foreground candidate is built from a border-sampled
+# background reference plus strong edges; it is closed and hole-filled so an
+# edge/shadow ring around a white body becomes a solid blob. Only large,
+# border-touching components that reach deep into the frame (mostly inside, so
+# keep them) or, when the mask is small, a large central component are added.
+# Add-only: it never removes product protection.
+SUBJECT_GUARD = os.environ.get("PIPELINE_SUBJECT_GUARD", "1") != "0"
+SUBJECT_GUARD_DEV = float(os.environ.get("PIPELINE_SUBJECT_GUARD_DEV", "14"))
+SUBJECT_GUARD_CENTER = float(
+    os.environ.get("PIPELINE_SUBJECT_GUARD_CENTER", "0.62")
+)
+SUBJECT_GUARD_MIN_PCT = float(
+    os.environ.get("PIPELINE_SUBJECT_GUARD_MIN_PCT", "0.02")
+)
+SUBJECT_GUARD_MAX_PCT = float(
+    os.environ.get("PIPELINE_SUBJECT_GUARD_MAX_PCT", "0.55")
+)
+SUBJECT_GUARD_BORDER_PCT = float(
+    os.environ.get("PIPELINE_SUBJECT_GUARD_BORDER_PCT", "0.015")
+)
+SUBJECT_GUARD_DEPTH_PCT = float(
+    os.environ.get("PIPELINE_SUBJECT_GUARD_DEPTH_PCT", "0.12")
+)
+SUBJECT_GUARD_LOW_COVERAGE = float(
+    os.environ.get("PIPELINE_SUBJECT_GUARD_LOW_COVERAGE", "0.12")
+)
+# The segmenter can mistake a small, isolated paper blemish (a dark ink blob, a
+# dust clump, a speck of debris) for a second product and keep it alive. If such
+# an island is small, compact, clearly darker than the paper and well separated
+# from the main product, heal drops it from the product mask so it is repaired
+# like any other defect instead of being frozen in. A real detached product part
+# is usually larger, coloured, elongated or close to the body, so it stays.
+HEAL_DEBRIS_ENABLED = os.environ.get("PIPELINE_HEAL_DEBRIS", "1") != "0"
+HEAL_DEBRIS_MAX_PCT = float(
+    os.environ.get("PIPELINE_HEAL_DEBRIS_MAX_PCT", "0.02")
+)
+HEAL_DEBRIS_MAX_REL = float(
+    os.environ.get("PIPELINE_HEAL_DEBRIS_MAX_REL", "0.25")
+)
+HEAL_DEBRIS_GAP_PCT = float(
+    os.environ.get("PIPELINE_HEAL_DEBRIS_GAP_PCT", "1.5")
+)
+HEAL_DEBRIS_DARK = float(os.environ.get("PIPELINE_HEAL_DEBRIS_DARK", "40"))
+HEAL_DEBRIS_MAX_CHROMA = float(
+    os.environ.get("PIPELINE_HEAL_DEBRIS_MAX_CHROMA", "14")
+)
+HEAL_DEBRIS_MIN_FILL = float(
+    os.environ.get("PIPELINE_HEAL_DEBRIS_MIN_FILL", "0.45")
+)
+HEAL_DEBRIS_MAX_ASPECT = float(
+    os.environ.get("PIPELINE_HEAL_DEBRIS_MAX_ASPECT", "2.5")
 )
 HEAL_MARGIN_PCT = float(os.environ.get("PIPELINE_HEAL_MARGIN_PCT", "0.4"))
 HEAL_BAND_PCT = float(os.environ.get("PIPELINE_HEAL_BAND_PCT", "0.8"))
@@ -2123,6 +2203,8 @@ def wash_stage(
     if not glass and WASH_PROPS_ENABLED:
         mask, remove = _wash_prop_region(image, mask, field_l)
         coverage = float((mask > 0).mean())
+    mask, _subject_info = _subject_keep_guard(image, mask)
+    coverage = float((mask > 0).mean())
 
     exclude = None
     if remove.any():
@@ -2368,6 +2450,19 @@ def _heal_defect_masks(
             gray.astype(np.uint8), cv2.MORPH_BLACKHAT, kernel
         ).astype(np.float32)
         line = np.maximum(line, blackhat)
+    outside_product = product_keep == 0
+    if (
+        outside_product.any()
+        and float((line[outside_product] >= HEAL_LINE).mean())
+        > HEAL_LINE_FLOOD_PCT
+    ):
+        line_gray = cv2.GaussianBlur(gray, (3, 3), 0)
+        line = np.zeros((height, width), np.float32)
+        for size in (7, 13):
+            blackhat = cv2.morphologyEx(
+                line_gray.astype(np.uint8), cv2.MORPH_BLACKHAT, _ellipse(size)
+            ).astype(np.float32)
+            line = np.maximum(line, blackhat)
 
     if transparent:
         # A transparent object crinkles, so texture/line detection floods the
@@ -2424,6 +2519,75 @@ def _heal_defect_masks(
     small = np.where(mapped == 1, 255, 0).astype(np.uint8)
     large = np.where(mapped == 2, 255, 0).astype(np.uint8)
     return small, large
+
+
+def _drop_isolated_debris(
+    image: np.ndarray, field: np.ndarray, mask: np.ndarray
+) -> tuple[np.ndarray, int]:
+    """Drop small, isolated dark islands the segmenter mislabelled as product.
+
+    Heal copies product pixels through untouched, so anything the segmenter
+    includes in its mask survives. A dark ink blob or dust clump on the paper is
+    often segmented as its own object; left in the mask it is frozen into the
+    output while the rest of the paper is healed around it. This removes only
+    compact, neutral, clearly darker islands that are far from the main product
+    and small relative to it, so they become ordinary defects. Returns the
+    cleaned mask and the pixel count that was released.
+    """
+    if not HEAL_DEBRIS_ENABLED or not mask.any():
+        return mask, 0
+    height, width = mask.shape[:2]
+    frame = height * width
+    count, labels, stats, _ = cv2.connectedComponentsWithStats(mask, 8)
+    if count <= 2:
+        return mask, 0
+    areas = stats[:, cv2.CC_STAT_AREA]
+    main = 1 + int(np.argmax(areas[1:]))
+    main_area = int(areas[main])
+    if main_area <= 0:
+        return mask, 0
+
+    lab = cv2.cvtColor(image, cv2.COLOR_BGR2LAB).astype(np.float32)
+    lab_field = cv2.cvtColor(
+        np.clip(field, 0, 255).astype(np.uint8), cv2.COLOR_BGR2LAB
+    ).astype(np.float32)
+    tone_drop = lab_field[:, :, 0] - lab[:, :, 0]
+    da = lab[:, :, 1] - lab_field[:, :, 1]
+    db = lab[:, :, 2] - lab_field[:, :, 2]
+    chroma = np.sqrt(da * da + db * db)
+
+    main_mask = labels == main
+    distance_to_main = cv2.distanceTransform(
+        (~main_mask).astype(np.uint8), cv2.DIST_L2, 5
+    )
+    gap_px = max(3.0, min(height, width) * HEAL_DEBRIS_GAP_PCT / 100.0)
+    max_area = frame * HEAL_DEBRIS_MAX_PCT
+    drop = np.zeros(count, bool)
+    for index in range(1, count):
+        if index == main:
+            continue
+        area = float(areas[index])
+        if area > max_area or area > main_area * HEAL_DEBRIS_MAX_REL:
+            continue
+        component = labels == index
+        if float(distance_to_main[component].min()) < gap_px:
+            continue
+        x, y, box_w, box_h = _component_box(stats, index)
+        fill = area / max(1.0, float(box_w * box_h))
+        aspect = max(box_w, box_h) / max(1.0, float(min(box_w, box_h)))
+        if fill < HEAL_DEBRIS_MIN_FILL or aspect > HEAL_DEBRIS_MAX_ASPECT:
+            continue
+        if float(np.median(chroma[component])) > HEAL_DEBRIS_MAX_CHROMA:
+            continue
+        if float(np.median(tone_drop[component])) < HEAL_DEBRIS_DARK:
+            continue
+        drop[index] = True
+    if not drop.any():
+        return mask, 0
+    released = int(areas[drop].sum())
+    cleaned = np.where(drop[labels], 0, mask).astype(np.uint8)
+    cleaned = keep_components(cleaned, 0.0008)
+    return cleaned, released
 
 
 def _inpaint_components(image: np.ndarray, mask: np.ndarray) -> np.ndarray:
@@ -2498,11 +2662,457 @@ def _transparent_footprint(image: np.ndarray) -> np.ndarray:
     return cv2.dilate(footprint, _ellipse(span))
 
 
+def _hint_masks(
+    hints: dict[str, Any] | None, height: int, width: int
+) -> tuple[np.ndarray, np.ndarray]:
+    """Turn operator brush hints into keep/remove masks.
+
+    Accepted schema (the staging page writes it)::
+
+        {"space": "normalized",
+         "strokes": [{"kind": "remove"|"keep", "radius": 0.02,
+                      "points": [[x, y], ...]}]}
+
+    Coordinates and radius are fractions of the frame (``radius`` of the short
+    side). Pixel coordinates are also accepted for older callers, scaled by the
+    supplied ``width``/``height``. Malformed entries are ignored.
+    """
+    keep = np.zeros((height, width), np.uint8)
+    remove = np.zeros((height, width), np.uint8)
+    if not isinstance(hints, dict):
+        return keep, remove
+    normalized = str(hints.get("space") or "").strip().lower() == "normalized"
+    src_w = float(hints.get("width") or width) or float(width)
+    src_h = float(hints.get("height") or height) or float(height)
+    strokes = hints.get("strokes")
+    if not isinstance(strokes, list):
+        strokes = []
+        points = hints.get("points")
+        if isinstance(points, list):
+            strokes = [{"kind": "remove", "points": points}]
+    scale = min(height, width)
+    for stroke in strokes:
+        if not isinstance(stroke, dict):
+            continue
+        kind = str(stroke.get("kind") or stroke.get("type") or "remove").lower()
+        target = keep if kind in ("keep", "protect") else remove
+        try:
+            radius = float(stroke.get("radius") or 0.02)
+        except (TypeError, ValueError):
+            radius = 0.02
+        radius_px = radius * scale if (normalized or radius <= 1.0) else radius
+        points = stroke.get("points") or []
+        if not isinstance(points, list):
+            continue
+        for point in points:
+            try:
+                if isinstance(point, dict):
+                    px, py = float(point.get("x")), float(point.get("y"))
+                else:
+                    px, py = float(point[0]), float(point[1])
+            except (TypeError, ValueError, IndexError):
+                continue
+            if normalized or (0.0 <= px <= 1.0 and 0.0 <= py <= 1.0):
+                x = px * width
+                y = py * height
+            else:
+                x = px * width / src_w
+                y = py * height / src_h
+            cv2.circle(
+                target,
+                (int(round(x)), int(round(y))),
+                max(1, int(round(radius_px))),
+                255,
+                -1,
+            )
+    return keep, remove
+
+
+def _merge_forced_defects(remove: np.ndarray, small: np.ndarray, large: np.ndarray):
+    """Add operator-painted removal pixels to the defect masks.
+
+    A brush stroke can cover clean paper (no tone/texture deviation), so the
+    detector alone would leave it; the painted area must be repaired anyway.
+    """
+    if not remove.any():
+        return small, large
+    count, labels, stats, _ = cv2.connectedComponentsWithStats(remove, 8)
+    for index in range(1, count):
+        component = (labels == index).astype(np.uint8) * 255
+        if stats[index, cv2.CC_STAT_AREA] <= HEAL_INPAINT_MAX_AREA:
+            small = np.maximum(small, component)
+        else:
+            large = np.maximum(large, component)
+    return small, large
+
+
+def _expand_remove_objects(
+    image: np.ndarray,
+    product_keep: np.ndarray,
+    remove: np.ndarray,
+    keep: np.ndarray | None = None,
+    allow_over: bool = True,
+) -> tuple[np.ndarray, int]:
+    """Grow a brush seed to the whole visible object it touched.
+
+    The operator's stroke is a hint, not the final mask. A tiny mark on a dark
+    rack/bar should remove the whole visible bar outside the product, while the
+    product mask protects the item and its boundary. We grow by colour around
+    the seed inside a thin band aligned with the stroke, keep components that
+    touch the seed or sit on the same axis (the product can split the object in
+    two), and always subtract the product/keep masks.
+
+    Returns ``(expanded_mask, seed_pixels)``.
+    """
+    seed = remove > 0
+    seed_pixels = int(seed.sum())
+    if seed_pixels == 0:
+        return remove, 0
+    height, width = remove.shape[:2]
+    lab = cv2.cvtColor(image, cv2.COLOR_BGR2LAB).astype(np.float32)
+    seed_lab = lab[seed]
+    median = np.median(seed_lab, axis=0)
+    spread = float(np.median(np.linalg.norm(seed_lab - median, axis=1)))
+    tolerance = float(np.clip(spread * 2.5 + 10.0, 16.0, 34.0))
+    distance = np.linalg.norm(lab - median, axis=2)
+    candidate = (distance <= tolerance) & (product_keep == 0)
+    if not candidate.any():
+        return remove, seed_pixels
+
+    ys, xs = np.where(seed)
+    y0, y1, x0, x1 = int(ys.min()), int(ys.max()), int(xs.min()), int(xs.max())
+    seed_h, seed_w = max(1, y1 - y0 + 1), max(1, x1 - x0 + 1)
+    horizontal = seed_w >= seed_h
+    band = np.zeros((height, width), bool)
+    if horizontal:
+        pad = max(6, seed_h // 2 + 4)
+        band[max(0, y0 - pad) : min(height, y1 + pad + 1), :] = True
+    else:
+        pad = max(6, seed_w // 2 + 4)
+        band[:, max(0, x0 - pad) : min(width, x1 + pad + 1)] = True
+    candidate &= band
+
+    seed_near = cv2.dilate(seed.astype(np.uint8), _ellipse(3)) > 0
+    count, labels, stats, _ = cv2.connectedComponentsWithStats(
+        candidate.astype(np.uint8), 8
+    )
+    grown = np.zeros((height, width), np.uint8)
+    seed_cy = (y0 + y1) / 2.0
+    seed_cx = (x0 + x1) / 2.0
+    max_component = height * width * 0.20
+    for index in range(1, count):
+        area = float(stats[index, cv2.CC_STAT_AREA])
+        if area < max(6.0, seed_pixels * 0.15) or area > max_component:
+            continue
+        bx, by, bw, bh = (
+            int(stats[index, cv2.CC_STAT_LEFT]),
+            int(stats[index, cv2.CC_STAT_TOP]),
+            int(stats[index, cv2.CC_STAT_WIDTH]),
+            int(stats[index, cv2.CC_STAT_HEIGHT]),
+        )
+        # A bar is long and thin; reject a component that is much taller than
+        # the seed in the cross-axis direction (likely a garment, not the bar).
+        if horizontal and bh > max(30, seed_h * 4):
+            continue
+        if not horizontal and bw > max(30, seed_w * 4):
+            continue
+        component = labels == index
+        touches = bool((component & seed_near).any())
+        if not touches:
+            comp_cy = by + bh / 2.0
+            comp_cx = bx + bw / 2.0
+            aligned = (
+                abs(comp_cy - seed_cy) <= max(12.0, seed_h * 1.5)
+                if horizontal
+                else abs(comp_cx - seed_cx) <= max(12.0, seed_w * 1.5)
+            )
+            if not aligned:
+                continue
+        grown[component] = 255
+    if not grown.any():
+        return remove, seed_pixels
+    grown = np.maximum(grown, remove)
+    grown = cv2.morphologyEx(grown, cv2.MORPH_CLOSE, _ellipse(2))
+    grown = cv2.dilate(grown, _ellipse(1))
+
+    # The product mask can cover the bar where it passes in front of the item
+    # (or where the silhouette bridges the gap). Add a thin strip along the
+    # seed's axis for dark, seed-coloured pixels and let that strip override the
+    # product mask, so the whole visible bar is removed instead of only the
+    # segment outside the product silhouette. The strip is thin (about the seed
+    # thickness), so the product above/below is preserved.
+    seed_chroma = float(
+        np.median(
+            np.sqrt(
+                (seed_lab[:, 1].astype(np.float32) - 128.0) ** 2
+                + (seed_lab[:, 2].astype(np.float32) - 128.0) ** 2
+            )
+        )
+    )
+    lab_chroma = np.sqrt(
+        (lab[:, :, 1].astype(np.float32) - 128.0) ** 2
+        + (lab[:, :, 2].astype(np.float32) - 128.0) ** 2
+    )
+    strip = np.zeros((height, width), bool)
+    half = max(3, min(seed_h // 4 if horizontal else seed_w // 4, 14))
+    if horizontal:
+        strip[max(0, y0 - half) : min(height, y1 + half + 1), :] = True
+    else:
+        strip[:, max(0, x0 - half) : min(width, x1 + half + 1)] = True
+    strip_candidate = (
+        strip
+        & (np.abs(lab[:, :, 0].astype(np.float32) - float(median[0])) <= 45.0)
+        & (np.abs(lab_chroma - seed_chroma) <= 30.0)
+    )
+    if strip_candidate.any():
+        count, labels, stats, _ = cv2.connectedComponentsWithStats(
+            strip_candidate.astype(np.uint8), 8
+        )
+        for index in range(1, count):
+            if float(stats[index, cv2.CC_STAT_AREA]) < max(4.0, seed_pixels * 0.05):
+                continue
+            component = labels == index
+            if not (component & seed_near).any():
+                comp_cy = stats[index, cv2.CC_STAT_TOP] + stats[index, cv2.CC_STAT_HEIGHT] / 2.0
+                comp_cx = stats[index, cv2.CC_STAT_LEFT] + stats[index, cv2.CC_STAT_WIDTH] / 2.0
+                if horizontal:
+                    if abs(comp_cy - seed_cy) > max(10.0, seed_h * 0.8):
+                        continue
+                elif abs(comp_cx - seed_cx) > max(10.0, seed_w * 0.8):
+                    continue
+            grown[component] = 255
+        grown = cv2.morphologyEx(grown, cv2.MORPH_CLOSE, _ellipse(2))
+
+    if not allow_over:
+        # Product-preserving mode: remove only the object's visible parts
+        # outside the product; never cut or clone over the item.
+        strip[:] = False
+        grown[product_keep > 0] = 0
+    # Product is protected everywhere except the thin object strip; inside the
+    # strip the object may legitimately pass in front of the product.
+    protected = (product_keep > 0) & (~strip)
+    grown[protected] = 0
+    if keep is not None:
+        grown[keep > 0] = 0
+    # Never let a bad seed erase most of the frame.
+    if float((grown > 0).mean()) > 0.35:
+        return remove, seed_pixels
+    return grown, seed_pixels
+
+
+def _fill_over_product(
+    image: np.ndarray, target: np.ndarray, source: np.ndarray
+) -> np.ndarray:
+    """Fill a thin removed object over the product from the nearest product rows.
+
+    When the bar passes in front of a garment, the pixels behind it are product,
+    not wall. A normal inpaint samples the wall from the sides and smears. Copy
+    the nearest product pixel above/below in the same column instead, so the
+    garment continues through the removed strip.
+    """
+    out = image.copy()
+    height, width = target.shape[:2]
+    ys, xs = np.where(target)
+    if ys.size == 0:
+        return out
+    for x in np.unique(xs):
+        col_target = target[:, x]
+        col_source = source[:, x]
+        if not col_source.any():
+            continue
+        source_rows = np.where(col_source)[0]
+        ys_col = np.where(col_target)[0]
+        if not ys_col.size:
+            continue
+        # Fill each contiguous run from a single source row (prefer the nearer
+        # side). Mixing above and below inside one run makes a visible seam.
+        start = prev = int(ys_col[0])
+        runs = []
+        for y in ys_col[1:]:
+            y = int(y)
+            if y == prev + 1:
+                prev = y
+                continue
+            runs.append((start, prev))
+            start = prev = y
+        runs.append((start, prev))
+        for run_start, run_end in runs:
+            below = source_rows[source_rows > run_end]
+            above = source_rows[source_rows < run_start]
+            below_row = int(below[0]) if below.size else None
+            above_row = int(above[-1]) if above.size else None
+            if below_row is None and above_row is None:
+                continue
+            length = run_end - run_start + 1
+            use_below = below_row is not None and (
+                above_row is None or (below_row - run_end) <= (run_start - above_row)
+            )
+            if use_below:
+                # Shift the product block below the bar up into the gap; the
+                # vertical texture order is preserved, so folds continue.
+                for offset in range(length):
+                    sy = int(below_row) + offset
+                    if sy >= height or not source[sy, x]:
+                        break
+                    out[run_start + offset, x] = image[sy, x]
+            else:
+                for offset in range(length):
+                    sy = int(above_row) - (length - 1 - offset)
+                    if sy < 0 or not source[sy, x]:
+                        break
+                    out[run_start + offset, x] = image[sy, x]
+    return out
+
+
+def _subject_keep_guard(image: np.ndarray, mask: np.ndarray | None):
+    """Add a large low-contrast subject the segmenter under-covered.
+
+    Returns ``(augmented_mask, info)``. Add-only: protected pixels are never
+    removed, so a wrong guess costs a bit of kept background, not lost product.
+    """
+    info = {"enabled": bool(SUBJECT_GUARD), "border": 0, "center": 0}
+    if not SUBJECT_GUARD or mask is None:
+        return mask, info
+    height, width = mask.shape[:2]
+    frame = float(height * width)
+    short = float(min(height, width))
+    border_px = np.concatenate(
+        [image[0, :], image[-1, :], image[:, 0], image[:, -1]]
+    ).reshape(-1, 3)
+    bg = np.median(border_px, axis=0)
+    lab = cv2.cvtColor(image, cv2.COLOR_BGR2LAB).astype(np.float32)
+    bg_lab = cv2.cvtColor(
+        np.clip(bg, 0, 255).astype(np.uint8).reshape(1, 1, 3),
+        cv2.COLOR_BGR2LAB,
+    ).astype(np.float32)[0, 0]
+    dev = np.linalg.norm(lab - bg_lab, axis=2)
+    gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+    edges = cv2.dilate(cv2.Canny(gray, 40, 120), _ellipse(2))
+    fg = ((dev > SUBJECT_GUARD_DEV).astype(np.uint8) * 255) | edges
+    fg = cv2.morphologyEx(fg, cv2.MORPH_CLOSE, _ellipse(3))
+    fg = fill_holes(fg)
+    count, labels, stats, cents = cv2.connectedComponentsWithStats(fg, 8)
+    if count <= 1:
+        return mask, info
+    coverage = float((mask > 0).mean())
+    mask_area = float((mask > 0).sum())
+    min_area = SUBJECT_GUARD_MIN_PCT * frame
+    max_area = SUBJECT_GUARD_MAX_PCT * frame
+    border_min = SUBJECT_GUARD_BORDER_PCT * frame
+    depth_min = SUBJECT_GUARD_DEPTH_PCT * short
+    margin = (1.0 - SUBJECT_GUARD_CENTER) / 2.0
+    add = np.zeros_like(mask)
+    for index in range(1, count):
+        area = float(stats[index, cv2.CC_STAT_AREA])
+        if area < min_area or area > max_area:
+            continue
+        x = int(stats[index, cv2.CC_STAT_LEFT])
+        y = int(stats[index, cv2.CC_STAT_TOP])
+        bw = int(stats[index, cv2.CC_STAT_WIDTH])
+        bh = int(stats[index, cv2.CC_STAT_HEIGHT])
+        touches = x <= 1 or y <= 1 or x + bw >= width - 1 or y + bh >= height - 1
+        component = labels == index
+        if touches:
+            inward = 0.0
+            if x <= 1 or x + bw >= width - 1:
+                inward = max(inward, float(bw))
+            if y <= 1 or y + bh >= height - 1:
+                inward = max(inward, float(bh))
+            if area >= border_min and inward >= depth_min:
+                add[component] = 255
+                info["border"] += 1
+            continue
+        if coverage <= SUBJECT_GUARD_LOW_COVERAGE:
+            cx = float(cents[index][0])
+            cy = float(cents[index][1])
+            if (
+                margin * width <= cx <= (1.0 - margin) * width
+                and margin * height <= cy <= (1.0 - margin) * height
+                and (mask_area <= 0 or area >= 1.3 * mask_area)
+            ):
+                add[component] = 255
+                info["center"] += 1
+    if not add.any():
+        return mask, info
+    return fill_holes(np.maximum(mask, add)), info
+
+
+def heal_hints(image: np.ndarray, hints: dict[str, Any] | None) -> dict[str, Any] | None:
+    """Repair only the pixels the operator explicitly marked to remove.
+
+    The brush is an instruction, so it must survive the close-up guard and an
+    implausible/failed segmentation mask. When there is no trustworthy paper
+    field (a close-up, a wall, or rembg unavailable), cloning the stroke from
+    its immediate surroundings is still the right edit; the rest of the frame is
+    left exactly as captured. Returns ``None`` when the hints are empty.
+    """
+    height, width = image.shape[:2]
+    keep, remove = _hint_masks(hints, height, width)
+    if not remove.any():
+        return None
+    cleaned = _inpaint_components(image, remove)
+    diff_gray = cv2.cvtColor(cv2.absdiff(image, cleaned), cv2.COLOR_BGR2GRAY)
+    before_l = cv2.cvtColor(image, cv2.COLOR_BGR2LAB)[:, :, 0]
+    after_l = cv2.cvtColor(cleaned, cv2.COLOR_BGR2LAB)[:, :, 0]
+    removed = int((remove > 0).sum())
+    metrics = {
+        "width": int(width),
+        "height": int(height),
+        "dimensions_match": bool(image.shape == cleaned.shape),
+        "object_mask_coverage": 0.0,
+        "product_coverage": 0.0,
+        "defect_pixels": removed,
+        "defect_mask_coverage": round(removed / float(height * width), 6),
+        "defect_delta_mean": round(float(diff_gray[remove > 0].mean()), 3) if removed else 0.0,
+        "product_delta_mean": 0.0,
+        "product_delta_max": 0,
+        "object_delta_mean": round(float(diff_gray[remove > 0].mean()), 3) if removed else 0.0,
+        "object_delta_max": int(diff_gray[remove > 0].max()) if removed else 0,
+        "changed_fraction": round(float((diff_gray > 5).mean()), 6),
+        "seam_delta": 0,
+        "lasso_diff_pixels": 0,
+        "lasso_diff_fraction": 0.0,
+        "lasso_diff_level": "low",
+        "lightness_before_mean": round(float(before_l.mean()), 2),
+        "lightness_after_mean": round(float(after_l.mean()), 2),
+        "paper_level": 0,
+        "paper_like": False,
+        "transparent_mode": False,
+        "heal_inpaint_pixels": removed,
+        "heal_field_pixels": 0,
+        "heal_hint_keep_pixels": int((keep > 0).sum()),
+        "heal_hint_seed_pixels": removed,
+        "heal_hint_remove_pixels": removed,
+        "heal_inpaint_radius": int(HEAL_INPAINT_RADIUS),
+    }
+    checks = [
+        {"name": "dimensions", "ok": True, "detail": "Keeps the original size."},
+        {
+            "name": "operator remove",
+            "ok": True,
+            "detail": (
+                f"Inpainted {removed} px the operator marked remove; the rest of "
+                "the frame is untouched."
+            ),
+        },
+    ]
+    return {
+        "original": image,
+        "cleaned": cleaned,
+        "mask_source": "hint",
+        "lasso_info": {"mode": "heal", "hint_only": True},
+        "params": {"mode": "heal", "hint_only": True, "hint_remove_pixels": removed},
+        "metrics": metrics,
+        "rule": {"ok": True, "verdict": "pass", "checks": checks},
+    }
+
+
 def heal_stage(
     image: np.ndarray,
     margin_pct: float | None = None,
     mask_threshold: int = 96,
     glass: bool = False,
+    hints: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Weak background cleanup: keep the real paper, heal only anomalies.
 
@@ -2546,6 +3156,10 @@ def heal_stage(
             fallback_reason = f"rembg mask coverage {coverage:.3f} is implausible"
             mask = None
     if mask is None:
+        hinted = heal_hints(image, hints)
+        if hinted is not None:
+            hinted["params"]["hint_override_reason"] = fallback_reason
+            return hinted
         fallback = lightness_stage(image)
         fallback["mask_source"] = "lightness-fallback"
         fallback["params"]["mode"] = "heal-fallback"
@@ -2579,6 +3193,16 @@ def heal_stage(
         and paper_resid <= HEAL_PAPER_MAX_RESIDUAL
     )
 
+    mask, _subject_info = _subject_keep_guard(image, mask)
+    if mask is not None:
+        coverage = float((mask > 0).mean())
+
+    debris_pixels = 0
+    if paper_like and coverage <= HEAL_TRANSPARENT_COV:
+        mask, debris_pixels = _drop_isolated_debris(image, field, mask)
+        if debris_pixels:
+            coverage = float((mask > 0).mean())
+
     shortest = min(height, width)
     margin = max(2, int(round(shortest * margin_pct / 100.0)))
     transparent_mode = bool(coverage > HEAL_TRANSPARENT_COV)
@@ -2595,6 +3219,40 @@ def heal_stage(
         band_strength = min(float(band_strength), HEAL_TRANSPARENT_BAND)
     else:
         product_keep = cv2.dilate(mask, _ellipse(margin))
+    hint_keep = np.zeros((height, width), np.uint8)
+    hint_remove = np.zeros((height, width), np.uint8)
+    hint_seed_pixels = 0
+    hint_seed_dev = 0.0
+    product_core = mask.copy() if mask is not None else product_keep.copy()
+    if hints:
+        hint_keep, hint_remove = _hint_masks(hints, height, width)
+        if hint_keep.any():
+            product_keep = np.maximum(product_keep, hint_keep)
+        product_core = (
+            np.maximum(mask, hint_keep) if mask is not None else product_keep.copy()
+        )
+        if hint_remove.any():
+            hint_seed_pixels = int((hint_remove > 0).sum())
+            seed_pixels = hint_remove > 0
+            hint_seed_dev = float(
+                np.median(
+                    np.linalg.norm(
+                        lab[seed_pixels].astype(np.float32)
+                        - lab_field[seed_pixels].astype(np.float32),
+                        axis=1,
+                    )
+                )
+            )
+            if hints.get("objectAware", True) and hint_seed_dev >= HEAL_OBJECT_MIN_DEV:
+                hint_remove, hint_seed_pixels = _expand_remove_objects(
+                    image,
+                    product_keep,
+                    hint_remove,
+                    hint_keep,
+                    allow_over=bool(hints.get("overProduct", True)),
+                )
+            product_keep = product_keep.copy()
+            product_keep[hint_remove > 0] = 0
     band_px = max(2, int(round(shortest * band_pct / 100.0)))
 
     empty = np.zeros((height, width), np.uint8)
@@ -2606,6 +3264,9 @@ def heal_stage(
     if paper_like:
         defect_small, defect_large = _heal_defect_masks(
             image, field, product_keep
+        )
+        defect_small, defect_large = _merge_forced_defects(
+            hint_remove, defect_small, defect_large
         )
 
         # Build a *local* paper reference. The fitted field is smooth and often
@@ -2675,6 +3336,41 @@ def heal_stage(
                 smooth_zone.astype(np.float32) * float(HEAL_SMOOTH_STRENGTH)
             )[:, :, None]
             final = final * (1.0 - smooth_alpha) + estimate * smooth_alpha
+    # An explicit remove stroke is an operator instruction even when the
+    # backdrop is not paper (close-up, wall, table). The paper path above
+    # inpaints it through the defect masks; without paper, clone it directly.
+    if hint_remove.any() and not paper_like:
+        forced = _inpaint_components(image, hint_remove)
+        hit = hint_remove > 0
+        final[hit] = forced[hit].astype(np.float32)
+
+    # Where the removed object crossed the product mask, reassess each removed
+    # pixel. A neutral pixel close to the paper field is background showing
+    # through a mask gap (the space between two legs, a strip behind the item):
+    # it must conform to the paper backdrop, not be cloned from garment rows.
+    # Only saturated or much darker pixels - the object genuinely passing over
+    # product - get the garment-continuation fill.
+    over_product = (hint_remove > 0) & (product_core > 0)
+    if over_product.any():
+        over_chroma = np.sqrt(
+            (lab[:, :, 1].astype(np.float32) - 128.0) ** 2
+            + (lab[:, :, 2].astype(np.float32) - 128.0) ** 2
+        )
+        over_l = lab[:, :, 0].astype(np.float32)
+        over_field_l = lab_field[:, :, 0].astype(np.float32)
+        interior_bg = (
+            over_product
+            & (over_chroma <= HEAL_OVER_BG_MAX_CHROMA)
+            & (over_l >= over_field_l - HEAL_OVER_BG_MAX_DROP)
+        )
+        if interior_bg.any():
+            final[interior_bg] = paper_target[interior_bg].astype(np.float32)
+        product_over = over_product & (~interior_bg)
+        if product_over.any():
+            fill_source = (product_core > 0) & (hint_remove == 0)
+            filled = _fill_over_product(image, product_over, fill_source)
+            final[product_over] = filled[product_over].astype(np.float32)
+
     # Product plus its protection margin is always the original capture.
     keep_hit = product_keep > 0
     final[keep_hit] = image[keep_hit].astype(np.float32)
@@ -2730,6 +3426,14 @@ def heal_stage(
         "heal_band_pixels": band_px_count,
         "heal_inpaint_pixels": small_px,
         "heal_field_pixels": large_px,
+        "heal_debris_pixels": int(debris_pixels),
+        "heal_hint_keep_pixels": int((hint_keep > 0).sum()),
+        "heal_hint_seed_pixels": int(hint_seed_pixels),
+        "heal_hint_seed_dev": round(float(hint_seed_dev), 2),
+        "heal_hint_remove_pixels": int((hint_remove > 0).sum()),
+        "heal_hint_over_product_pixels": int(
+            ((hint_remove > 0) & (product_core > 0)).sum()
+        ),
         "heal_inpaint_radius": int(HEAL_INPAINT_RADIUS),
         "heal_mask_threshold": int(mask_threshold),
     }
@@ -2763,12 +3467,16 @@ def heal_stage(
             }
         )
     else:
+        removed_hint = int((hint_remove > 0).sum())
         checks.append(
             {
                 "name": "background heal",
                 "ok": True,
                 "detail": (
-                    "Backdrop is not bright neutral paper, so the frame was left "
+                    f"Backdrop is not bright neutral paper; only the {removed_hint} px "
+                    "the operator marked remove was inpainted, the rest is unchanged."
+                    if removed_hint
+                    else "Backdrop is not bright neutral paper, so the frame was left "
                     "unchanged (no risk to product or scene structure)."
                 ),
             }
@@ -2840,6 +3548,8 @@ def clean_stage(
         fallback["params"]["mode"] = "clean-fallback"
         fallback["params"]["clean_error"] = fallback_reason or "rembg unavailable"
         return fallback
+
+    mask, _subject_info = _subject_keep_guard(image, mask)
 
     shortest = min(height, width)
     erode_px = max(1, int(round(shortest * erode_value / 100.0)))

@@ -84,6 +84,7 @@ class MainActivity : Activity() {
     private lateinit var wbLockButton: Button
     private lateinit var torchButton: Button
     private lateinit var presetButton: Button
+    private lateinit var transparentButton: Button
     private lateinit var shutter: View
 
     private lateinit var scaleDetector: ScaleGestureDetector
@@ -97,6 +98,8 @@ class MainActivity : Activity() {
     private var barcodeOverride = ""
     private var stageServer = ""
     private var stageToken = ""
+    private var stageMode = "clean"
+    private var transparentItem = false
 
     private var cameraReady = false
     private var cameraError: String? = null
@@ -345,6 +348,9 @@ class MainActivity : Activity() {
         presetButton = chip("Preset: Auto", false) { showPresetMenu() }
         presetButton.textSize = 12f
         presetRow.addView(presetButton, weightedHeight(40))
+        transparentButton = chip("Transparent", false) { toggleTransparent() }
+        transparentButton.textSize = 12f
+        presetRow.addView(transparentButton, weightedHeight(40))
         panel.addView(presetRow)
 
         val modeRow = LinearLayout(this)
@@ -688,6 +694,8 @@ class MainActivity : Activity() {
         token = prefs.getString("token", "") ?: ""
         stageServer = (prefs.getString("stage_server", "") ?: "").trim()
         stageToken = prefs.getString("stage_token", "") ?: ""
+        stageMode = (prefs.getString("stage_mode", "clean") ?: "clean").trim().ifBlank { "clean" }
+        transparentItem = prefs.getBoolean("transparent", false)
         barcodeOverride = prefs.getString("barcode", "") ?: ""
         if (barcodeOverride.isNotBlank()) {
             activeBarcode = barcodeOverride
@@ -709,6 +717,7 @@ class MainActivity : Activity() {
         }
         updateServerView()
         updateTargetUi()
+        updateToggleUi()
     }
 
     private fun startPolling() {
@@ -985,9 +994,32 @@ class MainActivity : Activity() {
         aeLockButton.text = if (aeLock) "AE-L ON" else "AE-L"
         wbLockButton.text = if (wbLock) "WB-L ON" else "WB-L"
         torchButton.text = if (torchOn) "Torch ON" else "Torch"
+        transparentButton.text = if (transparentItem) "Transparent ON" else "Transparent"
         styleToggle(aeLockButton, aeLock)
         styleToggle(wbLockButton, wbLock)
         styleToggle(torchButton, torchOn)
+        styleToggle(transparentButton, transparentItem)
+    }
+
+    /** Transparent items stage with heal/clone, never a cut-out. */
+    private fun toggleTransparent() {
+        transparentItem = !transparentItem
+        prefs.edit().putBoolean("transparent", transparentItem).apply()
+        updateToggleUi()
+        flagItemTransparent(transparentItem)
+        showToast(if (transparentItem) "Transparent: keeps the real background" else "Transparent off")
+    }
+
+    private fun flagItemTransparent(transparent: Boolean) {
+        val barcode = activeBarcode.trim()
+        if (barcode.isEmpty()) return
+        val base = server
+        val secret = token
+        val path = "/api/items/${java.net.URLEncoder.encode(barcode, "UTF-8")}/transparent"
+        val body = JSONObject().put("transparent", transparent).put("restage", false)
+        pollExecutor.execute {
+            runCatching { ServerClient.postJson(base, path, secret, body) }
+        }
     }
 
     /** Best-effort: tell the server this part is glass so it stages gently. */
@@ -1152,7 +1184,10 @@ class MainActivity : Activity() {
     }
 
     private fun enqueueCapture(jpeg: ByteArray, barcode: String, context: String) {
-        queue.enqueue(jpeg, barcode, server, token, context, stageServer, stageToken)
+        queue.enqueue(
+            jpeg, barcode, server, token, context, stageServer, stageToken,
+            stageMode, transparentItem
+        )
         runOnUiThread { showToast("Queued ${jpeg.size / 1024} KB") }
     }
 

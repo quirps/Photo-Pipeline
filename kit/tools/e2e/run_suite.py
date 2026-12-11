@@ -819,7 +819,9 @@ def spot_retake_tests(suite: Suite) -> None:
         spot_after = float(cleaned[spot].mean())
         product_before = float(before[product].mean())
         product_after = float(cleaned[product].mean())
-        spot_removed = spot_before - spot_after
+        # The blemish is dark on bright paper, so a successful heal *raises* the
+        # mean. Measure the lightening, not the (negative) darkening.
+        spot_removed = spot_after - spot_before
         product_delta = abs(product_after - product_before)
 
         images = [

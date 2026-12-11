@@ -91,7 +91,8 @@ async function loadInfo() {
   try {
     state.info = await api("/api/info");
     const rembg = state.info.rembg ? "rembg is installed" : "rembg is not installed, so GrabCut is the fallback";
-    el("env-note").textContent = `Backend ready. ${rembg}. Version ${state.info.version}.`;
+    const model = state.info.model ? ` Mask model: ${state.info.model}.` : "";
+    el("env-note").textContent = `Backend ready. ${rembg}.${model} Version ${state.info.version}.`;
     if (state.info.defaults && state.info.defaults.backend) {
       el("backend").value = state.info.defaults.backend;
     }

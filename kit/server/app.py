@@ -11,6 +11,7 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 import base64
 
@@ -22,8 +23,9 @@ from starlette.concurrency import run_in_threadpool
 
 import pipelog
 import checkpoints
+import batch
 from batch import BatchStore, StageQueue, atomic_json, new_stage_id, normalize_barcode
-from blur import sharpness
+from blur import assess, sharpness
 from focus import assess as assess_focus
 from judge import JudgeError, analyze_condition_text, config_summary, judge_item
 from evals import evaluate_frame, summarise as summarise_evals
@@ -737,6 +739,10 @@ def trace_events(limit: int = 200, part: str = ""):
 @app.get("/api/info")
 def info() -> dict[str, Any]:
     ip = local_ip()
+    try:
+        from cleanup import REMBG_MODEL as rembg_model
+    except Exception:  # noqa: BLE001 - info must never fail
+        rembg_model = ""
     return {
         "lan_ip": ip,
         "port": PORT,
@@ -745,7 +751,46 @@ def info() -> dict[str, Any]:
         "auth_required": bool(TOKEN),
         "active_barcode": STORE.active(),
         "active_at": STORE.active_at(),
+        "rembg_model": rembg_model,
+        "stage_external": bool(batch.STAGE_EXTERNAL),
     }
+
+
+def _normalize_stage_mode(value: str | None) -> str:
+    """Map operator-facing intents to concrete stage modes.
+
+    ``contrast`` keeps the real backdrop so whites/transparents keep their edge;
+    ``drop`` flattens the background for fast shooting where it does not matter.
+    """
+    mode = str(value or "").strip().lower()
+    return {
+        "contrast": "wash",
+        "keep": "wash",
+        "drop": "clean",
+        "white": "clean",
+    }.get(mode, mode)
+
+
+def _apply_upload_stage_meta(
+    barcode: str | None, stage_mode: str | None, transparent: str | None
+) -> None:
+    """Persist relay/capture stage intent sent with an upload (best effort).
+
+    The phone may stage on the home service, but the main server still needs the
+    mode and transparent flag so a later restage or publish uses the same route.
+    """
+    key = normalize_barcode(barcode)
+    if not key:
+        return
+    mode_value = _normalize_stage_mode(stage_mode)
+    if mode_value in ("wash", "heal", "clean", "light", "legacy"):
+        STORE.set_part_meta(key, stage_mode=mode_value)
+    if transparent is not None:
+        value = str(transparent).strip().lower() in ("1", "true", "yes", "on")
+        try:
+            STORE.set_transparent(key, value)
+        except KeyError:
+            pass
 
 
 @app.post("/upload")
@@ -756,6 +801,8 @@ async def upload(
     fast: bool = Form(default=False),
     prestaged: bool = Form(default=False),
     stageinfo: str | None = Form(default=None),
+    stage_mode: str | None = Form(default=None),
+    transparent: str | None = Form(default=None),
     context: str | None = Form(default=None),
     upload_id: str | None = Form(default=None),
     x_pipeline_token: str | None = Header(default=None),
@@ -849,7 +896,7 @@ async def upload(
     # corrupt/RAW upload used to be accepted, leaving a stuck "pending" frame
     # (and the swallowed sharpness error hid it). Reject it cleanly instead.
     try:
-        quality_score = await run_in_threadpool(sharpness, media_path)
+        quality_score, blank_info = await run_in_threadpool(assess, media_path)
     except Exception as exc:  # noqa: BLE001 - any decode failure means reject
         path.unlink(missing_ok=True)
         if original_path is not None:
@@ -857,6 +904,33 @@ async def upload(
         _trace({"event": "upload-error", "level": "error", "barcode": barcode or x_pipeline_barcode, "upload_id": upload_key or None, "error": f"cannot decode image: {exc}"})
         return JSONResponse({"error": "cannot decode image", "reqId": pipelog.get_req_id()}, status_code=422)
     quality_verdict = "retake" if quality_score < THRESHOLD else "keep"
+    if blank_info.get("blank"):
+        # A lens-cap/dead-flash frame decodes and can even look "sharp"; it is
+        # useless and used to become a stuck frame. Reject it at the door.
+        path.unlink(missing_ok=True)
+        if original_path is not None:
+            original_path.unlink(missing_ok=True)
+        _trace(
+            {
+                "event": "upload-blank",
+                "level": "warning",
+                "barcode": barcode or x_pipeline_barcode,
+                "upload_id": upload_key or None,
+                **blank_info,
+            }
+        )
+        return JSONResponse(
+            {
+                "error": (
+                    "blank or near-black capture (check the lens, flash and "
+                    "lighting), not ingested"
+                ),
+                "blank": blank_info,
+                "reqId": pipelog.get_req_id(),
+            },
+            status_code=422,
+        )
+    _apply_upload_stage_meta(requested_barcode, stage_mode, transparent)
     try:
         result = await run_in_threadpool(
             ingest_frame,
@@ -873,6 +947,7 @@ async def upload(
             original_path.unlink(missing_ok=True)
         _trace({"event": "upload-error", "level": "error", "barcode": barcode or x_pipeline_barcode, "upload_id": upload_key or None, "error": str(exc)})
         return JSONResponse({"error": str(exc), "reqId": pipelog.get_req_id()}, status_code=422)
+    _apply_upload_stage_meta(str(result.get("barcode") or ""), stage_mode, transparent)
     if original_path is not None:
         path.unlink(missing_ok=True)
     if upload_key and result.get("frameId"):
@@ -1281,22 +1356,70 @@ def decide_frame(
     return {"frame": frame}
 
 
-def _queue_restage(barcode: str, frame_id: str) -> dict[str, Any] | None:
+def _queue_restage(
+    barcode: str, frame_id: str, *, from_original: bool = False
+) -> dict[str, Any] | None:
     data = STORE.get(barcode)
     if data is None:
         return None
     frame = next((entry for entry in data["frames"] if entry.get("frameId") == frame_id), None)
     if frame is None:
         return None
-    source = Path(str(frame.get("path") or ""))
-    if not source.is_file():
+    current = frame.get("stage") or {}
+    if str(current.get("status") or "") in ("queued", "running"):
+        # Never stack two stages that write the same cleanup directory.
+        return {
+            "frameId": frame_id,
+            "stageId": current.get("id"),
+            "already": True,
+            "input": frame.get("stageInput") or "current",
+            "editCount": int(frame.get("editCount") or (1 if frame.get("stageInput") == "current" else 0)),
+        }
+    raw = Path(str(frame.get("path") or ""))
+    if not raw.is_file():
         return None
+    current_id = str(current.get("id") or "")
+    cleaned = CLEANUP_ROOT / current_id / "cleaned.png" if current_id else None
+    use_original = (
+        bool(from_original)
+        or cleaned is None
+        or not cleaned.is_file()
+    )
+    source = raw
+    source_kind = "original"
+    if not use_original:
+        # Edits build on the current effective image, not the raw capture: the
+        # operator painted on the last clean result, so the next retake must
+        # start from it. "Use original" is an output choice; only the explicit
+        # fromOriginal flag resets the edit chain. Copy it out of the cleanup
+        # dir first because the stage writes back to that same directory.
+        work_dir = STORAGE / "work"
+        try:
+            work_dir.mkdir(parents=True, exist_ok=True)
+            work = work_dir / f"{raw.stem}-{frame_id}-work{cleaned.suffix or '.png'}"
+            shutil.copyfile(cleaned, work)
+            source = work
+            source_kind = "current"
+        except OSError:
+            source = raw
+            source_kind = "original"
     stage_id = new_stage_id(barcode, frame_id)
+    prior_edits = int(frame.get("editCount") or (1 if frame.get("stageInput") == "current" else 0))
+    edit_count = 0 if source_kind == "original" else prior_edits + 1
     STORE.update_frame(
         barcode,
         frame_id,
-        stage={"status": "queued", "id": stage_id, "queuedAt": datetime.now(timezone.utc).isoformat()},
+        stage={
+            "status": "queued",
+            "id": stage_id,
+            "queuedAt": datetime.now(timezone.utc).isoformat(),
+            "input": source_kind,
+        },
         decision=None,
+        useOriginal=False,
+        stageInput=source_kind,
+        stageInputPath=str(source),
+        editCount=edit_count,
     )
     operator_message = str(frame.get("retakeMessage") or "")
     retake_hints = frame.get("retakeHints") or {}
@@ -1305,22 +1428,83 @@ def _queue_restage(barcode: str, frame_id: str) -> dict[str, Any] | None:
             "barcode": barcode,
             "frameId": frame_id,
             "path": str(source),
+            "originalPath": str(raw),
             "stageId": stage_id,
             "operatorMessage": operator_message,
             "retakeHints": retake_hints,
+            "input": source_kind,
+            "editCount": edit_count,
         }
     )
-    _trace({"event": "restage", "barcode": barcode, "frameId": frame_id, "stageId": stage_id})
+    _trace(
+        {
+            "event": "restage",
+            "barcode": barcode,
+            "frameId": frame_id,
+            "stageId": stage_id,
+            "input": source_kind,
+            "editCount": edit_count,
+        }
+    )
     checkpoints.record(
         "stage.queued",
         part=barcode,
         frame_id=frame_id,
         stage_id=stage_id,
         level="info",
-        message="Queued for staging" + ((" - " + operator_message) if operator_message else ""),
-        data={"operatorMessage": operator_message, "retakeHints": retake_hints},
+        message="Queued for staging"
+        + (" - " + operator_message if operator_message else ""),
+        data={
+            "operatorMessage": operator_message,
+            "retakeHints": retake_hints,
+            "input": source_kind,
+            "editCount": edit_count,
+        },
     )
-    return {"frameId": frame_id, "stageId": stage_id}
+    return {
+        "frameId": frame_id,
+        "stageId": stage_id,
+        "input": source_kind,
+        "editCount": edit_count,
+    }
+
+
+@app.post("/api/items/{barcode}/reset-edits")
+def reset_edits(barcode: str):
+    """Discard the edit chain for every frame and re-stage from the raw capture."""
+    data = STORE.get(barcode)
+    if data is None:
+        return JSONResponse({"error": "item not found"}, status_code=404)
+    queued = 0
+    frames = 0
+    for frame in list(data.get("frames", [])):
+        frame_id = frame.get("frameId")
+        if not frame_id:
+            continue
+        frames += 1
+        STORE.update_frame(
+            barcode,
+            str(frame_id),
+            retakeMessage="",
+            retakeHints={},
+            useOriginal=False,
+            editCount=0,
+            stageInput="original",
+            decision=None,
+        )
+        result = _queue_restage(barcode, str(frame_id), from_original=True)
+        if result and not result.get("already"):
+            queued += 1
+    CURATION.clear_relayed(barcode)
+    CURATION.clear_published(barcode)
+    checkpoints.record(
+        "reset.edits",
+        part=barcode,
+        level="decision",
+        message=f"Reset {frames} frame(s) to the original capture",
+        data={"queued": queued},
+    )
+    return {"ok": True, "frames": frames, "queued": queued}
 
 
 @app.post("/api/items/{barcode}/frames/{frame_id}/restage")
@@ -1373,8 +1557,9 @@ def retake_frame(
     """
     body = payload or {}
     message = str(body.get("message") or "").strip()[:2000]
-    mode = str(body.get("mode") or "").strip().lower()
+    mode = _normalize_stage_mode(body.get("mode") or "")
     hints = body.get("hints") if isinstance(body.get("hints"), dict) else {}
+    from_original = bool(body.get("fromOriginal"))
     if mode and mode not in ("auto", "wash", "heal", "clean", "light", "legacy"):
         return JSONResponse({"error": "invalid mode"}, status_code=400)
     frame = STORE.update_frame(
@@ -1391,7 +1576,7 @@ def retake_frame(
             STORE.set_part_meta(barcode, stage_mode="" if mode == "auto" else mode)
         except Exception:
             pass
-    queued = _queue_restage(barcode, frame_id)
+    queued = _queue_restage(barcode, frame_id, from_original=from_original)
     if queued is None:
         return JSONResponse({"error": "source frame missing"}, status_code=404)
     CURATION.clear_relayed(barcode)
@@ -1403,9 +1588,23 @@ def retake_frame(
         stage_id=queued.get("stageId") or "",
         level="decision",
         message="Retake" + ((" - " + message) if message else "") + (f" (mode={mode})" if mode else ""),
-        data={"message": message, "mode": mode, "hints": hints},
+        data={
+            "message": message,
+            "mode": mode,
+            "hints": hints,
+            "fromOriginal": from_original,
+            "input": queued.get("input"),
+        },
     )
-    return {"ok": True, "queued": True, "message": message, "hints": hints, **queued}
+    return {
+        "ok": True,
+        "queued": True,
+        "already": bool(queued.get("already")),
+        "input": queued.get("input"),
+        "message": message,
+        "hints": hints,
+        **queued,
+    }
 
 
 @app.post("/api/items/{barcode}/frames/{frame_id}/stage-done")
@@ -1562,10 +1761,10 @@ def set_item_stage_mode(
     barcode: str, payload: dict[str, Any] | None = Body(default=None)
 ):
     body = payload or {}
-    mode = str(body.get("mode") or "auto").strip().lower()
+    mode = _normalize_stage_mode(body.get("mode") or "auto")
     if mode not in ("auto", "wash", "heal", "clean", "light", "legacy"):
         return JSONResponse(
-            {"error": "mode must be auto, wash, heal, clean, light or legacy"},
+            {"error": "mode must be auto, contrast, drop, wash, heal, clean, light or legacy"},
             status_code=400,
         )
     try:
@@ -1576,9 +1775,10 @@ def set_item_stage_mode(
         return JSONResponse({"error": "not found"}, status_code=404)
     queued: list[str] = []
     if bool(body.get("restage", True)):
+        from_original = bool(body.get("fromOriginal", False))
         for frame in item.get("frames", []):
             frame_id = frame.get("frameId")
-            if frame_id and _queue_restage(barcode, str(frame_id)):
+            if frame_id and _queue_restage(barcode, str(frame_id), from_original=from_original):
                 queued.append(str(frame_id))
         if queued:
             CURATION.clear_relayed(barcode)
@@ -2329,14 +2529,17 @@ def _photo_target(item: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _stage_frames(item: dict[str, Any]) -> list[dict[str, Any]]:
+def _stage_frames(
+    item: dict[str, Any], *, include_pending: bool = False
+) -> list[dict[str, Any]]:
     frames: list[dict[str, Any]] = []
     for frame in item.get("frames", []):
         stage = frame.get("stage") or {}
-        if stage.get("status") != "done":
+        status = str(stage.get("status") or "")
+        if status != "done" and not include_pending:
             continue
         stage_id = stage.get("id")
-        if not stage_id:
+        if status == "done" and not stage_id:
             continue
         received = frame.get("received")
         received_ms = None
@@ -2349,31 +2552,72 @@ def _stage_frames(item: dict[str, Any]) -> list[dict[str, Any]]:
         original = frame.get("url") or (
             f"/photos/{frame.get('name')}" if frame.get("name") else ""
         )
+        # A restage reuses the deterministic stage id, so the preview URL is
+        # otherwise identical and the browser keeps showing the old image. A
+        # per-stage version forces the <img> to reload after each retake.
+        version = (
+            stage.get("updated")
+            or stage.get("startedAt")
+            or stage.get("queuedAt")
+            or received
+            or ""
+        )
+        suffix = f"?v={quote(str(version), safe='')}" if version else ""
+        has_preview = bool(stage_id) and (
+            CLEANUP_ROOT / str(stage_id) / "cleaned-preview.jpg"
+        ).is_file()
+        preview_url = (
+            f"/cleanup/{stage_id}/cleaned-preview.jpg{suffix}"
+            if has_preview
+            else original
+        )
+        cleaned_url = (
+            f"/cleanup/{stage_id}/cleaned.png{suffix}" if has_preview else original
+        )
+        eval_result = None
+        rule_verdict = None
+        if status == "done":
+            rule_verdict = (stage.get("rule") or {}).get("verdict")
+            eval_result = evaluate_frame(
+                stage,
+                glass=bool(item.get("glass")),
+                transparent=bool(item.get("transparent")),
+                requested_mode=str(item.get("stage_mode") or ""),
+                use_original=bool(frame.get("useOriginal")),
+                superseded=bool(frame.get("supersededBy")),
+            )
         frames.append(
             {
                 "frameId": frame.get("frameId"),
                 "order": frame.get("order"),
                 "received": received,
                 "receivedMs": received_ms,
-                "previewUrl": f"/cleanup/{stage_id}/cleaned-preview.jpg",
-                "url": f"/cleanup/{stage_id}/cleaned.png",
+                "previewUrl": preview_url,
+                "url": cleaned_url,
                 # Learned per-frame preference: the operator reverted this photo,
                 # so pushes should send the raw original instead of the wash.
                 "useOriginal": bool(frame.get("useOriginal")),
                 "originalUrl": original,
                 "supersededBy": frame.get("supersededBy"),
                 "similarTo": frame.get("similarTo"),
-                "rule": (stage.get("rule") or {}).get("verdict"),
-                "eval": evaluate_frame(
-                    stage,
-                    glass=bool(item.get("glass")),
-                    transparent=bool(item.get("transparent")),
-                    requested_mode=str(item.get("stage_mode") or ""),
-                    use_original=bool(frame.get("useOriginal")),
-                    superseded=bool(frame.get("supersededBy")),
-                ),
+                "rule": rule_verdict,
+                "eval": eval_result,
                 "width": metrics.get("width"),
                 "height": metrics.get("height"),
+                "stageStatus": status or "done",
+                "stageVersion": str(version),
+                "stageStartedAt": stage.get("startedAt"),
+                "stageQueuedAt": stage.get("queuedAt"),
+                "stageMs": stage.get("stageMs"),
+                "mode": stage.get("mode") or "",
+                "requestedMode": stage.get("requestedMode") or "",
+                "fallback": bool(stage.get("fallback")),
+                "fallbackReason": str(stage.get("fallbackReason") or ""),
+                "hintOnly": bool(stage.get("hintOnly")),
+                "hintRemovePixels": int(stage.get("hintRemovePixels") or 0),
+                "stageInput": frame.get("stageInput") or "original",
+                "editCount": int(frame.get("editCount") or (1 if frame.get("stageInput") == "current" else 0)),
+                "retakeMessage": str(frame.get("retakeMessage") or ""),
             }
         )
     frames.sort(key=lambda entry: entry.get("order") or 0)
@@ -2828,13 +3072,23 @@ def _iso_ts(value: Any) -> float | None:
 
 
 def _item_staged_today(item: dict[str, Any], today: str) -> bool:
-    """True only for items that were actually taken today (local date).
+    """True for items from the current working window.
 
-    Previously an item from an earlier day that got re-staged today leaked onto
-    today's staging board (e.g. NNB5834). Scope strictly by the item's creation
-    date so yesterday's parts never reappear.
+    A strict local-calendar check made the board go blank at local midnight
+    while an evening batch was still live. Use a rolling window (default 36h)
+    so a shift that crosses midnight keeps its parts, while genuinely old parts
+    still stay off the board.
     """
-    return _local_date(item.get("created")) == today
+    created = item.get("created")
+    when = _iso_ts(created)
+    if when is not None:
+        age = datetime.now(timezone.utc).timestamp() - when
+        try:
+            window = float(os.environ.get("PIPELINE_STAGE_BOARD_HOURS", "36"))
+        except ValueError:
+            window = 36.0
+        return -3600 <= age <= window * 3600
+    return _local_date(created) == today
 
 
 @app.get("/api/stage/parts")
@@ -2927,7 +3181,7 @@ def stage_parts(session: str | None = None) -> dict[str, Any]:
         keys = {str(value).lower() for value in (barcode, part_number) if str(value)}
         for key in keys:
             item_by_key.setdefault(key, item)
-        frames = _stage_frames(item)
+        frames = _stage_frames(item, include_pending=True)
         in_session = bool(keys & session_keys)
         in_other_page = bool(keys & all_session_keys) and not in_session
         staged_today = bool(frames) and _item_staged_today(item, today)
@@ -2936,9 +3190,14 @@ def stage_parts(session: str | None = None) -> dict[str, Any]:
         # different Bulk page are excluded, so staging matches the main page.
         if frames and staged_today and (in_session or not in_other_page):
             matched |= keys
-            available = [frame["frameId"] for frame in frames]
+            done_frames = [frame for frame in frames if frame.get("stageStatus") == "done"]
+            available = [frame["frameId"] for frame in done_frames]
             available_set = set(available)
-            default_selected = [frame["frameId"] for frame in frames if not frame.get("supersededBy")]
+            default_selected = [
+                frame["frameId"]
+                for frame in done_frames
+                if not frame.get("supersededBy")
+            ]
             curation = CURATION.get(barcode)
             # The staging UI can only DELETE a photo (which removes the frame),
             # never "deselect" one. So every remaining non-superseded frame is

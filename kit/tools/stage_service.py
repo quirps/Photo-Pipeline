@@ -20,7 +20,8 @@ API
 GET  /health                      -> {"ok": true, "version": ...}
 POST /stage  (multipart:          -> {"mode", "mask_source", "metrics", "rule",
        file=<image>,                 "image": "<base64 png>"}
-       form mode=wash|light|glass|clean, glass=0|1, fast=0|1)
+       form mode=wash|heal|light|glass|clean, glass=0|1, fast=0|1,
+            transparent=0|1, message=<operator note>, hints=<json>)
      header X-Stage-Token: <token> (required when --token is set)
 """
 
@@ -49,9 +50,9 @@ import pipelog  # noqa: E402
 from fastapi import FastAPI, File, Form, Header, UploadFile  # noqa: E402
 from fastapi.responses import JSONResponse  # noqa: E402
 
-VERSION = "0.2.0"
+VERSION = "0.2.1"
 TOKEN = ""
-MODES = ("wash", "light", "glass", "clean")
+MODES = ("wash", "heal", "light", "glass", "clean")
 # Vision check: decide whether the background should be replaced at all, and
 # which regions are product that must be kept. Runs on this (home) PC where the
 # OpenRouter/Gemini (or other vision) key lives. Best-effort: if the model isn't
@@ -87,10 +88,23 @@ def _run_stage(
     glass: bool,
     fast: bool,
     protect_boxes: list[list[float]] | None = None,
+    transparent: bool = False,
+    hints: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    from stage import clean_stage, glass_stage, lightness_stage, stage_image, wash_stage
+    from stage import (
+        clean_stage,
+        glass_stage,
+        heal_stage,
+        lightness_stage,
+        stage_image,
+        wash_stage,
+    )
 
     requested = mode if mode in MODES else "wash"
+    # A transparent item must never be cut out; heal keeps the real paper and
+    # only repairs anomalies, and the wide glass band protects thin edges.
+    if requested == "heal":
+        return heal_stage(image, glass=glass or transparent, hints=hints)
     if requested == "wash":
         return wash_stage(image, glass=glass, protect_boxes=protect_boxes)
     if requested == "glass":
@@ -125,10 +139,13 @@ async def stage(
     mode: str = Form("wash"),
     glass: int = Form(0),
     fast: int = Form(1),
+    transparent: int = Form(0),
     part: str = Form(""),
     title: str = Form(""),
     condition: str = Form(""),
     description: str = Form(""),
+    message: str = Form(""),
+    hints: str = Form(""),
     x_stage_token: str | None = Header(default=None, alias="X-Stage-Token"),
     x_pipeline_request: str | None = Header(default=None, alias="X-Pipeline-Request"),
 ):
@@ -137,6 +154,14 @@ async def stage(
     if not _require_token(x_stage_token):
         LOG.log("stage", "denied", level="warning", part=part or None, reason="bad token")
         return JSONResponse({"error": "bad stage token", "reqId": pipelog.get_req_id()}, status_code=401)
+    hint_data: dict[str, Any] = {}
+    if hints:
+        try:
+            parsed_hints = json.loads(hints)
+            if isinstance(parsed_hints, dict):
+                hint_data = parsed_hints
+        except ValueError:
+            hint_data = {}
     data = await file.read()
     if not data:
         LOG.log("stage", "empty", level="warning", part=part or None)
@@ -151,7 +176,10 @@ async def stage(
         part=part or None,
         mode=mode,
         glass=bool(glass),
+        transparent=bool(transparent),
         fast=bool(fast),
+        message=(message or None),
+        hints=len(hint_data) or None,
         file=file.filename,
         bytes=len(data),
         width=image.shape[1],
@@ -169,18 +197,25 @@ async def stage(
         )
 
     requested = mode if mode in MODES else "wash"
+    transparent_mode = bool(transparent) or bool(hint_data.get("transparent"))
+    # A transparent item must never be cut out. Route any cut-out mode to heal
+    # before the wash-as-clean default treats it as a removal request.
+    if transparent_mode and requested in ("wash", "clean"):
+        requested = "heal"
     ai = None
     protect_boxes = None
     if AI_ENABLED and requested in ("wash", "glass", "clean"):
         try:
             from judge import decide_stage
 
+            # The operator's retake instruction ("remove the wire top-left") is
+            # context for the vision check, not just a log note.
             ai = decide_stage(
                 image,
                 part=part,
                 title=title,
                 condition=condition,
-                description=description,
+                description=" ".join(part for part in (description, message) if part).strip(),
                 profile=AI_PROFILE,
             )
         except Exception as exc:  # noqa: BLE001 - never block staging on the LLM
@@ -205,15 +240,32 @@ async def stage(
             keep_regions=len(ai.get("keep_regions") or []),
             reason=str(ai.get("reason") or "")[:200],
         )
+    # Explicit keep boxes in brush hints are protected just like AI regions.
+    keep_hints = hint_data.get("keepRegions") or hint_data.get("keep")
+    if isinstance(keep_hints, list):
+        boxes = [box for box in keep_hints if isinstance(box, list) and len(box) == 4]
+        if boxes:
+            protect_boxes = (protect_boxes or []) + boxes
 
     # The capture app may still send "wash" (keeps the paper) on older builds.
     # This deployment wants real removal, so treat wash as clean by default.
-    if requested == "wash" and os.environ.get("PIPELINE_STAGE_WASH_AS_CLEAN", "1") != "0":
+    # A transparent item rerouted to heal must never be cut out.
+    if (
+        requested == "wash"
+        and not transparent_mode
+        and os.environ.get("PIPELINE_STAGE_WASH_AS_CLEAN", "1") != "0"
+    ):
         requested = "clean"
 
     try:
         result = _run_stage(
-            image, requested, bool(glass), bool(fast), protect_boxes=protect_boxes
+            image,
+            requested,
+            bool(glass),
+            bool(fast),
+            protect_boxes=protect_boxes,
+            transparent=transparent_mode,
+            hints=hint_data or None,
         )
     except Exception as exc:  # noqa: BLE001 - report cause to caller
         LOG.log(
@@ -234,7 +286,7 @@ async def stage(
         return JSONResponse({"error": "could not encode result"}, status_code=500)
     if requested == "glass":
         mode_name = "glass"
-    elif requested in ("wash", "clean"):
+    elif requested in ("wash", "clean", "heal"):
         mode_name = requested
     else:
         mode_name = "light"
@@ -257,6 +309,9 @@ async def stage(
         "part": part,
         "requested_mode": mode,
         "final_mode": mode_name,
+        "transparent": transparent_mode,
+        "message": message,
+        "hints": hint_data,
         "ai": ai,
         "params": result.get("params", {}),
         "metrics": {
@@ -297,6 +352,9 @@ async def stage(
         "params": result.get("params", {}),
         "rule": result.get("rule", {}),
         "ai": ai,
+        "transparent": transparent_mode,
+        "message": message,
+        "hints": hint_data,
         "trace": trace,
         "ms": elapsed_ms,
         "reqId": pipelog.get_req_id(),

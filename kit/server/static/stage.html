@@ -63,6 +63,22 @@
   .frame .mini { font:700 9px/1 system-ui; padding:3px 5px; border-radius:5px; border:1px solid #33415c; background:rgba(6,8,12,.84); color:#dfe8fb; cursor:pointer; }
   .frame .mini:hover { border-color:#5a6b91; }
   .frame .mini.on { background:#1f3a2e; border-color:#2f7a55; color:#c9f7e1; }
+  .frame.staging { cursor:default; }
+  .frame.staging img { opacity:.45; filter:saturate(.5); }
+  .frame .stagechip { position:absolute; left:50%; top:50%; transform:translate(-50%,-50%); z-index:3; display:flex; align-items:center; gap:6px; padding:5px 9px; border-radius:999px; border:1px solid #3b4a63; background:rgba(8,12,18,.92); color:#dfe8fb; font:700 10px/1 system-ui; white-space:nowrap; }
+  .frame .stagechip.queued { border-color:#4a5568; color:#cbd5e1; }
+  .frame .stagechip.running { border-color:#7c3aed; color:#e9d5ff; }
+  .frame .stagechip.error { border-color:#7f1d1d; color:#fecaca; }
+  .frame .stagechip .dot { width:6px; height:6px; border-radius:50%; background:currentColor; animation:pulse 1s infinite; }
+  .frame .fallbackchip { position:absolute; left:5px; top:26px; max-width:104px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; padding:3px 5px; border-radius:5px; background:rgba(245,185,76,.94); color:#2a2114; font:800 8px/1 system-ui; }
+  .frame .fallbackchip.block { background:rgba(248,113,113,.96); color:#2a0d0d; }
+  .stagingbar { display:flex; align-items:center; gap:10px; margin:-4px 0 12px; padding:8px 12px; border:1px solid #3b2a5e; border-radius:10px; background:rgba(76,29,149,.18); font-size:12px; color:#e9d5ff; }
+  .stagingbar.done { border-color:#2f7a55; background:rgba(31,58,46,.24); color:#c9f7e1; }
+  .stagingbar.bad { border-color:#5b2a2a; background:rgba(36,20,23,.38); color:#fecaca; }
+  .stagingbar .spinner { width:10px; height:10px; border:2px solid currentColor; border-right-color:transparent; border-radius:50%; animation:spin .8s linear infinite; }
+  .stagingbar a { color:inherit; }
+  @keyframes spin { to { transform:rotate(360deg); } }
+  @keyframes pulse { 0%,100% { opacity:1; } 50% { opacity:.35; } }
   .part.blocked { border-color:#7f1d1d; }
   .part.blocked .count { color:#fca5a5; }
   .btn.primary.blocked { background:linear-gradient(115deg,#7f1d1d,#b91c1c); border-color:#f87171; }
@@ -78,6 +94,23 @@
   .sessionbar .state.bad { color:var(--bad); }
   .missing { margin:0 0 12px; padding:10px 12px; border:1px dashed #4a5568; border-radius:10px; color:var(--muted); font-size:12.5px; }
   .missing b { color:var(--text); }
+  .brush-mask { position:fixed; inset:0; z-index:60; display:grid; place-items:center; background:rgba(3,5,8,.8); padding:18px; }
+  .brush-panel { width:min(1100px,96vw); max-height:94vh; overflow:auto; background:var(--panel); border:1px solid var(--line); border-radius:14px; padding:14px; box-shadow:0 24px 70px rgba(0,0,0,.55); }
+  .brush-head { display:flex; gap:10px; align-items:baseline; flex-wrap:wrap; margin-bottom:10px; }
+  .brush-head b { font-size:15px; }
+  .brush-hint { color:var(--muted); font-size:11.5px; margin:0 0 8px; }
+  .brush-stage { position:relative; display:inline-block; max-width:100%; border:1px solid var(--line); border-radius:10px; overflow:hidden; background:#05070a; touch-action:none; cursor:crosshair; }
+  .brush-zoom { position:relative; display:inline-block; transform-origin:0 0; will-change:transform; }
+  .brush-stage img { display:block; max-width:100%; max-height:62vh; user-select:none; }
+  .brush-stage canvas { position:absolute; inset:0; width:100%; height:100%; cursor:crosshair; touch-action:none; }
+  .brush-cursor { position:absolute; left:0; top:0; display:none; border:1px dashed rgba(255,255,255,.92); border-radius:50%; transform:translate(-50%,-50%); box-shadow:0 0 0 1px rgba(0,0,0,.4), inset 0 0 0 1px rgba(0,0,0,.25); pointer-events:none; z-index:4; }
+  .brush-zoomlevel { position:absolute; right:8px; top:8px; z-index:5; padding:3px 7px; border-radius:6px; border:1px solid var(--line); background:rgba(6,8,12,.82); color:#dfe8fb; font:700 10px/1.2 ui-monospace,Consolas,monospace; cursor:pointer; user-select:none; }
+  .brush-tools { display:flex; gap:8px; flex-wrap:wrap; align-items:center; margin:10px 0 4px; }
+  .brush-tools .spacer { flex:1; }
+  .brush-tools input[type=range] { width:110px; vertical-align:middle; }
+  .brush-note { color:var(--muted); font-size:12px; }
+  .brush-panel textarea { width:100%; min-height:54px; margin-top:8px; padding:9px 10px; border-radius:9px; border:1px solid var(--line); background:#0d1218; color:var(--text); font:inherit; resize:vertical; }
+  .brush-actions { display:flex; gap:8px; justify-content:flex-end; margin-top:10px; }
 </style>
 </head>
 <body>
@@ -90,6 +123,8 @@
   <div class="stats" id="stats">Loading...</div>
   <span class="ext" id="ext">Extension: checking...</span>
   <button class="btn" id="refresh" type="button">Refresh</button>
+  <a class="btn" href="/mock.html" title="Load a folder of images instead of the phone camera">Mock import</a>
+  <button class="btn" id="resetdemo" type="button" title="Re-stage every demo part from its original capture and discard edits">Reset demo</button>
   <button class="btn primary" id="pushall" type="button" title="Clear each part's card on the main page and add every staged photo (adds missing cards too).">Put all in main page</button>
 </header>
 
@@ -99,15 +134,68 @@
   <span class="state" id="syncstate">connecting&hellip;</span>
 </div>
 
+<div class="stagingbar" id="stagingbar" hidden>
+  <span class="spinner" id="stagingspin"></span>
+  <span id="stagingtext"></span>
+  <span style="margin-left:auto"></span>
+  <a href="/status" target="_blank" rel="noopener">trace</a>
+</div>
+
 <main class="parts" id="parts"></main>
 <div class="missing" id="missing" hidden></div>
 <div class="empty" id="empty" hidden>No staged photos yet.</div>
 <div class="toast" id="toast" hidden></div>
 
+<div class="brush-mask" id="brushmask" hidden>
+  <div class="brush-panel">
+    <div class="brush-head">
+      <b id="brushtitle">Retake</b>
+      <span class="brush-note">Paint over what to <b>remove</b>; <b>Remove whole object</b> grows the mark to the touched object up to the product boundary. Paint <b>keep</b> to protect the product. Edits build on the current staged image.</span>
+    </div>
+    <div class="brush-hint">Alt + wheel: brush size &nbsp;&middot;&nbsp; Ctrl + wheel: zoom at cursor &nbsp;&middot;&nbsp; Shift/middle drag: pan &nbsp;&middot;&nbsp; click the zoom badge: reset zoom</div>
+    <div class="brush-stage" id="brushstage">
+      <div class="brush-zoom" id="brushzoom">
+        <img id="brushimg" alt="">
+        <canvas id="brushcanvas"></canvas>
+        <div class="brush-cursor" id="brushcursor"></div>
+      </div>
+      <span class="brush-zoomlevel" id="brushzoomlevel" title="Click to reset zoom">1.0x</span>
+    </div>
+    <div class="brush-tools">
+      <button class="btn small on" id="brushtoolremove" type="button">Remove</button>
+      <button class="btn small" id="brushtoolkeep" type="button">Keep</button>
+      <label class="brush-note"><input type="checkbox" id="brushobject" checked> Remove whole object</label>
+      <label class="brush-note" title="Fill over the product too (clones nearby product texture); uncheck to keep the product untouched"><input type="checkbox" id="brushover" checked> over product</label>
+      <label class="brush-note">Brush <input type="range" id="brushsize" min="4" max="60" value="18"> <span id="brushsizeval">18</span></label>
+      <label class="brush-note" title="Contrast keeps the real paper so whites/transparents keep their edge; Drop flattens the background for fast shooting">Background
+        <select id="brushmode">
+          <option value="inherit">Part setting</option>
+          <option value="contrast">Contrast (keep paper)</option>
+          <option value="drop">Drop (flat)</option>
+        </select>
+      </label>
+      <span class="spacer"></span>
+      <button class="btn small" id="brushcompare" type="button">Show original</button>
+      <button class="btn small" id="brushundo" type="button">Undo</button>
+      <button class="btn small" id="brushclear" type="button">Clear</button>
+      <button class="btn small" id="brushreset" type="button" title="Clear strokes and restore the default marker settings">Reset</button>
+    </div>
+    <textarea id="brushmessage" placeholder="Optional instruction for the AI (e.g. remove the wire top-left)"></textarea>
+    <div class="brush-actions">
+      <label class="brush-note" style="margin-right:auto"><input type="checkbox" id="brushfromoriginal"> Start from original (discard prior edits)</label>
+      <button class="btn" id="brushcancel" type="button">Cancel</button>
+      <button class="btn primary" id="brushqueue" type="button">Queue retake</button>
+    </div>
+  </div>
+</div>
+
 <script>
 const $ = (id) => document.getElementById(id);
 let MAX = 7;
 let MIN = 5;
+const retakeWatch = new Map();
+let lastStageNotice = null;
+let lastStageData = null;
 const state = new Map();
 const pendingRelays = new Map();
 let toastTimer = 0;
@@ -273,8 +361,11 @@ async function targetPart(part) {
 }
 
 function orderedSelected(part) {
-  // Every remaining photo is relayed; removing a photo is the curation step.
-  return part.frames.map((frame) => frame.frameId);
+  // Every remaining *finished* photo is relayed; removing a photo is the
+  // curation step. Frames still queued/running must never be sent.
+  return part.frames
+    .filter((frame) => !frame.stageStatus || frame.stageStatus === "done")
+    .map((frame) => frame.frameId);
 }
 
 function blockReasons(part) {
@@ -291,19 +382,25 @@ function blockReasons(part) {
 
 function updateCounts(part) {
   const count = part.el.querySelector(".count");
-  const n = part.frames.length;
+  const doneFrames = part.frames.filter((frame) => !frame.stageStatus || frame.stageStatus === "done");
+  const stagingCount = part.frames.length - doneFrames.length;
+  const n = doneFrames.length;
   const blocked = part.ready === false;
   let hint = "";
   if (n < MIN) hint = " \u2022 need " + (MIN - n) + " more";
   else if (n > MAX) hint = " \u2022 remove " + (n - MAX);
   else hint = blocked ? " \u2022 review" : " \u2022 ready";
   if (blocked) hint += " \u2022 blocked";
+  if (stagingCount) hint += " \u2022 " + stagingCount + " staging";
   count.innerHTML = "<b>" + n + "</b> / " + MAX + " photos" + hint;
   part.el.classList.toggle("blocked", blocked);
   const badge = part.el.querySelector(".badge");
   badge.className = "badge";
   if (part.busy) {
     badge.textContent = "Relaying...";
+    badge.classList.add("pending");
+  } else if (stagingCount) {
+    badge.textContent = "Staging " + stagingCount + "\u2026";
     badge.classList.add("pending");
   } else if (n === 0) {
     badge.textContent = part.noItem ? "No item yet" : "No photos yet";
@@ -321,19 +418,31 @@ function updateCounts(part) {
   part.el.classList.toggle("pending", part.pending && Boolean(part.relayedAt));
   part.el.classList.toggle("updated", !part.pending && Boolean(part.relayedAt));
   const updateBtn = part.el.querySelector('[data-act="update"]');
-  updateBtn.disabled = part.busy || n === 0 || n > MAX;
+  updateBtn.disabled = part.busy || n === 0 || n > MAX || stagingCount > 0;
   updateBtn.classList.toggle("blocked", blocked && !part.busy);
-  updateBtn.textContent = part.busy ? "Relaying..." : (blocked ? "Blocked - review" : "Update main page");
-  updateBtn.title = blocked ? blockReasons(part).join("\n") : "";
+  updateBtn.textContent = part.busy
+    ? "Relaying..."
+    : (stagingCount ? "Staging\u2026" : (blocked ? "Blocked - review" : "Update main page"));
+  updateBtn.title = stagingCount
+    ? "Wait for the photo(s) to finish staging"
+    : (blocked ? blockReasons(part).join("\n") : "");
 }
 
 function frameEl(part, frame) {
+  const status = frame.stageStatus || "done";
+  const pendingStage = status !== "done" && status !== "error";
   const el = document.createElement("div");
-  el.className = "frame";
-  el.title = "Photo #" + (frame.order || frame.frameId) + " \u2014 drag onto another part to file it there";
-  el.draggable = true;
+  el.className = "frame" + (pendingStage ? " staging" : "");
+  el.title = "Photo #" + (frame.order || frame.frameId) +
+    (frame.retakeMessage ? " \u2014 " + frame.retakeMessage : "") +
+    (frame.hintRemovePixels ? " \u2014 brush removed " + Number(frame.hintRemovePixels).toLocaleString() + " px" : "") +
+    (frame.stageInput === "current" ? " \u2014 built on the previous edit" : "") +
+    (frame.editCount ? " \u2014 edit " + frame.editCount : "") +
+    " \u2014 drag onto another part to file it there";
+  el.draggable = !pendingStage;
   el.dataset.frameId = frame.frameId;
   el.addEventListener("dragstart", (event) => {
+    if (pendingStage) { event.preventDefault(); return; }
     dragFrame = { barcode: part.barcode, frameId: frame.frameId };
     try {
       event.dataTransfer.effectAllowed = "move";
@@ -343,9 +452,26 @@ function frameEl(part, frame) {
   el.addEventListener("dragend", () => { dragFrame = null; });
   const img = document.createElement("img");
   img.loading = "lazy";
-  img.src = frame.previewUrl;
+  img.src = frame.useOriginal && frame.originalUrl ? frame.originalUrl : (frame.previewUrl || frame.originalUrl);
   img.alt = "";
   el.appendChild(img);
+  if (status !== "done") {
+    const chip = document.createElement("span");
+    chip.className = "stagechip " + (status === "error" ? "error" : status);
+    if (status !== "error") {
+      const dot = document.createElement("span");
+      dot.className = "dot";
+      chip.appendChild(dot);
+    }
+    chip.textContent = status === "error" ? "Stage failed" : (status === "running" ? "Staging\u2026" : "Queued");
+    el.appendChild(chip);
+  } else if (frame.fallback || (frame.requestedMode && frame.mode && frame.requestedMode !== frame.mode)) {
+    const fb = document.createElement("span");
+    fb.className = "fallbackchip" + (frame.eval && frame.eval.verdict === "block" ? " block" : "");
+    fb.textContent = (frame.requestedMode || "?") + "\u2192" + (frame.mode || "?");
+    fb.title = frame.fallbackReason || "The requested mode fell back to a lighter pass.";
+    el.appendChild(fb);
+  }
   if (frame.supersededBy) {
     const dup = document.createElement("span");
     dup.className = "dup";
@@ -367,10 +493,12 @@ function frameEl(part, frame) {
   const remove = document.createElement("button");
   remove.type = "button";
   remove.className = "remove";
-  remove.title = "Remove this photo and free its space";
+  remove.title = pendingStage ? "Wait for staging to finish" : "Remove this photo and free its space";
   remove.textContent = "\u2715";
+  remove.disabled = pendingStage;
   remove.addEventListener("click", (event) => {
     event.stopPropagation();
+    if (pendingStage) return;
     removeFrame(part, frame);
   });
   el.appendChild(remove);
@@ -389,9 +517,11 @@ function frameEl(part, frame) {
   retake.type = "button";
   retake.className = "mini";
   retake.textContent = "Retake";
-  retake.title = "Re-stage with an instruction for the AI";
+  retake.title = pendingStage ? "Staging in progress" : "Re-stage with an instruction for the AI";
+  retake.disabled = pendingStage;
   retake.addEventListener("click", (event) => {
     event.stopPropagation();
+    if (pendingStage) return;
     retakeFrame(part, frame);
   });
   minis.append(orig, retake);
@@ -417,30 +547,426 @@ async function setUseOriginal(part, frame, value) {
   }
 }
 
-async function retakeFrame(part, frame) {
-  const message = window.prompt("Retake instruction for the AI (e.g. remove the wire top-left):", "");
-  if (message === null) return;
-  const mode = window.prompt("Mode: auto, heal, wash, light or clean (blank = auto):", "heal");
-  if (mode === null) return;
+const brushState = {
+  part: null,
+  frame: null,
+  strokes: [],
+  current: null,
+  tool: "remove",
+  drawing: false,
+  showOriginal: false,
+  panning: false,
+  panLast: null,
+  zoom: 1,
+  panX: 0,
+  panY: 0,
+  lastClient: null,
+  imgW: 0,
+  imgH: 0
+};
+
+function brushCanvas() { return $("brushcanvas"); }
+function brushContext() { return brushCanvas().getContext("2d"); }
+function brushStageEl() { return $("brushstage"); }
+function brushZoomEl() { return $("brushzoom"); }
+
+function brushLayoutSize() {
+  const zoomEl = brushZoomEl();
+  return [
+    Math.max(1, zoomEl.clientWidth || 1),
+    Math.max(1, zoomEl.clientHeight || 1)
+  ];
+}
+
+function brushRadiusNorm() {
+  const [width, height] = brushLayoutSize();
+  const size = Number($("brushsize").value) || 18;
+  return size / Math.max(1, Math.min(width, height));
+}
+
+function brushPoint(event) {
+  const rect = brushStageEl().getBoundingClientRect();
+  const sx = event.clientX - rect.left;
+  const sy = event.clientY - rect.top;
+  const ix = (sx - brushState.panX) / brushState.zoom;
+  const iy = (sy - brushState.panY) / brushState.zoom;
+  return [ix, iy, sx, sy];
+}
+
+function brushNormalized(event) {
+  const [ix, iy] = brushPoint(event);
+  const [width, height] = brushLayoutSize();
+  return [
+    Math.min(1, Math.max(0, ix / width)),
+    Math.min(1, Math.max(0, iy / height))
+  ];
+}
+
+function clampBrushPan() {
+  const rect = brushStageEl().getBoundingClientRect();
+  const [width, height] = brushLayoutSize();
+  const minX = Math.min(0, rect.width - width * brushState.zoom);
+  const minY = Math.min(0, rect.height - height * brushState.zoom);
+  brushState.panX = Math.min(0, Math.max(minX, brushState.panX));
+  brushState.panY = Math.min(0, Math.max(minY, brushState.panY));
+}
+
+function applyBrushZoom() {
+  const zoomEl = brushZoomEl();
+  if (!zoomEl) return;
+  zoomEl.style.transform =
+    "translate(" + brushState.panX.toFixed(2) + "px, " +
+    brushState.panY.toFixed(2) + "px) scale(" + brushState.zoom.toFixed(3) + ")";
+  $("brushzoomlevel").textContent = brushState.zoom.toFixed(1) + "x";
+}
+
+function resetBrushZoom() {
+  brushState.zoom = 1;
+  brushState.panX = 0;
+  brushState.panY = 0;
+  brushState.panning = false;
+  brushState.panLast = null;
+  applyBrushZoom();
+}
+
+function updateBrushCursor(event) {
+  const cursor = $("brushcursor");
+  if (!cursor) return;
+  if (!event || !brushState.frame || $("brushmask").hidden) {
+    cursor.style.display = "none";
+    return;
+  }
+  const [ix, iy] = brushPoint(event);
+  const [width, height] = brushLayoutSize();
+  if (ix < 0 || iy < 0 || ix > width || iy > height) {
+    cursor.style.display = "none";
+    return;
+  }
+  const size = Number($("brushsize").value) || 18;
+  cursor.style.display = "block";
+  cursor.style.left = ix.toFixed(1) + "px";
+  cursor.style.top = iy.toFixed(1) + "px";
+  cursor.style.width = (size * 2).toFixed(1) + "px";
+  cursor.style.height = (size * 2).toFixed(1) + "px";
+}
+
+function setBrushSize(value) {
+  const slider = $("brushsize");
+  const size = Math.max(Number(slider.min) || 4, Math.min(Number(slider.max) || 60, Number(value) || 18));
+  slider.value = String(size);
+  const readout = $("brushsizeval");
+  if (readout) readout.textContent = String(size);
+  if (brushState.lastClient) updateBrushCursor(brushState.lastClient);
+}
+
+function zoomBrushAt(event, factor) {
+  const rect = brushStageEl().getBoundingClientRect();
+  const [width, height] = brushLayoutSize();
+  const sx = event.clientX - rect.left;
+  const sy = event.clientY - rect.top;
+  const ix = (sx - brushState.panX) / brushState.zoom;
+  const iy = (sy - brushState.panY) / brushState.zoom;
+  const next = Math.max(1, Math.min(4, brushState.zoom * factor));
+  if (next <= 1.001) {
+    resetBrushZoom();
+    return;
+  }
+  brushState.zoom = next;
+  brushState.panX = sx - ix * next;
+  brushState.panY = sy - iy * next;
+  clampBrushPan();
+  applyBrushZoom();
+}
+
+function redrawBrush() {
+  const canvas = brushCanvas();
+  const ctx = brushContext();
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  ctx.lineCap = "round";
+  ctx.lineJoin = "round";
+  const scale = Math.min(canvas.width, canvas.height);
+  for (const stroke of brushState.strokes) {
+    if (!stroke.points.length) continue;
+    const color = stroke.kind === "keep" ? "rgba(52,211,153,.42)" : "rgba(248,113,113,.46)";
+    ctx.strokeStyle = color;
+    ctx.fillStyle = color;
+    ctx.lineWidth = Math.max(1, stroke.radius * scale * 2);
+    const first = stroke.points[0];
+    ctx.beginPath();
+    ctx.moveTo(first[0] * canvas.width, first[1] * canvas.height);
+    for (const point of stroke.points.slice(1)) {
+      ctx.lineTo(point[0] * canvas.width, point[1] * canvas.height);
+    }
+    ctx.stroke();
+    for (const point of stroke.points) {
+      ctx.beginPath();
+      ctx.arc(point[0] * canvas.width, point[1] * canvas.height, Math.max(1, stroke.radius * scale), 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+}
+
+function setBrushTool(tool) {
+  brushState.tool = tool;
+  $("brushtoolremove").classList.toggle("on", tool === "remove");
+  $("brushtoolkeep").classList.toggle("on", tool === "keep");
+  const cursor = $("brushcursor");
+  if (cursor) {
+    cursor.style.borderColor = tool === "keep"
+      ? "rgba(52,211,153,.95)"
+      : "rgba(248,113,113,.95)";
+  }
+}
+
+function openBrush(part, frame) {
+  const url = frame.previewUrl || frame.originalUrl;
+  if (!url) { toast("No image for this photo yet.", true); return; }
+  brushState.part = part;
+  brushState.frame = frame;
+  brushState.strokes = [];
+  brushState.current = null;
+  brushState.drawing = false;
+  brushState.showOriginal = false;
+  brushState.lastClient = null;
+  resetBrushZoom();
+  $("brushcursor").style.display = "none";
+  setBrushSize($("brushsize").value);
+  $("brushcompare").textContent = "Show original";
+  $("brushcompare").disabled = !frame.originalUrl;
+  $("brushcompare").title = "Preview only; strokes still apply to the current edit";
+  $("brushtitle").textContent = "Retake #" + (frame.order || frame.frameId) + " — " + (part.partNumber || part.barcode);
+  $("brushtitle").textContent += (frame.editCount ? " \u00b7 edit " + frame.editCount : " \u00b7 new");
+  $("brushobject").checked = true;
+  $("brushover").checked = true;
+  $("brushfromoriginal").checked = false;
+  if ($("brushmode")) $("brushmode").value = "inherit";
+  $("brushmessage").value = "";
+  $("brushqueue").disabled = false;
+  $("brushmask").hidden = false;
+  const img = $("brushimg");
+  const loaded = () => {
+    const canvas = brushCanvas();
+    brushState.imgW = img.naturalWidth || img.width || 1;
+    brushState.imgH = img.naturalHeight || img.height || 1;
+    canvas.width = brushState.imgW;
+    canvas.height = brushState.imgH;
+    redrawBrush();
+    applyBrushZoom();
+  };
+  img.onload = loaded;
+  img.src = url;
+  if (img.complete && img.naturalWidth) loaded();
+  setBrushTool("remove");
+}
+
+function closeBrush() {
+  $("brushmask").hidden = true;
+  brushState.part = null;
+  brushState.frame = null;
+  brushState.strokes = [];
+  brushState.current = null;
+  brushState.drawing = false;
+  const canvas = brushCanvas();
+  brushContext().clearRect(0, 0, canvas.width, canvas.height);
+}
+
+async function queueBrushRetake() {
+  const part = brushState.part;
+  const frame = brushState.frame;
+  if (!part || !frame) return;
+  const button = $("brushqueue");
+  button.disabled = true;
+  const message = $("brushmessage").value.trim();
+  const hints = brushState.strokes.length
+    ? {
+        space: "normalized",
+        width: brushState.imgW,
+        height: brushState.imgH,
+        objectAware: $("brushobject").checked,
+        overProduct: $("brushover").checked,
+        strokes: brushState.strokes
+      }
+    : {};
   toast("Queueing retake for #" + (frame.order || frame.frameId) + "...");
   try {
+    const payload = { message, hints, fromOriginal: $("brushfromoriginal").checked };
+    const modeChoice = $("brushmode") ? $("brushmode").value : "inherit";
+    if (modeChoice && modeChoice !== "inherit") payload.mode = modeChoice;
     const response = await fetch(
       "/api/items/" + encodeURIComponent(part.barcode) + "/frames/" +
       encodeURIComponent(frame.frameId) + "/retake",
       {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ message, mode: String(mode || "").trim().toLowerCase(), hints: {} })
+        body: JSON.stringify(payload)
       }
     );
     const data = await response.json().catch(() => ({}));
     if (!response.ok) throw new Error(data.error || ("retake returned " + response.status));
-    toast("Retake queued with the operator message.");
+    if (data.already) {
+      toast("This photo is already staging; wait for it to finish.");
+      closeBrush();
+      refresh({ quiet: true });
+      return;
+    }
+    retakeWatch.set(part.barcode + "/" + frame.frameId, {
+      barcode: part.barcode,
+      frameId: frame.frameId,
+      at: Date.now()
+    });
+    lastStageNotice = null;
+    const base = data.input === "original" ? "from original" : "on the current edit";
+    toast("Retake queued (" + base + ")" + (brushState.strokes.length ? " with " + brushState.strokes.length + " stroke(s)" : "") + " \u2014 watching staging\u2026");
+    closeBrush();
     refresh({ quiet: true });
   } catch (error) {
+    button.disabled = false;
     toast("Retake failed: " + (error.message || error), true);
   }
 }
+
+function wireBrush() {
+  const canvas = brushCanvas();
+  const stage = brushStageEl();
+  canvas.addEventListener("pointerdown", (event) => {
+    brushState.lastClient = { clientX: event.clientX, clientY: event.clientY };
+    updateBrushCursor(event);
+    if ($("brushmask").hidden) return;
+    event.preventDefault();
+    if (event.button === 1 || (event.button === 0 && event.shiftKey)) {
+      brushState.panning = true;
+      brushState.panLast = { x: event.clientX, y: event.clientY };
+      canvas.setPointerCapture(event.pointerId);
+      return;
+    }
+    if (event.button !== 0) return;
+    brushState.drawing = true;
+    const radius = brushRadiusNorm();
+    brushState.current = { kind: brushState.tool, radius, points: [brushNormalized(event)] };
+    brushState.strokes.push(brushState.current);
+    canvas.setPointerCapture(event.pointerId);
+    redrawBrush();
+  });
+  canvas.addEventListener("pointermove", (event) => {
+    brushState.lastClient = { clientX: event.clientX, clientY: event.clientY };
+    if (brushState.panning && brushState.panLast) {
+      event.preventDefault();
+      brushState.panX += event.clientX - brushState.panLast.x;
+      brushState.panY += event.clientY - brushState.panLast.y;
+      brushState.panLast = { x: event.clientX, y: event.clientY };
+      clampBrushPan();
+      applyBrushZoom();
+      updateBrushCursor(event);
+      return;
+    }
+    updateBrushCursor(event);
+    if (!brushState.drawing || !brushState.current) return;
+    event.preventDefault();
+    brushState.current.points.push(brushNormalized(event));
+    redrawBrush();
+  });
+  const end = (event) => {
+    if (brushState.panning) {
+      brushState.panning = false;
+      brushState.panLast = null;
+      try { canvas.releasePointerCapture(event.pointerId); } catch (_) {}
+      updateBrushCursor(event);
+      return;
+    }
+    if (!brushState.drawing) return;
+    brushState.drawing = false;
+    if (brushState.current && !brushState.current.points.length) {
+      brushState.strokes.pop();
+    }
+    brushState.current = null;
+    try { canvas.releasePointerCapture(event.pointerId); } catch (_) {}
+    redrawBrush();
+    updateBrushCursor(event);
+  };
+  canvas.addEventListener("pointerup", end);
+  canvas.addEventListener("pointercancel", end);
+  canvas.addEventListener("pointerleave", () => { $("brushcursor").style.display = "none"; });
+  canvas.addEventListener("pointerenter", (event) => updateBrushCursor(event));
+  canvas.addEventListener("auxclick", (event) => { if (event.button === 1) event.preventDefault(); });
+  stage.addEventListener("wheel", (event) => {
+    if ($("brushmask").hidden) return;
+    if (!event.altKey && !event.ctrlKey) return;
+    event.preventDefault();
+    brushState.lastClient = { clientX: event.clientX, clientY: event.clientY };
+    if (event.altKey) {
+      const step = event.deltaY < 0 ? 2 : -2;
+      setBrushSize(Number($("brushsize").value) + step);
+    } else {
+      zoomBrushAt(event, Math.exp(-event.deltaY * 0.0015));
+    }
+    updateBrushCursor(event);
+  }, { passive: false });
+  $("brushsize").addEventListener("input", (event) => setBrushSize(event.target.value));
+  $("brushzoomlevel").addEventListener("click", () => {
+    resetBrushZoom();
+    if (brushState.lastClient) updateBrushCursor(brushState.lastClient);
+  });
+  $("brushtoolremove").addEventListener("click", () => setBrushTool("remove"));
+  $("brushtoolkeep").addEventListener("click", () => setBrushTool("keep"));
+  $("brushundo").addEventListener("click", () => { brushState.strokes.pop(); redrawBrush(); });
+  $("brushclear").addEventListener("click", () => { brushState.strokes = []; redrawBrush(); });
+  $("brushreset").addEventListener("click", () => {
+    brushState.strokes = [];
+    brushState.current = null;
+    brushState.showOriginal = false;
+    setBrushTool("remove");
+    $("brushobject").checked = true;
+    $("brushover").checked = true;
+    $("brushfromoriginal").checked = false;
+    $("brushcompare").textContent = "Show original";
+    const frame = brushState.frame;
+    if (frame) $("brushimg").src = frame.previewUrl || frame.originalUrl;
+    resetBrushZoom();
+    redrawBrush();
+  });
+  $("brushcompare").addEventListener("click", () => {
+    const frame = brushState.frame;
+    if (!frame) return;
+    const showOriginal = !brushState.showOriginal;
+    const next = showOriginal
+      ? (frame.originalUrl || frame.previewUrl)
+      : (frame.previewUrl || frame.originalUrl);
+    brushState.showOriginal = showOriginal;
+    $("brushcompare").textContent = showOriginal ? "Show current" : "Show original";
+    $("brushimg").src = next;
+    resetBrushZoom();
+  });
+  $("brushcancel").addEventListener("click", closeBrush);
+  $("brushqueue").addEventListener("click", queueBrushRetake);
+  $("brushmask").addEventListener("click", (event) => {
+    if (event.target === $("brushmask")) closeBrush();
+  });
+  document.addEventListener("keydown", (event) => {
+    if ($("brushmask").hidden) return;
+    if (event.key === "Escape") { closeBrush(); return; }
+    const target = event.target;
+    const tag = (target && target.tagName) || "";
+    const inField = tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" ||
+      (target && target.isContentEditable);
+    if (!inField && (event.ctrlKey || event.metaKey) && !event.shiftKey &&
+        String(event.key).toLowerCase() === "z") {
+      event.preventDefault();
+      if (brushState.strokes.length) { brushState.strokes.pop(); redrawBrush(); }
+      return;
+    }
+    // Alt is used for fine brush-size/zoom; stop it from stealing focus to the
+    // browser menu or triggering Alt+Arrow history navigation mid-stroke.
+    if (event.altKey) event.preventDefault();
+  });
+  document.addEventListener("keyup", (event) => {
+    if (event.key === "Alt" && !$("brushmask").hidden) event.preventDefault();
+  });
+}
+
+function retakeFrame(part, frame) {
+  openBrush(part, frame);
+}
+wireBrush();
 
 async function moveFrameTo(targetPart, drag) {
   if (!drag) return;
@@ -521,6 +1047,27 @@ async function toggleTransparent(part) {
     part.transparent = !next;
     paint();
     toast("Could not set transparent: " + (error.message || error), true);
+  }
+}
+
+async function setBackgroundMode(part, mode) {
+  if (part.busy) return;
+  const label = mode === "contrast" ? "Contrast (keep paper)" : mode === "drop" ? "Drop (flat)" : "Auto";
+  toast("Background: " + label + " for " + part.barcode + "; re-staging from original...");
+  try {
+    const response = await fetch("/api/items/" + encodeURIComponent(part.barcode) + "/stage-mode", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ mode, restage: true, fromOriginal: true })
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(data.error || ("stage-mode returned " + response.status));
+    part.stageMode = mode;
+    toast("Background: " + label + " for " + part.barcode + "; re-staging " +
+      (data.queued || []).length + " photo(s)...");
+    setTimeout(() => refresh(), 1500);
+  } catch (error) {
+    toast("Could not set background: " + (error.message || error), true);
   }
 }
 
@@ -615,6 +1162,22 @@ function renderPart(part) {
   transparentBtn.title = "Transparent item: heal/clone the real paper instead of cutting out. Click to toggle and re-stage.";
   transparentBtn.addEventListener("click", () => toggleTransparent(part));
 
+  const bgSelect = document.createElement("select");
+  bgSelect.className = "btn small";
+  bgSelect.dataset.act = "background";
+  bgSelect.title = "Background strategy. Contrast keeps the real paper so whites/transparents keep their edge; Drop flattens the background for speed (clipped clutter removed). Re-stages this part from the original.";
+  [["auto", "Background: auto"], ["contrast", "Contrast"], ["drop", "Drop"]].forEach(([value, text]) => {
+    const option = document.createElement("option");
+    option.value = value;
+    option.textContent = text;
+    bgSelect.appendChild(option);
+  });
+  const rawMode = String(part.stageMode || part.stage_mode || "").toLowerCase();
+  bgSelect.value = rawMode === "wash" || rawMode === "heal" || rawMode === "contrast"
+    ? "contrast"
+    : rawMode === "clean" || rawMode === "drop" ? "drop" : "auto";
+  bgSelect.addEventListener("change", () => setBackgroundMode(part, bgSelect.value));
+
   const spacer = document.createElement("span");
   spacer.className = "spacer";
 
@@ -625,7 +1188,7 @@ function renderPart(part) {
   updateBtn.textContent = "Update main page";
   updateBtn.addEventListener("click", () => updatePart(part));
 
-  actions.append(addLabel, glassBtn, transparentBtn, targetBtn, spacer, updateBtn);
+  actions.append(addLabel, glassBtn, transparentBtn, bgSelect, targetBtn, spacer, updateBtn);
   el.appendChild(actions);
 
   part.el = el;
@@ -827,11 +1390,100 @@ setInterval(() => {
   }, 1200);
 }, 6000);
 
+function stageFrames(data) {
+  const out = [];
+  (data.parts || []).forEach((part) => {
+    (part.frames || []).forEach((frame) => out.push({ part, frame }));
+  });
+  return out;
+}
+
+function stageLabel(frame) {
+  const n = frame.order || frame.frameId;
+  const status = frame.stageStatus || "done";
+  if (status !== "done" && status !== "error") {
+    return "#" + n + " " + (frame.requestedMode || frame.mode || "stage") +
+      (status === "running" ? " running" : " queued");
+  }
+  const requested = frame.requestedMode || "";
+  const mode = frame.mode || "";
+  const arrow = requested && mode && requested !== mode ? requested + "\u2192" + mode : (mode || requested || "done");
+  const fallback = frame.fallbackReason || (requested && mode && requested !== mode) ? " (fallback)" : "";
+  const verdict = frame.eval && frame.eval.verdict ? " \u00b7 eval " + String(frame.eval.verdict).toUpperCase() : "";
+  const brush = frame.hintRemovePixels
+    ? " \u00b7 brush " + Number(frame.hintRemovePixels).toLocaleString() + " px"
+    : "";
+  const base = frame.stageInput === "current" ? " \u00b7 on edit" : "";
+  const edits = frame.editCount ? " \u00b7 edit " + frame.editCount : "";
+  return "#" + n + " " + arrow + fallback + verdict + brush + base + edits;
+}
+
+function updateStagingBar(data) {
+  lastStageData = data;
+  const bar = $("stagingbar");
+  const spin = $("stagingspin");
+  const text = $("stagingtext");
+  if (!bar || !text) return;
+  const frames = stageFrames(data);
+  const pending = frames.filter(({ frame }) =>
+    frame.stageStatus && frame.stageStatus !== "done" && frame.stageStatus !== "error");
+
+  for (const [key, watch] of Array.from(retakeWatch.entries())) {
+    if (Date.now() - watch.at > 300000) retakeWatch.delete(key);
+  }
+
+  for (const [key, watch] of Array.from(retakeWatch.entries())) {
+    const hit = frames.find(({ part, frame }) => part.barcode === watch.barcode && frame.frameId === watch.frameId);
+    if (!hit) continue;
+    const status = hit.frame.stageStatus || "done";
+    if (status === "done" || status === "error") {
+      retakeWatch.delete(key);
+      const verdict = hit.frame.eval ? String(hit.frame.eval.verdict).toUpperCase() : status;
+      const bad = status === "error" || verdict === "BLOCK";
+      lastStageNotice = { text: stageLabel(hit.frame), cls: bad ? "bad" : "done", at: Date.now() };
+      toast("Retake " + lastStageNotice.text + (status === "error" ? " (failed)" : ""), bad);
+      setTimeout(() => refresh({ quiet: true }), 0);
+    }
+  }
+
+  const watched = Array.from(retakeWatch.values())
+    .map((watch) => frames.find(({ part, frame }) => part.barcode === watch.barcode && frame.frameId === watch.frameId))
+    .filter(Boolean)
+    .map((hit) => hit.frame);
+
+  if (pending.length || watched.length) {
+    const running = pending.filter(({ frame }) => frame.stageStatus === "running");
+    const queued = pending.filter(({ frame }) => frame.stageStatus === "queued");
+    const focus = (running[0] && running[0].frame) || watched[0] || (pending[0] && pending[0].frame);
+    text.textContent = "Staging " + running.length + " running \u00b7 " + queued.length + " queued" +
+      (focus ? " \u2014 " + stageLabel(focus) : "");
+    bar.hidden = false;
+    bar.className = "stagingbar";
+    spin.hidden = false;
+    return;
+  }
+  if (lastStageNotice && Date.now() - lastStageNotice.at < 60000) {
+    text.textContent = "Last stage: " + lastStageNotice.text;
+    bar.hidden = false;
+    bar.className = "stagingbar " + lastStageNotice.cls;
+    spin.hidden = true;
+    return;
+  }
+  lastStageNotice = null;
+  bar.hidden = true;
+}
+
+
 function signatureOf(data) {
   const parts = (data.parts || []).map((part) => [
     part.barcode,
     (part.frames || []).map((frame) => frame.frameId + (frame.supersededBy ? "@" + frame.supersededBy : "") +
-      ":" + ((frame.eval && frame.eval.verdict) || "")).join(","),
+      ":" + ((frame.eval && frame.eval.verdict) || "") +
+      ":" + (frame.stageStatus || "") +
+      ":" + (frame.stageVersion || "") +
+      ":" + (frame.mode || "") +
+      ":" + (frame.requestedMode || "") +
+      ":" + (frame.useOriginal ? 1 : 0)).join(","),
     (part.selected || []).join(","),
     part.pending ? 1 : 0,
     part.ready === false ? 1 : 0,
@@ -863,6 +1515,7 @@ async function refresh(options) {
     }
     if (!response.ok) throw new Error("stage returned " + response.status);
     const data = await response.json();
+    updateStagingBar(data);
     try {
       const selection = await fetch("/api/selection", { cache: "no-store" }).then((r) => r.json());
       activeBarcode = String((selection && selection.active) || "").toLowerCase();
@@ -923,6 +1576,7 @@ async function refresh(options) {
         missing: Boolean(raw.missing),
         noItem: Boolean(raw.noItem),
         glass: Boolean(raw.glass),
+        stageMode: raw.stage_mode || "",
         busy: false
       };
       state.set(part.barcode, part);
@@ -944,7 +1598,36 @@ async function refresh(options) {
   }
 }
 
+async function resetDemo() {
+  try {
+    const response = await fetch("/api/stage/parts", { cache: "no-store" });
+    const data = await response.json();
+    const demo = (data.parts || []).filter((part) => /^(MOCK|UITEST|SMOKE|TEST)/i.test(part.barcode || ""));
+    if (!demo.length) {
+      toast("No demo parts to reset.", true);
+      return;
+    }
+    if (!window.confirm("Reset " + demo.length + " demo part(s) to the original capture? This discards every retake edit and re-stages them.")) return;
+    let queued = 0;
+    for (const part of demo) {
+      const reset = await fetch(
+        "/api/items/" + encodeURIComponent(part.barcode) + "/reset-edits",
+        { method: "POST" }
+      );
+      if (reset.ok) {
+        const body = await reset.json().catch(() => ({}));
+        queued += Number(body.queued) || 0;
+      }
+    }
+    toast("Reset queued for " + queued + " frame(s); original captures preserved.");
+    refresh({ quiet: true });
+  } catch (error) {
+    toast("Reset failed: " + (error.message || error), true);
+  }
+}
+
 $("refresh").addEventListener("click", () => refresh());
+$("resetdemo").addEventListener("click", resetDemo);
 $("pushall").addEventListener("click", () => pushAll());
 if (params.get("tab")) tabId = params.get("tab");
 if (params.get("session")) sessionId = params.get("session");
@@ -990,9 +1673,20 @@ if ("EventSource" in window) {
   } catch (_) {}
 }
 setInterval(maybePoll, 4000);
+// While a stage/retake is pending, poll faster so the card and the staging bar
+// show queued -> running -> done instead of waiting for the 4s refresh.
+setInterval(() => {
+  if (document.hidden) return;
+  if (retakeWatch.size) { refresh({ quiet: true }); return; }
+  if (!lastStageData) return;
+  const pending = stageFrames(lastStageData).some(({ frame }) =>
+    frame.stageStatus && frame.stageStatus !== "done" && frame.stageStatus !== "error");
+  if (pending) refresh({ quiet: true });
+}, 1500);
 bindAndRefresh();
 setTimeout(ping, 300);
 setTimeout(ping, 1500);
 </script>
 </body>
 </html>
+

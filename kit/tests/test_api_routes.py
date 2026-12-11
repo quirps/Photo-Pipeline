@@ -18,10 +18,12 @@ def test_health_and_info(client, appmod):
 
 
 def test_pages_serve(client):
-    for path in ("/", "/review", "/review-classic", "/verify", "/mobile", "/stage", "/capture"):
+    for path in ("/", "/review", "/review-classic", "/verify", "/mobile", "/stage", "/capture", "/mock.html"):
         resp = client.get(path)
         assert resp.status_code == 200, (path, resp.status_code)
         assert resp.text
+    mock = client.get("/mock.html").text
+    assert "Mock folder import" in mock and "Instant mock" in mock
 
 
 def test_service_worker_and_manifest(client):

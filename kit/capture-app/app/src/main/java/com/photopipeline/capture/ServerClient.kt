@@ -20,6 +20,10 @@ object ServerClient {
         token: String,
         jpeg: ByteArray,
         mode: String = "wash",
+        glass: Boolean = false,
+        transparent: Boolean = false,
+        message: String = "",
+        hints: String = "",
         requestId: String = ""
     ): StageOutput {
         val boundary = "----Pipeline${UUID.randomUUID().toString().replace("-", "")}"
@@ -30,7 +34,20 @@ object ServerClient {
         text("$mode\r\n")
         text("--$boundary\r\n")
         text("Content-Disposition: form-data; name=\"glass\"\r\n\r\n")
-        text("0\r\n")
+        text(if (glass) "1\r\n" else "0\r\n")
+        text("--$boundary\r\n")
+        text("Content-Disposition: form-data; name=\"transparent\"\r\n\r\n")
+        text(if (transparent) "1\r\n" else "0\r\n")
+        if (message.isNotBlank()) {
+            text("--$boundary\r\n")
+            text("Content-Disposition: form-data; name=\"message\"\r\n\r\n")
+            text("$message\r\n")
+        }
+        if (hints.isNotBlank()) {
+            text("--$boundary\r\n")
+            text("Content-Disposition: form-data; name=\"hints\"\r\n\r\n")
+            text("$hints\r\n")
+        }
         text("--$boundary\r\n")
         text("Content-Disposition: form-data; name=\"fast\"\r\n\r\n")
         text("1\r\n")
@@ -162,6 +179,8 @@ object ServerClient {
         prestaged: Boolean = false,
         original: ByteArray? = null,
         stageinfo: String = "",
+        stageMode: String = "",
+        transparent: Boolean = false,
         uploadId: String = ""
     ): JSONObject {
         val boundary = "----Pipeline${UUID.randomUUID().toString().replace("-", "")}"
@@ -179,6 +198,16 @@ object ServerClient {
         if (prestaged) {
             text("--$boundary\r\n")
             text("Content-Disposition: form-data; name=\"prestaged\"\r\n\r\n")
+            text("1\r\n")
+        }
+        if (stageMode.isNotBlank()) {
+            text("--$boundary\r\n")
+            text("Content-Disposition: form-data; name=\"stage_mode\"\r\n\r\n")
+            text("$stageMode\r\n")
+        }
+        if (transparent) {
+            text("--$boundary\r\n")
+            text("Content-Disposition: form-data; name=\"transparent\"\r\n\r\n")
             text("1\r\n")
         }
         if (context.isNotBlank()) {

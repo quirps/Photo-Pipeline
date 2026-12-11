@@ -6,6 +6,7 @@ state between tests.
 from __future__ import annotations
 
 import json
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import cv2
@@ -351,6 +352,202 @@ def test_glass_and_stage_mode_overrides(client, appmod, make_barcode):
     mode = client.post(f"/api/items/{bc}/stage-mode", json={"mode": "light", "restage": False})
     assert mode.status_code == 200 and mode.json()["stage_mode"] == "light"
     assert client.post(f"/api/items/{bc}/stage-mode", json={"mode": "bogus"}).status_code == 400
+
+
+def test_upload_persists_stage_mode_and_transparent(client, appmod, make_barcode):
+    # The phone/relay sends its stage intent; the main server must remember it so
+    # a later restage does not cut out a transparent item.
+    bc = make_barcode("META")
+    image = np.full((160, 160, 3), 220, np.uint8)
+    cv2.rectangle(image, (40, 40), (120, 120), (60, 90, 180), -1)
+    resp = client.post(
+        "/upload",
+        files={"file": ("meta.jpg", encode_jpeg(image), "image/jpeg")},
+        data={"barcode": bc, "stage_mode": "heal", "transparent": "1"},
+    )
+    assert resp.status_code == 200, resp.text
+    item = appmod.STORE.get(bc)
+    assert item["stage_mode"] == "heal"
+    assert item["transparent"] is True
+
+
+def test_retake_stores_message_mode_and_hints(client, appmod, make_barcode):
+    bc = make_barcode("BRH")
+    body = _two_hop(client, bc, 91)
+    fid = body["frameId"]
+    hints = {
+        "space": "normalized",
+        "strokes": [{"kind": "remove", "radius": 0.02, "points": [[0.1, 0.1]]}],
+    }
+    resp = client.post(
+        f"/api/items/{bc}/frames/{fid}/retake",
+        json={"message": "remove the wire top-left", "mode": "heal", "hints": hints},
+    )
+    assert resp.status_code == 200, resp.text
+    frame = _frame(appmod, bc, fid)
+    assert frame["retakeMessage"] == "remove the wire top-left"
+    assert frame["retakeHints"] == hints
+    assert appmod.STORE.get(bc)["stage_mode"] == "heal"
+
+
+def test_reset_edits_restores_original_chain(client, appmod, make_barcode):
+    bc = make_barcode("RSET")
+    body = _two_hop(client, bc, 81)
+    fid = body["frameId"]
+    appmod.STORE.update_frame(
+        bc,
+        fid,
+        retakeMessage="edit me",
+        retakeHints={"space": "normalized", "strokes": [{"kind": "remove", "radius": 0.02, "points": [[0.2, 0.4]]}]},
+        stageInput="current",
+        editCount=2,
+        useOriginal=True,
+    )
+    resp = client.post(f"/api/items/{bc}/reset-edits")
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["queued"] >= 1
+    frame = _frame(appmod, bc, fid)
+    assert frame["stageInput"] == "original"
+    assert int(frame.get("editCount") or 0) == 0
+    assert not frame.get("retakeHints")
+    assert not frame.get("useOriginal")
+    assert frame["stage"]["status"] == "queued"
+
+
+def test_stage_board_window_crosses_midnight(appmod):
+    # The board must not go blank at local midnight while a shift is running.
+    now = datetime.now(timezone.utc)
+    assert appmod._item_staged_today(
+        {"created": (now - timedelta(hours=5)).isoformat()}, "whatever"
+    )
+    assert not appmod._item_staged_today(
+        {"created": (now - timedelta(hours=48)).isoformat()}, "whatever"
+    )
+    assert appmod._item_staged_today({"created": now.isoformat()}, "whatever")
+
+
+def test_retake_builds_on_current_stage(client, appmod, make_barcode):
+    # Retakes must compound: start from the last cleaned result, keep the raw
+    # capture intact, and never stack a second stage on the same cleanup dir.
+    bc = make_barcode("CMPD")
+    body = _two_hop(client, bc, 71)
+    fid = body["frameId"]
+    raw = Path(_frame(appmod, bc, fid)["path"])
+    cleaned = Path(appmod.CLEANUP_ROOT) / body["stageId"] / "cleaned.png"
+    assert cleaned.is_file()
+
+    hints = {"space": "normalized", "strokes": [{"kind": "remove", "radius": 0.02, "points": [[0.5, 0.5]]}]}
+    resp = client.post(
+        f"/api/items/{bc}/frames/{fid}/retake",
+        json={"message": "finish the bar", "mode": "heal", "hints": hints},
+    )
+    assert resp.status_code == 200, resp.text
+    payload = resp.json()
+    assert payload["input"] == "current"
+    frame = _frame(appmod, bc, fid)
+    assert frame["stageInput"] == "current"
+    assert Path(frame["path"]) == raw
+    work = Path(frame["stageInputPath"])
+    assert work.is_file() and work.parent.name == "work"
+    assert work.read_bytes() == cleaned.read_bytes()
+
+    # A second retake while queued must not race the same cleanup directory.
+    again = client.post(
+        f"/api/items/{bc}/frames/{fid}/retake",
+        json={"message": "", "mode": "heal", "hints": {}},
+    )
+    assert again.status_code == 200
+    assert again.json().get("already") is True
+
+    # Explicit reset stages from the raw capture again.
+    appmod.STORE.update_frame(
+        bc,
+        fid,
+        stage={"status": "done", "id": body["stageId"], "updated": datetime.now(timezone.utc).isoformat()},
+    )
+    reset = client.post(
+        f"/api/items/{bc}/frames/{fid}/retake",
+        json={"message": "", "mode": "heal", "hints": {}, "fromOriginal": True},
+    )
+    assert reset.status_code == 200, reset.text
+    assert reset.json()["input"] == "original"
+    assert Path(_frame(appmod, bc, fid)["stageInputPath"]) == raw
+
+    # "Use original" is an output choice, not a retake reset: only the explicit
+    # fromOriginal flag discards the edit chain.
+    appmod.STORE.update_frame(
+        bc,
+        fid,
+        useOriginal=True,
+        stage={"status": "done", "id": body["stageId"], "updated": datetime.now(timezone.utc).isoformat()},
+    )
+    keep = client.post(
+        f"/api/items/{bc}/frames/{fid}/retake",
+        json={"message": "", "mode": "heal", "hints": {}},
+    )
+    assert keep.status_code == 200, keep.text
+    assert keep.json()["input"] == "current"
+
+
+def test_stage_parts_shows_pending_and_versions(client, appmod, make_barcode):
+    # The board must keep a photo visible while it re-stages and its preview URL
+    # must change so the browser reloads the fresh image after the retake.
+    bc = make_barcode("PEND")
+    up = client.post(
+        "/upload",
+        files={"file": ("shot.jpg", _jpeg(61), "image/jpeg")},
+        data={"barcode": bc, "fast": "1"},
+    )
+    assert up.status_code == 200, up.text
+    body = up.json()
+    fid = body["frameId"]
+    sid = body["stageId"]
+
+    parts = client.get("/api/stage/parts").json()
+    part = next(p for p in parts["parts"] if p["barcode"] == bc)
+    frame = next(f for f in part["frames"] if f["frameId"] == fid)
+    assert frame["stageStatus"] == "queued"
+    assert frame["eval"] is None
+    assert part["selected"] == []
+    assert frame["previewUrl"].startswith("/photos/")
+
+    # Complete the stage out-of-band, as the external worker would, and write
+    # the preview artifact the board links to.
+    stage_dir = Path(appmod.CLEANUP_ROOT) / sid
+    stage_dir.mkdir(parents=True, exist_ok=True)
+    (stage_dir / "cleaned-preview.jpg").write_bytes(_png(62))
+    appmod.STORE.update_frame(
+        bc,
+        fid,
+        stage={
+            "status": "done",
+            "id": sid,
+            "mode": "heal",
+            "requestedMode": "heal",
+            "updated": datetime.now(timezone.utc).isoformat(),
+            "rule": {"ok": True, "verdict": "pass", "checks": []},
+            "metrics": {"width": 320, "height": 240},
+            "hard_gate": {"fail": False, "violations": []},
+        },
+    )
+    parts = client.get("/api/stage/parts").json()
+    part = next(p for p in parts["parts"] if p["barcode"] == bc)
+    frame = next(f for f in part["frames"] if f["frameId"] == fid)
+    assert frame["stageStatus"] == "done"
+    assert "/cleanup/" in frame["previewUrl"] and "?v=" in frame["previewUrl"]
+    assert frame["eval"] and frame["eval"]["verdict"] == "ok"
+    assert fid in part["selected"]
+
+    # Re-stage: the frame stays on the board as pending, is not relayable, and
+    # the preview URL carries the new stage version.
+    restage = client.post(f"/api/items/{bc}/frames/{fid}/restage")
+    assert restage.status_code == 200
+    parts = client.get("/api/stage/parts").json()
+    part = next(p for p in parts["parts"] if p["barcode"] == bc)
+    frame = next(f for f in part["frames"] if f["frameId"] == fid)
+    assert frame["stageStatus"] == "queued"
+    assert part["selected"] == []
+    assert "?v=" in frame["previewUrl"]
 
 
 def test_restage_requeues_without_changing_ids(client, appmod, make_barcode):

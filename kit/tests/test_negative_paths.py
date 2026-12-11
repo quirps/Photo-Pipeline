@@ -4,6 +4,9 @@ from __future__ import annotations
 import base64
 import json
 
+import cv2
+import numpy as np
+
 from helpers import encode_jpeg, encode_png, random_image
 
 
@@ -58,6 +61,29 @@ def test_brighten_and_adjust_endpoints(client, appmod, make_barcode):
         f"/api/items/{bc}/frames/{fid}/adjust", json={"direction": "darken", "strength": 1.1}
     )
     assert dark.status_code == 200 and dark.content[:2] == b"\xff\xd8"
+
+
+def test_blank_upload_is_rejected(client, make_barcode):
+    bc = make_barcode("BLANK")
+    black = np.zeros((160, 160, 3), np.uint8)
+    resp = client.post(
+        "/upload",
+        files={"file": ("blank.jpg", encode_jpeg(black), "image/jpeg")},
+        data={"barcode": bc},
+    )
+    assert resp.status_code == 422, resp.text
+    assert "blank" in resp.json()["error"].lower()
+    assert resp.json()["blank"]["mean"] < 5
+
+    # A normal paper scene still uploads (the guard is not a darkness filter).
+    normal = np.full((160, 160, 3), 220, np.uint8)
+    cv2.rectangle(normal, (40, 40), (120, 120), (60, 90, 180), -1)
+    ok = client.post(
+        "/upload",
+        files={"file": ("ok.jpg", encode_jpeg(normal), "image/jpeg")},
+        data={"barcode": bc},
+    )
+    assert ok.status_code == 200, ok.text
 
 
 def test_cleanup_judge_missing_with_header(client):

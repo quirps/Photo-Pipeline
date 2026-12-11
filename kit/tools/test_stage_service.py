@@ -107,6 +107,72 @@ check(any(ev.get("stage") == "stage" and ev.get("event") == "request" for ev in 
       "stage service stores structured request logs", logs.get("count"))
 check(any(ev.get("event") == "done" for ev in logs["events"]), "stage service logs completion")
 
+# --- relay parity: heal + transparent + operator message/hints -----------------
+print("## relay parity (heal/transparent)")
+import json  # noqa: E402
+
+import stage  # noqa: E402
+
+calls: dict[str, object] = {}
+
+
+def fake_heal(image: np.ndarray, glass: bool = False, hints: dict | None = None) -> dict:
+    calls["glass"] = glass
+    calls["hints"] = hints
+    return {
+        "cleaned": image.copy(),
+        "mask_source": "fake-heal",
+        "lasso_info": {"mode": "heal"},
+        "metrics": {"heal_debris_pixels": 0},
+        "params": {"mode": "heal"},
+        "rule": {"ok": True, "verdict": "pass", "checks": []},
+    }
+
+
+_original_heal = stage.heal_stage
+stage.heal_stage = fake_heal  # type: ignore[assignment]
+try:
+    check("heal" in client.get("/health").json().get("modes", []),
+          "health advertises heal mode")
+
+    r = client.post(
+        "/stage",
+        files={"file": ("x.jpg", jpeg(3), "image/jpeg")},
+        data={
+            "mode": "heal",
+            "transparent": "1",
+            "message": "remove the wire top-left",
+            "hints": json.dumps({"points": [[0.5, 0.5]], "transparent": True}),
+        },
+        headers={"X-Stage-Token": "sekret"},
+    )
+    body = r.json()
+    check(r.status_code == 200, "heal stage succeeds", r.text[:200])
+    check(body.get("mode") == "heal", "reports heal", body.get("mode"))
+    check(body.get("transparent") is True, "echoes transparent", body.get("transparent"))
+    check(body.get("message") == "remove the wire top-left",
+          "echoes the operator message", body.get("message"))
+    check(body.get("hints", {}).get("points") == [[0.5, 0.5]],
+          "echoes brush hints", body.get("hints"))
+    check(calls.get("glass") is True, "transparent heal uses the wide glass band",
+          calls.get("glass"))
+    check((calls.get("hints") or {}).get("points") == [[0.5, 0.5]],
+          "brush hints reach heal", calls.get("hints"))
+
+    calls.clear()
+    r = client.post(
+        "/stage",
+        files={"file": ("x.jpg", jpeg(4), "image/jpeg")},
+        data={"mode": "wash", "transparent": "1"},
+        headers={"X-Stage-Token": "sekret"},
+    )
+    check(r.status_code == 200, "transparent wash succeeds", r.text[:200])
+    check(r.json().get("mode") == "heal",
+          "transparent wash reroutes to heal (never a cut-out)", r.json().get("mode"))
+    check(calls.get("glass") is True, "transparent reroute uses the wide band")
+finally:
+    stage.heal_stage = _original_heal  # type: ignore[assignment]
+
 print("\n" + "=" * 50)
 print(f"PASS={PASS} FAIL={len(FAILS)}")
 if FAILS:

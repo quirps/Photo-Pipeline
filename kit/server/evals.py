@@ -201,7 +201,18 @@ def evaluate_frame(
     if verdict and verdict != "pass":
         add("block", "rule", "Size/quality rule gate did not pass (" + verdict + ").")
 
-    if coverage is not None:
+    hint_only = bool(stage.get("hintOnly"))
+    hint_pixels = _num(metrics.get("heal_hint_remove_pixels")) or 0
+    if hint_only:
+        # The mask was implausible/none (close-up, wall, rembg failed), so the
+        # operator's brush repaired only the marked pixels. Mask coverage is
+        # meaningless here; do not block on it.
+        add(
+            "info",
+            "brush-remove",
+            f"Operator brush repaired {int(hint_pixels)} px; mask-size checks skipped.",
+        )
+    elif coverage is not None:
         if coverage >= 0.90:
             add("block", "mask-too-large", f"Mask covers {coverage * 100:.0f}% of the frame; product/backdrop were not separated.")
         elif coverage <= 0.02:

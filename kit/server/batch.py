@@ -514,6 +514,22 @@ def write_stage_artifacts(item_dir: Path, result: dict[str, Any], fast: bool = F
     preview("masks-preview.jpg", "masks")
 
 
+def _has_remove_hints(hints: dict[str, Any] | None) -> bool:
+    """True when the operator painted at least one remove stroke."""
+    if not isinstance(hints, dict):
+        return False
+    strokes = hints.get("strokes")
+    if isinstance(strokes, list):
+        for stroke in strokes:
+            if not isinstance(stroke, dict):
+                continue
+            kind = str(stroke.get("kind") or stroke.get("type") or "remove").lower()
+            if kind in ("remove", "erase") and stroke.get("points"):
+                return True
+    points = hints.get("points")
+    return isinstance(points, list) and bool(points)
+
+
 def render_to_dir(
     source: Path,
     item_dir: Path,
@@ -525,6 +541,8 @@ def render_to_dir(
     frame_id: str,
     stage_id: str,
     started_iso: str | None = None,
+    hints: dict[str, Any] | None = None,
+    original_source: Path | None = None,
 ) -> dict[str, Any]:
     """Stage ``source`` and write artifacts + result.json into ``item_dir``.
 
@@ -570,7 +588,11 @@ def render_to_dir(
 
     stage_started = time.perf_counter()
     closeup_info = classify_closeup(image)
-    if closeup_info.get("closeup"):
+    # The close-up guard must not swallow an explicit brush instruction: the
+    # operator marked exact pixels to remove, so heal runs and inpaints them
+    # while leaving the rest of the close-up as captured.
+    painted_remove = heal_mode and _has_remove_hints(hints)
+    if closeup_info.get("closeup") and not painted_remove:
         # Close-up of the product: there is little/no paper sheet to remove, so
         # keying the background out would erase the object. Keep the real
         # background with a gentle lightness pass.
@@ -584,7 +606,7 @@ def render_to_dir(
         _li["border_paper_fraction"] = closeup_info.get("border_paper_fraction")
         result["lasso_info"] = _li
     elif heal_mode:
-        result = heal_stage(image, glass=glass)
+        result = heal_stage(image, glass=glass, hints=hints)
     elif wash_mode:
         result = wash_stage(image, glass=glass)
     elif glass:
@@ -647,6 +669,33 @@ def render_to_dir(
     item_dir.mkdir(parents=True, exist_ok=True)
     write_started = time.perf_counter()
     write_stage_artifacts(item_dir, result, fast=artifact_fast)
+    # Keep the true raw capture as the displayed "original" even when this stage
+    # built on a previous cleaned edit. The diff/metrics still compare against
+    # the stage input; only the preview is restored from the raw.
+    if original_source is not None and original_source.is_file():
+        try:
+            raw_image = cv2.imread(str(original_source), cv2.IMREAD_COLOR)
+            if raw_image is not None:
+                height, width = result["original"].shape[:2]
+                if raw_image.shape[:2] != (height, width):
+                    raw_image = cv2.resize(
+                        raw_image, (width, height), interpolation=cv2.INTER_AREA
+                    )
+                longest = max(height, width)
+                if longest > 1600:
+                    scale = 1600 / longest
+                    raw_image = cv2.resize(
+                        raw_image,
+                        (int(width * scale), int(height * scale)),
+                        interpolation=cv2.INTER_AREA,
+                    )
+                cv2.imwrite(
+                    str(item_dir / "original-preview.jpg"),
+                    raw_image,
+                    [cv2.IMWRITE_JPEG_QUALITY, 88],
+                )
+        except Exception:  # noqa: BLE001 - preview restoration is best effort
+            pass
     write_ms = round((time.perf_counter() - write_started) * 1000, 1)
 
     artifacts = (
@@ -697,10 +746,15 @@ def render_to_dir(
         "mode": actual_mode,
         "requestedMode": mode_name,
         "fallback": bool(fallback_reason),
+        "fallbackReason": fallback_reason,
         "rule": result["rule"],
         "metrics": result["metrics"],
         "hardGate": hard_gate_info,
         "hard_gate": hard_gate_info,
+        "hintOnly": bool((result.get("params") or {}).get("hint_only")),
+        "hintRemovePixels": int(
+            (result.get("metrics") or {}).get("heal_hint_remove_pixels") or 0
+        ),
         "fast": fast,
         "stageMs": stage_ms,
         "writeMs": write_ms,
@@ -903,6 +957,8 @@ class StageQueue:
                 "status": "running",
                 "id": stage_id,
                 "startedAt": started_iso,
+                "requestedMode": requested_mode,
+                "fallback": False,
                 "fast": fast,
             },
         )
@@ -916,6 +972,10 @@ class StageQueue:
             frame_id=frame_id,
             stage_id=stage_id,
             started_iso=started_iso,
+            hints=job.get("retakeHints") or None,
+            original_source=Path(job["originalPath"])
+            if job.get("originalPath")
+            else None,
         )
         self.store.update_frame(barcode, frame_id, stage=out["stage"])
         data = out.get("data") or {}

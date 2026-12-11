@@ -117,6 +117,10 @@ def create_app() -> FastAPI:
 
     @app.get("/api/info")
     def info() -> dict[str, Any]:
+        try:
+            from cleanup import REMBG_MODEL as rembg_model
+        except Exception:  # noqa: BLE001 - info must never fail
+            rembg_model = ""
         return {
             "version": __version__,
             "backends": list(BACKENDS),
@@ -125,6 +129,7 @@ def create_app() -> FastAPI:
             "layouts": list(LAYOUTS),
             "image_exts": sorted(engine.IMAGE_EXTS),
             "rembg": bool(importlib.util.find_spec("rembg")),
+            "model": rembg_model,
             "cwd": os.getcwd(),
             "defaults": {
                 "backend": "auto" if importlib.util.find_spec("rembg") else "grabcut",

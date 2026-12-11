@@ -12,6 +12,7 @@ import android.os.Bundle
 import android.text.InputType
 import android.view.ViewGroup
 import android.widget.Button
+import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -27,6 +28,8 @@ class SettingsActivity : Activity() {
     private lateinit var token: EditText
     private lateinit var stageServer: EditText
     private lateinit var stageToken: EditText
+    private lateinit var stageMode: EditText
+    private lateinit var transparent: CheckBox
     private lateinit var updateUrl: EditText
     private lateinit var barcode: EditText
     private lateinit var status: TextView
@@ -90,6 +93,18 @@ class SettingsActivity : Activity() {
         stageToken.hint = "Matches the stage service --token"
         root.addView(stageToken)
 
+        root.addView(label("Stage mode (clean | heal | wash | light)"))
+        stageMode = field(prefs.getString("stage_mode", "clean") ?: "clean")
+        stageMode.hint = "heal keeps the real paper; clean cuts background out"
+        root.addView(stageMode)
+
+        transparent = CheckBox(this).apply {
+            text = "Transparent item (never cut out; route to heal)"
+            setTextColor(Color.rgb(238, 242, 247))
+            isChecked = prefs.getBoolean("transparent", false)
+        }
+        root.addView(transparent)
+
         root.addView(label("App update URL"))
         updateUrl = field(
             prefs.getString("update_url", AppUpdater.DEFAULT_UPDATE_URL)
@@ -110,6 +125,8 @@ class SettingsActivity : Activity() {
                 .putString("token", token.text.toString().trim())
                 .putString("stage_server", stageServer.text.toString().trim())
                 .putString("stage_token", stageToken.text.toString().trim())
+                .putString("stage_mode", stageMode.text.toString().trim().lowercase().ifBlank { "clean" })
+                .putBoolean("transparent", transparent.isChecked)
                 .putString("update_url", updateUrl.text.toString().trim())
                 .putString("barcode", barcode.text.toString().trim())
                 .apply()
@@ -155,6 +172,8 @@ class SettingsActivity : Activity() {
         sb.append("android ").append(Build.VERSION.RELEASE).append(" ").append(Build.MODEL).append("\n")
         sb.append("server ").append(prefs.getString("server", "")).append("\n")
         sb.append("stage_server ").append(prefs.getString("stage_server", "")).append("\n")
+        sb.append("stage_mode ").append(prefs.getString("stage_mode", "clean")).append("\n")
+        sb.append("transparent ").append(prefs.getBoolean("transparent", false)).append("\n")
         sb.append("stage_token ").append(if ((prefs.getString("stage_token", "") ?: "").isBlank()) "blank" else "set").append("\n")
         sb.append("barcode ").append(prefs.getString("barcode", "")).append("\n")
         sb.append("---- log ----\n")

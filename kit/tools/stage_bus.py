@@ -190,6 +190,10 @@ def cmd_worker(args: argparse.Namespace) -> int:
                 barcode=str(job.get("barcode") or ""),
                 frame_id=str(job.get("frameId") or ""),
                 stage_id=stage_id,
+                hints=job.get("retakeHints") or None,
+                original_source=Path(job["originalPath"])
+                if job.get("originalPath")
+                else None,
             )
         except Exception as exc:  # noqa: BLE001 - report and continue the batch
             print(f"FAILED {stage_id}: {exc}")

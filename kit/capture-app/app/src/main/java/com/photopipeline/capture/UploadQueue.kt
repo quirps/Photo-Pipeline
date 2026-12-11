@@ -1,4 +1,4 @@
-ï»¿package com.photopipeline.capture
+package com.photopipeline.capture
 
 import android.content.Context
 import android.os.Handler
@@ -54,6 +54,8 @@ class UploadQueue(context: Context, private val listener: Listener) {
         val context: String,
         var stageServer: String = "",
         var stageToken: String = "",
+        var stageMode: String = "clean",
+        var transparent: Boolean = false,
         var attempts: Int = 0,
         var lastError: String? = null,
         // Set when the server rejects the upload with a client error (4xx) that
@@ -97,7 +99,9 @@ class UploadQueue(context: Context, private val listener: Listener) {
         token: String,
         context: String,
         stageServer: String = "",
-        stageToken: String = ""
+        stageToken: String = "",
+        stageMode: String = "clean",
+        transparent: Boolean = false
     ) {
         if (closed) return
         val id = UUID.randomUUID().toString()
@@ -117,6 +121,8 @@ class UploadQueue(context: Context, private val listener: Listener) {
             context = context,
             stageServer = stageServer,
             stageToken = stageToken,
+            stageMode = stageMode,
+            transparent = transparent,
             createdMs = System.currentTimeMillis()
         )
         synchronized(lock) {
@@ -254,7 +260,8 @@ class UploadQueue(context: Context, private val listener: Listener) {
                         base = entry.stageServer,
                         token = entry.stageToken,
                         jpeg = raw,
-                        mode = "clean",
+                        mode = if (entry.transparent) "heal" else entry.stageMode.ifBlank { "clean" },
+                        transparent = entry.transparent,
                         requestId = entry.id
                     )
                     payload = staged.bytes
@@ -279,6 +286,8 @@ class UploadQueue(context: Context, private val listener: Listener) {
                     prestaged = relayed,
                     original = if (relayed) raw else null,
                     stageinfo = stageInfo,
+                    stageMode = entry.stageMode,
+                    transparent = entry.transparent,
                     uploadId = entry.id
                 )
             } catch (error: Exception) {
@@ -300,6 +309,8 @@ class UploadQueue(context: Context, private val listener: Listener) {
                         prestaged = false,
                         original = null,
                         stageinfo = "",
+                        stageMode = entry.stageMode,
+                        transparent = entry.transparent,
                         uploadId = entry.id
                     )
                 } else {
@@ -344,7 +355,7 @@ class UploadQueue(context: Context, private val listener: Listener) {
             main.post {
                 val text = when {
                     permanent && clientError -> "Upload stopped (will not retry): $message"
-                    permanent -> "Upload failed ${entry.attempts}Ã— â€” kept in Status to Retry/Remove: $message"
+                    permanent -> "Upload failed ${entry.attempts}× — kept in Status to Retry/Remove: $message"
                     else -> "Upload retry ${entry.attempts}/$MAX_ATTEMPTS: $message"
                 }
                 listener.onUploadFailed(text)
@@ -454,6 +465,8 @@ class UploadQueue(context: Context, private val listener: Listener) {
                             context = item.optString("context"),
                             stageServer = item.optString("stage_server"),
                             stageToken = item.optString("stage_token"),
+                            stageMode = item.optString("stage_mode", "clean").ifBlank { "clean" },
+                            transparent = item.optBoolean("transparent", false),
                             attempts = item.optInt("attempts"),
                             lastError = item.optString("lastError").takeIf { it.isNotBlank() },
                             permanent = item.optBoolean("permanent", false),
@@ -481,6 +494,8 @@ class UploadQueue(context: Context, private val listener: Listener) {
                         .put("context", entry.context)
                         .put("stage_server", entry.stageServer)
                         .put("stage_token", entry.stageToken)
+                        .put("stage_mode", entry.stageMode)
+                        .put("transparent", entry.transparent)
                         .put("attempts", entry.attempts)
                         .put("lastError", entry.lastError ?: "")
                         .put("permanent", entry.permanent)
@@ -652,4 +667,5 @@ class UploadQueue(context: Context, private val listener: Listener) {
         }
     }
 }
+
 
