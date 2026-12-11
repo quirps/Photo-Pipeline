@@ -226,6 +226,14 @@ def warm_focus_model() -> None:
     except Exception:
         pass
     try:
+        # Keep one training snapshot folder in sync with every upload/stage from
+        # the main server (no phone/relay dependency). Pure I/O, best effort.
+        import training_capture
+
+        training_capture.start_watcher(DATA_ROOT / "items.json")
+    except Exception:
+        pass
+    try:
         # Import reverts that happened before the learning schema existed.
         LEARNING.backfill_reverts(STORE)
     except Exception:

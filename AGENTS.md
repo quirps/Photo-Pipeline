@@ -4,6 +4,17 @@
 > `git push origin main` immediately after committing. Do not leave commits
 > unpushed, and do not start a new task on an unpushed tree.
 
+> **Full E2E is MANDATORY — see `DIRECTIVE-E2E-TESTS.md`.** Unit/pytest is not
+> enough. Spawn the real components: an **Android emulator** running the built
+> capture APK, and a **headless browser** (Playwright/Chromium) driving the
+> staging server + extension on a mocked company page, with real servers and
+> real HTTP/files. Cover every feasible variant (relay success/failure, modes,
+> glass/transparent, brush hints, retake chain, blank/RAW guards, session
+> scoping/rollover, newest-first + relative time + accordion, delete, update
+> APK, extension snapshot/push, training capture, concurrency, tokens). A
+> change touching upload/stage/board/app/extension is incomplete until it
+> passes.
+
 > **Review processed images in the existing before/after page. Do NOT generate
 > ad-hoc HTML galleries.** The repo already has a page built exactly for this:
 > the **Batch Background Remover** web UI at `bgremover\web\` (served by
