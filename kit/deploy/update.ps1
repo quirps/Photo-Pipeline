@@ -35,10 +35,13 @@ foreach ($folder in @("server", "tools", "extension")) {
     New-Item -ItemType Directory -Path $target -Force | Out-Null
     $savedApk = $null
     if ($folder -eq "server") {
-        # Preserve the built capture-app APK and the diagnostics inbox across
-        # updates; they are runtime artifacts, not part of the source kit.
+        # The capture app APK ships in the kit (server\static\capture-app.apk)
+        # and is copied below, so the normal /capture-app.apk endpoint serves the
+        # freshly built build after a pull + update. Only preserve an installed
+        # APK when the kit does NOT ship one (older checkout / work-built APK).
         $apkPath = Join-Path $target "static\capture-app.apk"
-        if (Test-Path $apkPath) {
+        $kitApk = Join-Path $source "static\capture-app.apk"
+        if ((Test-Path $apkPath) -and -not (Test-Path $kitApk)) {
             $savedApk = Join-Path $env:TEMP ("pp-capture-app-" + [guid]::NewGuid().ToString("N") + ".apk")
             Copy-Item $apkPath $savedApk -Force
         }
@@ -52,7 +55,7 @@ foreach ($folder in @("server", "tools", "extension")) {
         New-Item -ItemType Directory -Path $apkDir -Force | Out-Null
         Copy-Item $savedApk (Join-Path $apkDir "capture-app.apk") -Force
         Remove-Item $savedApk -Force -ErrorAction SilentlyContinue
-        Write-Step "Preserved server\static\capture-app.apk"
+        Write-Step "Preserved installed server\static\capture-app.apk (kit ships none)"
     }
 }
 Remove-Item -Path (Join-Path $ServerDir "storage") -Recurse -Force -ErrorAction SilentlyContinue
