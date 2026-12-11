@@ -33,12 +33,27 @@ foreach ($folder in @("server", "tools", "extension")) {
     if (-not (Test-Path $source)) { throw "Missing $folder in the update package." }
     $target = Join-Path $Install $folder
     New-Item -ItemType Directory -Path $target -Force | Out-Null
+    $savedApk = $null
     if ($folder -eq "server") {
-        Get-ChildItem $target -Force | Where-Object { $_.Name -notin @("storage", "__pycache__") } | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+        # Preserve the built capture-app APK and the diagnostics inbox across
+        # updates; they are runtime artifacts, not part of the source kit.
+        $apkPath = Join-Path $target "static\capture-app.apk"
+        if (Test-Path $apkPath) {
+            $savedApk = Join-Path $env:TEMP ("pp-capture-app-" + [guid]::NewGuid().ToString("N") + ".apk")
+            Copy-Item $apkPath $savedApk -Force
+        }
+        Get-ChildItem $target -Force | Where-Object { $_.Name -notin @("storage", "diag", "__pycache__") } | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
     } else {
         Get-ChildItem $target -Force | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
     }
     Copy-Item -Path (Join-Path $source "*") -Destination $target -Recurse -Force
+    if ($savedApk) {
+        $apkDir = Join-Path $target "static"
+        New-Item -ItemType Directory -Path $apkDir -Force | Out-Null
+        Copy-Item $savedApk (Join-Path $apkDir "capture-app.apk") -Force
+        Remove-Item $savedApk -Force -ErrorAction SilentlyContinue
+        Write-Step "Preserved server\static\capture-app.apk"
+    }
 }
 Remove-Item -Path (Join-Path $ServerDir "storage") -Recurse -Force -ErrorAction SilentlyContinue
 Remove-Item -Path (Join-Path $ServerDir "__pycache__") -Recurse -Force -ErrorAction SilentlyContinue

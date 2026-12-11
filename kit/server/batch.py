@@ -30,6 +30,12 @@ STAGE_EXTERNAL = os.environ.get("PIPELINE_STAGE_EXTERNAL", "").strip().lower() i
 # have lost its relay (home stage service unreachable, phone relay failed, git
 # worker down). The fallback sweeper stages such frames locally so a photo can
 # never be stranded in "queued" forever. Tunable for slow external workers.
+STAGE_FALLBACK = os.environ.get("PIPELINE_STAGE_FALLBACK", "1").strip().lower() not in (
+    "0",
+    "false",
+    "no",
+    "off",
+)
 STAGE_FALLBACK_SEC = float(os.environ.get("PIPELINE_STAGE_FALLBACK_SEC", "120"))
 STAGE_FALLBACK_POLL = float(os.environ.get("PIPELINE_STAGE_FALLBACK_POLL", "20"))
 # Only rescue frames that were queued recently. Ancient frames left over from
@@ -790,7 +796,11 @@ class StageQueue:
                 self.threads.append(thread)
             # In external mode, a background sweeper rescues frames whose relay
             # never completed so they are never stuck queued forever.
-            if STAGE_EXTERNAL and (self._sweeper is None or not self._sweeper.is_alive()):
+            if (
+                STAGE_EXTERNAL
+                and STAGE_FALLBACK
+                and (self._sweeper is None or not self._sweeper.is_alive())
+            ):
                 self._sweeper = threading.Thread(
                     target=self._sweeper_loop,
                     name="stage-fallback",
@@ -852,6 +862,29 @@ class StageQueue:
 
     def resume(self) -> int:
         jobs = self.store.pending_frames()
+        if STAGE_EXTERNAL:
+            # This process never stages locally, so any frame still marked
+            # "running" is a local fallback that was interrupted when the
+            # process stopped. Reset it to "queued" so the external relay can
+            # stage it; never leave it stuck on "running" forever.
+            for job in jobs:
+                barcode = str(job.get("barcode") or "")
+                frame_id = str(job.get("frameId") or "")
+                item = self.store.get(barcode) or {}
+                frame = next(
+                    (f for f in item.get("frames", []) if f.get("frameId") == frame_id),
+                    None,
+                )
+                if not frame:
+                    continue
+                stage = dict(frame.get("stage") or {})
+                if str(stage.get("status") or "") == "running":
+                    stage["status"] = "queued"
+                    stage.pop("error", None)
+                    try:
+                        self.store.update_frame(barcode, frame_id, stage=stage)
+                    except Exception:
+                        pass
         for job in jobs:
             self.jobs.put(job)
         self.start()
