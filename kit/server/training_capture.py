@@ -88,11 +88,23 @@ def capture_once(items_path: Path, training_dir: Path, link: bool = True) -> dic
 
     items = payload.get("items") if isinstance(payload, dict) else payload
     items_iter = items.values() if isinstance(items, dict) else (items or [])
-    cleanup = items_path.parent.parent / "cleanup"
+    root = items_path.parent.parent
+    storage = root / "storage"
+    cleanup = root / "cleanup"
 
     training_dir.mkdir(parents=True, exist_ok=True)
     rows: list[dict] = []
-    counts = {"frames": 0, "orig": 0, "clean": 0, "missing_orig": 0, "missing_clean": 0}
+    counts = {
+        "frames": 0,
+        "orig": 0,
+        "clean": 0,
+        "missing_orig": 0,
+        "missing_clean": 0,
+        "orphan_orig": 0,
+        "orphan_clean": 0,
+    }
+    referenced_orig: set[str] = set()
+    referenced_stage: set[str] = set()
 
     for item in items_iter:
         barcode = str(item.get("barcode") or item.get("partNumber") or "")
@@ -101,12 +113,19 @@ def capture_once(items_path: Path, training_dir: Path, link: bool = True) -> dic
             frame_id = str(frame.get("frameId") or "?")
             stage = frame.get("stage") or {}
             stage_id = str(stage.get("id") or "")
+            if stage_id:
+                referenced_stage.add(stage_id)
             status = str(stage.get("status") or "")
             metrics = stage.get("metrics") or {}
             base = f"{_safe(barcode)}__{_safe(frame_id)}"
 
             orig_name = ""
             orig_src = Path(str(frame.get("path") or "")) if frame.get("path") else None
+            if orig_src is not None:
+                try:
+                    referenced_orig.add(str(orig_src.resolve()))
+                except OSError:
+                    pass
             if orig_src and orig_src.is_file():
                 suffix = orig_src.suffix.lower() if orig_src.suffix.lower() in IMAGE_SUFFIXES else ".jpg"
                 orig_name = f"{base}__orig{suffix}"
@@ -141,6 +160,69 @@ def capture_once(items_path: Path, training_dir: Path, link: bool = True) -> dic
                     "product_delta_max": metrics.get("product_delta_max", ""),
                     "width": metrics.get("width", ""),
                     "height": metrics.get("height", ""),
+                }
+            )
+
+    # Orphan raws in storage that no frame references, and cleaned images whose
+    # frame is gone: include them too so the folder holds every photo the server
+    # has seen, not just the ones still attached to an item.
+    if storage.is_dir():
+        for src in storage.iterdir():
+            try:
+                if not src.is_file() or src.suffix.lower() not in IMAGE_SUFFIXES:
+                    continue
+                if str(src.resolve()) in referenced_orig:
+                    continue
+            except OSError:
+                continue
+            dest_name = f"orphan__{_safe(src.stem)}{src.suffix.lower()}"
+            _place(src, training_dir / dest_name, link)
+            counts["orig"] += 1
+            counts["orphan_orig"] += 1
+            rows.append(
+                {
+                    "barcode": "ORPHAN",
+                    "frameId": src.name,
+                    "received": "",
+                    "stageStatus": "unassigned",
+                    "mode": "",
+                    "requestedMode": "",
+                    "stageId": "",
+                    "original": dest_name,
+                    "cleaned": "",
+                    "product_delta_max": "",
+                    "width": "",
+                    "height": "",
+                }
+            )
+    if cleanup.is_dir():
+        for directory in cleanup.iterdir():
+            try:
+                if not directory.is_dir() or directory.name in referenced_stage:
+                    continue
+                clean_src = directory / "cleaned.png"
+                if not clean_src.is_file():
+                    continue
+            except OSError:
+                continue
+            dest_name = f"orphan__{_safe(directory.name)}__clean.png"
+            _place(clean_src, training_dir / dest_name, link)
+            counts["clean"] += 1
+            counts["orphan_clean"] += 1
+            rows.append(
+                {
+                    "barcode": "ORPHAN",
+                    "frameId": directory.name,
+                    "received": "",
+                    "stageStatus": "orphan",
+                    "mode": "",
+                    "requestedMode": "",
+                    "stageId": directory.name,
+                    "original": "",
+                    "cleaned": dest_name,
+                    "product_delta_max": "",
+                    "width": "",
+                    "height": "",
                 }
             )
 
