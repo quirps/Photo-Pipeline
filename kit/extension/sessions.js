@@ -1,5 +1,5 @@
 (() => {
-  const PP_SESSIONS_VERSION = "0.7.9";
+  const PP_SESSIONS_VERSION = "0.7.10";
   console.log("[PP-sess] sessions.js injected", PP_SESSIONS_VERSION, location.href);
 
   function ppContextAlive() {
@@ -49,6 +49,14 @@
 
   function sleep(ms) {
     return new Promise((resolve) => setTimeout(resolve, ms));
+  }
+
+  // Sessions are day-scoped on the server; match its YYYY-MM-DD day key in the
+  // operator's local timezone so a fresh tab never adopts yesterday's session.
+  function localDay() {
+    const now = new Date();
+    const pad = (value) => String(value).padStart(2, "0");
+    return now.getFullYear() + "-" + pad(now.getMonth() + 1) + "-" + pad(now.getDate());
   }
 
   function send(payload) {
@@ -268,12 +276,16 @@
   }
 
   // When a tab has no binding and the page is blank (fresh tab / reloaded), pull
-  // the most recently updated non-empty session back instead of starting over.
-  async function autoRestoreLatest() {
+  // back the most recently updated session for TODAY. Never adopt a previous
+  // day's session: saving into it fails ("previous day") and the panel would sit
+  // on "Save now" with no way to start today's work. If nothing exists for today
+  // yet, the caller starts a fresh session instead.
+  async function autoRestoreToday() {
     try {
       const listing = await send({ type: "pipeline:session-list" });
       if (!listing || !listing.ok) return false;
-      const candidates = (listing.sessions || []).filter((s) => (s.cardCount || 0) > 0);
+      const today = localDay();
+      const candidates = (listing.sessions || []).filter((s) => s.day === today);
       if (!candidates.length) return false;
       // Prefer the session with the most cards (the real main page); a stray
       // 1-card session from a fresh tab must not be "the latest".
@@ -284,10 +296,10 @@
       });
       const newest = candidates[0];
       if (!newest || !newest.id) return false;
-      console.log("[PP-sess] auto-restoring latest session", newest.id);
+      console.log("[PP-sess] auto-restoring today's session", newest.id);
       return await restoreSession(newest.id, true);
     } catch (error) {
-      console.warn("[PP-sess] auto-restore latest failed", error.message || error);
+      console.warn("[PP-sess] auto-restore today failed", error.message || error);
       return false;
     }
   }
@@ -755,14 +767,44 @@
       // Still initialize; the observer will snapshot when visible.
     }
     const initial = readCards();
-    const bound = sessionStorage.getItem(SESSION_KEY) || "";
+    let bound = sessionStorage.getItem(SESSION_KEY) || "";
+    if (bound) {
+      const listing = await send({ type: "pipeline:session-list" });
+      const match = listing && listing.ok
+        ? (listing.sessions || []).find((s) => s.id === bound)
+        : null;
+      // Drop a binding from a previous day (or a deleted session) so a new tab
+      // does not inherit "Save now" for a session we can no longer write to.
+      if (listing && listing.ok && (!match || match.day !== localDay())) {
+        console.log("[PP-sess] dropping stale session binding", bound);
+        sessionStorage.removeItem(SESSION_KEY);
+        sessionId = "";
+        bound = "";
+      }
+    }
     if (initial.length === 0) {
-      if (bound) await autoRestoreIfNeeded();
-      else await autoRestoreLatest();
+      if (bound) {
+        await autoRestoreIfNeeded();
+      } else {
+        const restored = await autoRestoreToday();
+        if (!restored) {
+          // Fresh tab with no session yet today: start one immediately so the
+          // panel reads "Save now" and the operator can scan into it.
+          try {
+            await ensureSession();
+            setButtonState();
+            setBadge("new session", "ok");
+          } catch (error) {
+            setBadge("offline", "bad");
+            console.warn("[PP-sess] could not start a session", error.message || error);
+          }
+        }
+      }
     } else {
       // The page already had cards at load; do not overwrite a stale binding.
       sessionId = "";
       sessionStorage.removeItem(SESSION_KEY);
+      setButtonState();
     }
     observe();
     refreshList();

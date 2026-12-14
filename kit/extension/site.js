@@ -1,5 +1,5 @@
 (() => {
-  const PP_VERSION = "0.4.14";
+  const PP_VERSION = "0.4.15";
   console.log("[PP] site.js injected", PP_VERSION, location.href);
   if (window.__ppVersion === PP_VERSION) return;
   window.__ppVersion = PP_VERSION;
@@ -208,7 +208,7 @@
           <button id="clear" class="ghost" type="button">Clear target</button>
           <button id="sessions" class="ghost" type="button">Sessions</button>
           <button id="staging" class="ghost" type="button">Open staging</button>
-          <div class="hint">Click a photo to put its un-washed original back. Click a card's number/name (not a photo) to target it. v0.4.14</div>
+          <div class="hint">Click a photo to put its un-washed original back. Shift/Ctrl+click to multi-select (left to the site). Click a card's number/name (not a photo) to target it. v0.4.15</div>
           <div class="message" id="message"></div>
         </div>
       </div>
@@ -573,11 +573,16 @@
   // Click any part card (but not its buttons/fields) to target it. Alt+click a
   // photo (or a plain click while Revert mode is armed) restores that photo to
   // its un-washed original instead of targeting the card.
+  //
+  // Shift/Ctrl/Cmd+click belong to the company page: they drive its own
+  // multi-select (e.g. shift-click a photo to extend the selection). Never
+  // hijack those, or range/multi selection breaks.
   document.addEventListener(
     "click",
     (event) => {
       const target = event.target;
       if (!(target instanceof Element)) return;
+      if (event.shiftKey || event.ctrlKey || event.metaKey) return;
       const wrapper = target.closest(".thumbnail-wrapper");
       const onControl = target.closest(
         ".remove-item-btn, .reset-images-btn, .remove-btn, .preview-btn, .edit-btn, .ai-chip, button, a, input, textarea, select, [contenteditable='true']"
