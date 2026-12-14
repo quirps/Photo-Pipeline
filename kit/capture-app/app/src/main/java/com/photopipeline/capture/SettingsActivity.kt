@@ -18,6 +18,7 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import java.io.File
 import java.util.concurrent.Executors
 
 class SettingsActivity : Activity() {
@@ -134,6 +135,9 @@ class SettingsActivity : Activity() {
         val test = button("Test server") { testServer() }
         root.addView(test, matchWrap())
 
+        val sendDaily = button("Send today's batch to home") { sendDailyBatch() }
+        root.addView(sendDaily, matchWrap())
+
         val probe = button("Open camera probe") {
             startActivity(Intent(this, ProbeActivity::class.java))
         }
@@ -196,6 +200,51 @@ class SettingsActivity : Activity() {
             putExtra(Intent.EXTRA_TEXT, buildLog())
         }
         startActivity(Intent.createChooser(intent, "Share log"))
+    }
+
+    private fun sendDailyBatch() {
+        val workBase = server.text.toString().trim().ifEmpty { DiagUploader.DEFAULT_SERVER }
+        val workToken = token.text.toString().trim()
+        val homeBase = DiagUploader.stageServer(stageServer.text.toString())
+        val homeToken = stageToken.text.toString().trim()
+        status.text = "Checking work server for today's batch..."
+        executor.execute {
+            try {
+                val info = ServerClient.getJson(workBase, "/api/daily/status", workToken)
+                val date = info.optString("date").ifBlank { "today" }
+                val count = info.optInt("files", 0)
+                if (count <= 0) {
+                    runOnUiThread { status.text = "No daily batch on work server yet ($date)" }
+                    return@execute
+                }
+                runOnUiThread { status.text = "Downloading $date ($count images)..." }
+                val dest = File(filesDir, "daily-batch.zip")
+                val bytes = ServerClient.downloadFile(workBase, "/api/daily/latest.zip", workToken, dest)
+                AppLog.i("daily", "downloaded $date zip ${bytes}B from work server")
+                runOnUiThread {
+                    status.text = "Sending ${"%.1f".format(bytes / (1024.0 * 1024.0))} MB to home server..."
+                }
+                val name = "daily-$date.zip"
+                val response = ServerClient.uploadFile(
+                    base = homeBase,
+                    path = "/daily-batch",
+                    token = homeToken,
+                    field = "file",
+                    file = dest,
+                    filename = name,
+                    mime = "application/zip"
+                )
+                dest.delete()
+                val saved = response.optString("name").ifBlank { name }
+                AppLog.i("daily", "sent $saved (${response.optLong("bytes", bytes)}B) to $homeBase")
+                runOnUiThread {
+                    status.text = "Sent $saved (${"%.1f".format(bytes / (1024.0 * 1024.0))} MB) to home server"
+                }
+            } catch (error: Exception) {
+                AppLog.e("daily", "batch relay failed: ${error.message}")
+                runOnUiThread { status.text = "Batch relay failed: ${error.message}" }
+            }
+        }
     }
 
     private fun testServer() {        val base = server.text.toString().trim().ifEmpty { DiagUploader.DEFAULT_SERVER }

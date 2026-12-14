@@ -2,6 +2,8 @@ package com.photopipeline.capture
 
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.FileOutputStream
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
@@ -138,6 +140,94 @@ object ServerClient {
             val code = connection.responseCode
             if (code !in 200..299) throw IOException("HTTP $code")
             return connection.inputStream.use { it.readBytes() }
+        } finally {
+            connection.disconnect()
+        }
+    }
+
+    /** Stream a large file (e.g. the daily zip) to [dest] without buffering it in memory. */
+    fun downloadFile(
+        base: String,
+        path: String,
+        token: String,
+        dest: File
+    ): Long {
+        val connection = URL(normalize(base) + path).openConnection() as HttpURLConnection
+        try {
+            connection.requestMethod = "GET"
+            connection.connectTimeout = 10000
+            connection.readTimeout = 600000
+            connection.setRequestProperty("Accept", "application/zip,*/*")
+            if (token.isNotBlank()) connection.setRequestProperty("X-Pipeline-Token", token)
+            val code = connection.responseCode
+            if (code !in 200..299) {
+                val body = connection.errorStream?.bufferedReader()?.use { it.readText() }.orEmpty()
+                throw IOException("HTTP $code: ${body.take(200)}")
+            }
+            var total = 0L
+            connection.inputStream.use { input ->
+                dest.parentFile?.mkdirs()
+                FileOutputStream(dest, false).use { output ->
+                    val buffer = ByteArray(1 shl 16)
+                    while (true) {
+                        val count = input.read(buffer)
+                        if (count <= 0) break
+                        output.write(buffer, 0, count)
+                        total += count
+                    }
+                }
+            }
+            return total
+        } finally {
+            connection.disconnect()
+        }
+    }
+
+    /** Stream a local file as multipart form field [field] to [path]. */
+    fun uploadFile(
+        base: String,
+        path: String,
+        token: String,
+        field: String,
+        file: File,
+        filename: String,
+        mime: String = "application/zip"
+    ): JSONObject {
+        val boundary = "----Pipeline${UUID.randomUUID().toString().replace("-", "")}"
+        val header = (
+            "--$boundary\r\n" +
+                "Content-Disposition: form-data; name=\"$field\"; filename=\"$filename\"\r\n" +
+                "Content-Type: $mime\r\n\r\n"
+            ).toByteArray(Charsets.UTF_8)
+        val footer = "\r\n--$boundary--\r\n".toByteArray(Charsets.UTF_8)
+        val total = header.size.toLong() + file.length() + footer.size.toLong()
+        val connection = URL(normalize(base) + path).openConnection() as HttpURLConnection
+        try {
+            connection.requestMethod = "POST"
+            connection.connectTimeout = 10000
+            connection.readTimeout = 600000
+            connection.doOutput = true
+            connection.setFixedLengthStreamingMode(total)
+            connection.setRequestProperty("Content-Type", "multipart/form-data; boundary=$boundary")
+            connection.setRequestProperty("Accept", "application/json")
+            if (token.isNotBlank()) connection.setRequestProperty("X-Stage-Token", token)
+            connection.outputStream.use { output ->
+                output.write(header)
+                file.inputStream().use { input ->
+                    val buffer = ByteArray(1 shl 16)
+                    while (true) {
+                        val count = input.read(buffer)
+                        if (count <= 0) break
+                        output.write(buffer, 0, count)
+                    }
+                }
+                output.write(footer)
+            }
+            val code = connection.responseCode
+            val stream = if (code in 200..299) connection.inputStream else connection.errorStream
+            val response = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
+            if (code !in 200..299) throw IOException("HTTP $code: ${response.take(300)}")
+            return if (response.isBlank()) JSONObject() else JSONObject(response)
         } finally {
             connection.disconnect()
         }

@@ -34,10 +34,13 @@ from curation import CurationStore
 from partmeta import PartMetaQueue
 from sessions import SessionStore
 
+import daily_batch
+
 BASE = Path(__file__).resolve().parent
 STORAGE = Path(os.environ.get("PIPELINE_STORAGE", BASE / "storage")).resolve()
 CLEANUP_ROOT = Path(os.environ.get("PIPELINE_CLEANUP_ROOT", BASE.parent / "cleanup")).resolve()
 DATA_ROOT = Path(os.environ.get("PIPELINE_DATA_ROOT", STORAGE.parent / "data")).resolve()
+DAILY_ROOT = Path(os.environ.get("PIPELINE_DAILY_ROOT", STORAGE.parent / "daily")).resolve()
 checkpoints.configure(DATA_ROOT / "checkpoints.jsonl")
 THRESHOLD = float(os.environ.get("PIPELINE_BLUR_THRESHOLD", "100"))
 SIMILAR_DISTANCE = max(0, int(os.environ.get("PIPELINE_SIMILAR_DISTANCE", "20")))
@@ -231,6 +234,12 @@ def warm_focus_model() -> None:
         import training_capture
 
         training_capture.start_watcher(DATA_ROOT / "items.json")
+    except Exception:
+        pass
+    try:
+        # Daily USB import: copy new camera-card images into one folder/day and
+        # zip them at the end of the work day (see daily_batch.py).
+        daily_batch.start_watcher(DAILY_ROOT)
     except Exception:
         pass
     try:
@@ -706,6 +715,59 @@ def health() -> dict[str, Any]:
     }
 
 
+@app.get("/api/daily/status")
+def daily_status(date: str = ""):
+    key = date.strip()
+    if key and not re.match(r"^\d{4}-\d{2}-\d{2}$", key):
+        return JSONResponse({"ok": False, "error": "invalid date"}, status_code=400)
+    return daily_batch.status(DAILY_ROOT, key or None)
+
+
+@app.post("/api/daily/import")
+async def daily_import():
+    result = await run_in_threadpool(daily_batch.import_sources, DAILY_ROOT)
+    return result
+
+
+@app.post("/api/daily/finalize")
+async def daily_finalize(body: dict[str, Any] = Body(default={})):
+    date_key = str((body or {}).get("date") or "").strip()
+    if not date_key:
+        date_key = daily_batch.find_latest(DAILY_ROOT)
+    if not re.match(r"^\d{4}-\d{2}-\d{2}$", date_key):
+        return JSONResponse({"ok": False, "error": "invalid date"}, status_code=400)
+    try:
+        result = await run_in_threadpool(daily_batch.ensure_zip, DAILY_ROOT, date_key)
+    except Exception as exc:  # noqa: BLE001
+        return JSONResponse({"ok": False, "error": str(exc)}, status_code=500)
+    if not result.get("ok"):
+        return JSONResponse(result, status_code=404)
+    return result
+
+
+def _daily_zip_path(date: str = "") -> Path | None:
+    key = date.strip()
+    if key and not re.match(r"^\d{4}-\d{2}-\d{2}$", key):
+        return None
+    if not key:
+        key = daily_batch.find_latest(DAILY_ROOT)
+    info = daily_batch.ensure_zip(DAILY_ROOT, key)
+    if not info.get("ok"):
+        return None
+    return Path(info["zip"])
+
+
+@app.get("/api/daily/latest.zip")
+async def daily_latest_zip(date: str = ""):
+    path = await run_in_threadpool(_daily_zip_path, date)
+    if path is None or not path.is_file():
+        return JSONResponse({"ok": False, "error": "no daily batch"}, status_code=404)
+    return FileResponse(
+        path, media_type="application/zip", filename=f"daily-{path.stem}.zip",
+        headers={"Cache-Control": "no-store"},
+    )
+
+
 def _trace(event: dict[str, Any]) -> None:
     """Append one JSON line describing a step in a photo's flow (best effort)."""
     try:
@@ -761,6 +823,7 @@ def info() -> dict[str, Any]:
         "active_at": STORE.active_at(),
         "rembg_model": rembg_model,
         "stage_external": bool(batch.STAGE_EXTERNAL),
+        "daily": daily_batch.status(DAILY_ROOT),
     }
 
 

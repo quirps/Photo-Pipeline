@@ -28,6 +28,7 @@ $ErrorActionPreference = "Continue"
 $Root = if ($PSScriptRoot) { $PSScriptRoot } else { (Get-Location).Path }
 $ServerDir = Join-Path $Root "server"
 $Log = Join-Path $Root "server.log"
+$HiddenLauncher = Join-Path $Root "server-hours-hidden.vbs"
 $VenvPython = Join-Path $Root "venv\Scripts\python.exe"
 $Python = if (Test-Path $VenvPython) { $VenvPython } else { (Get-Command python.exe -ErrorAction SilentlyContinue).Source }
 $MainPort = 8787
@@ -46,6 +47,9 @@ function Start-Main {
   if (-not $Python -or -not (Test-Path $Python)) { throw "Python environment not found." }
   $env:PIPELINE_STORAGE = Join-Path $Root "storage"
   $env:PIPELINE_CLEANUP_ROOT = Join-Path $Root "cleanup"
+  $env:PIPELINE_DAILY_ROOT = Join-Path $Root "daily"
+  $env:PIPELINE_STAGE_EXTERNAL = "1"
+  $env:PIPELINE_STAGE_FALLBACK = "0"
   $env:PORT = "$MainPort"
   Write-Log "starting main server on $MainPort"
   Start-Process -FilePath $Python `
@@ -69,7 +73,28 @@ function Start-Capture {
     -WorkingDirectory $ServerDir -WindowStyle Hidden | Out-Null
 }
 
+function Invoke-DailyFinalize {
+  try {
+    $body = @{} | ConvertTo-Json
+    $result = Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:$MainPort/api/daily/finalize" -ContentType "application/json" -Body $body -TimeoutSec 180
+    if ($result.ok) { Write-Log "daily batch finalized: $($result.zip) ($($result.files) images)"; return }
+  } catch {
+    Write-Log "daily finalize via server failed: $($_.Exception.Message)"
+  }
+  $script = Join-Path $Root "server\daily_batch.py"
+  if ($Python -and (Test-Path $Python) -and (Test-Path $script)) {
+    try {
+      $env:PIPELINE_DAILY_ROOT = Join-Path $Root "daily"
+      & $Python $script zip | Out-Null
+      Write-Log "daily batch finalized via CLI"
+    } catch {
+      Write-Log "daily finalize CLI failed: $($_.Exception.Message)"
+    }
+  }
+}
+
 function Stop-MainAndCapture {
+  Invoke-DailyFinalize
   $patterns = @(
     'uvicorn\s+app:app.*--port\s+8787',
     'capture_https\.py',
@@ -110,11 +135,21 @@ function Show-Status {
   }
 }
 
-function Register-Hours {
+function Write-HiddenLauncher {
   $ps = Join-Path $env:SystemRoot "System32\WindowsPowerShell\v1.0\powershell.exe"
   $script = if ($PSCommandPath) { $PSCommandPath } else { Join-Path $Root "server-hours.ps1" }
-  $startTr = '"' + $ps + '" -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File "' + $script + '" -Action startifhours'
-  $stopTr = '"' + $ps + '" -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File "' + $script + '" -Action stop'
+  $content = @"
+Set sh = CreateObject("WScript.Shell")
+sh.Run """$ps"" -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File ""$script"" -Action " & WScript.Arguments(0), 0, False
+"@
+  Set-Content -Path $HiddenLauncher -Value $content -Encoding ASCII
+}
+
+function Register-Hours {
+  $wscript = Join-Path $env:SystemRoot "System32\wscript.exe"
+  Write-HiddenLauncher
+  $startTr = '"' + $wscript + '" //B //Nologo "' + $HiddenLauncher + '" startifhours'
+  $stopTr = '"' + $wscript + '" //B //Nologo "' + $HiddenLauncher + '" stop'
   $startAt = "{0:00}:00" -f $StartHour
   $stopAt = "{0:00}:00" -f $StopHour
   $duration = "{0:00}:00" -f ($StopHour - $StartHour)

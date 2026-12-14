@@ -31,6 +31,7 @@ import argparse
 import base64
 import json
 import os
+import re
 import sys
 import time
 import traceback
@@ -40,6 +41,10 @@ from typing import Any
 
 HERE = Path(__file__).resolve()
 KIT = HERE.parents[1]
+REPO = KIT.parent
+INCOMING_DIR = Path(
+    os.environ.get("PIPELINE_DAILY_INCOMING", str(REPO / "daily-incoming"))
+).resolve()
 SERVER = KIT / "server"
 if str(SERVER) not in sys.path:
     sys.path.insert(0, str(SERVER))
@@ -124,6 +129,7 @@ def health() -> dict[str, Any]:
         "modes": list(MODES),
         "ai": {"enabled": AI_ENABLED, "profile": AI_PROFILE},
         "logPath": str(LOG_PATH),
+        "dailyIncoming": str(INCOMING_DIR),
     }
 
 
@@ -147,6 +153,67 @@ def capture_app(request: Request) -> Any:
         return Response(status_code=200, headers=headers)
     return FileResponse(APP_APK, media_type="application/vnd.android.package-archive",
                         filename="capture-app.apk", headers=headers)
+
+
+def _safe_batch_name(name: str, upload_name: str) -> str:
+    candidate = (name or upload_name or "").strip().replace("\\", "/")
+    candidate = os.path.basename(candidate)
+    candidate = re.sub(r"[^A-Za-z0-9._-]+", "_", candidate).strip("._")
+    if not candidate:
+        candidate = f"daily-{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}.zip"
+    if not candidate.lower().endswith(".zip"):
+        candidate += ".zip"
+    return candidate
+
+
+@app.post("/daily-batch")
+async def daily_batch(
+    file: UploadFile = File(...),
+    name: str = Form(""),
+    x_stage_token: str | None = Header(default=None, alias="X-Stage-Token"),
+) -> Any:
+    if not _require_token(x_stage_token):
+        LOG.log("daily", "denied", level="warning", reason="bad token")
+        return JSONResponse({"error": "bad stage token"}, status_code=401)
+    target_name = _safe_batch_name(name, file.filename or "")
+    INCOMING_DIR.mkdir(parents=True, exist_ok=True)
+    target = INCOMING_DIR / target_name
+    tmp = INCOMING_DIR / f".{target_name}.{os.getpid()}.part"
+    size = 0
+    try:
+        with tmp.open("wb") as out:
+            while True:
+                chunk = await file.read(1 << 20)
+                if not chunk:
+                    break
+                out.write(chunk)
+                size += len(chunk)
+            out.flush()
+            os.fsync(out.fileno())
+        os.replace(tmp, target)
+    except Exception as exc:  # noqa: BLE001
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+        LOG.log("daily", "failed", level="error", name=target_name, error=str(exc)[:200])
+        return JSONResponse({"ok": False, "error": f"save failed: {exc}"}, status_code=500)
+    LOG.log("daily", "saved", name=target_name, bytes=size, path=str(target))
+    return {"ok": True, "name": target_name, "bytes": size, "path": str(target)}
+
+
+@app.get("/daily-batches")
+def daily_batches() -> dict[str, Any]:
+    INCOMING_DIR.mkdir(parents=True, exist_ok=True)
+    items = []
+    for path in sorted(INCOMING_DIR.glob("*.zip")):
+        stat = path.stat()
+        items.append({
+            "name": path.name,
+            "bytes": stat.st_size,
+            "mtime": stat.st_mtime,
+        })
+    return {"ok": True, "folder": str(INCOMING_DIR), "items": items}
 
 
 @app.get("/api/logs")

@@ -29,6 +29,7 @@ from fastapi.testclient import TestClient  # noqa: E402
 _stage_tmp = Path(tempfile.mkdtemp(prefix="pp-stage-trace-"))
 os.environ["PIPELINE_STAGE_TRACE"] = str(_stage_tmp / "trace.jsonl")
 os.environ["PIPELINE_STAGE_LOG"] = str(_stage_tmp / "stage.log")
+os.environ["PIPELINE_DAILY_INCOMING"] = str(_stage_tmp / "daily-incoming")
 
 import stage_service as svc  # noqa: E402
 
@@ -172,6 +173,27 @@ try:
     check(calls.get("glass") is True, "transparent reroute uses the wide band")
 finally:
     stage.heal_stage = _original_heal  # type: ignore[assignment]
+
+print("## daily batch relay")
+payload = b"PK\x03\x04fake-zip-content"
+r = client.post(
+    "/daily-batch",
+    files={"file": ("daily-2026-12-14.zip", payload, "application/zip")},
+    data={"name": "../../evil/../daily-2026-12-14.zip"},
+)
+check(r.status_code == 401, "daily-batch requires token when configured", r.status_code)
+r = client.post(
+    "/daily-batch",
+    files={"file": ("daily-2026-12-14.zip", payload, "application/zip")},
+    data={"name": "../../evil/../daily-2026-12-14.zip"},
+    headers={"X-Stage-Token": "sekret"},
+)
+check(r.status_code == 200 and r.json().get("ok") is True, "daily-batch saves with token", r.status_code)
+saved = svc.INCOMING_DIR / "daily-2026-12-14.zip"
+check(saved.is_file() and saved.read_bytes() == payload, "daily zip stored in incoming folder", str(saved))
+listing = client.get("/daily-batches").json()
+check(any(item.get("name") == "daily-2026-12-14.zip" for item in listing.get("items", [])),
+      "daily-batches lists the saved zip", listing)
 
 print("\n" + "=" * 50)
 print(f"PASS={PASS} FAIL={len(FAILS)}")

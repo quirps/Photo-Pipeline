@@ -87,3 +87,8 @@ bgremover/photos-removed/
 
 # Training dataset exports (copied images)
 training/
+
+# Daily USB batches relayed from the work PC (ignored media)
+/daily/
+/daily-incoming/
+/server-hours-hidden.vbs
