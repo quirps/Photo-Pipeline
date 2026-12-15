@@ -40,6 +40,7 @@ WASH_GLASS_MARGIN_PCT = float(
 WASH_GLASS_FEATHER = float(os.environ.get("PIPELINE_WASH_GLASS_FEATHER", "6.0"))
 WASH_PROP_MIN_INK = float(os.environ.get("PIPELINE_WASH_PROP_MIN_INK", "0.02"))
 WASH_PROPS_ENABLED = os.environ.get("PIPELINE_WASH_PROPS", "1") != "0"
+WASH_PROP_MIN_AREA_PCT = float(os.environ.get("PIPELINE_WASH_PROP_MIN_AREA_PCT", "0.04"))
 # Fail-safe backdrop guard. The wash replaces everything outside the u2net mask
 # with paper; if u2net labels part of the product as background (a tag lying on
 # a garment, a low-contrast pale object) that product gets erased. This guard
@@ -167,6 +168,25 @@ SUBJECT_GUARD_DEPTH_PCT = float(
 )
 SUBJECT_GUARD_LOW_COVERAGE = float(
     os.environ.get("PIPELINE_SUBJECT_GUARD_LOW_COVERAGE", "0.12")
+)
+# Do not rescue neutral, smooth paper/shadow patches as "subject". A paper
+# gradient or soft cast shadow can deviate from the border colour and touch the
+# frame edge, but it has no colour and almost no local texture; adding it to the
+# keep mask leaves ghost patches on the cleaned backdrop.
+SUBJECT_GUARD_MIN_SAT = float(
+    os.environ.get("PIPELINE_SUBJECT_GUARD_MIN_SAT", "28")
+)
+SUBJECT_GUARD_MIN_TEXTURE = float(
+    os.environ.get("PIPELINE_SUBJECT_GUARD_MIN_TEXTURE", "5.0")
+)
+SUBJECT_GUARD_SKIP_OVERLAP = float(
+    os.environ.get("PIPELINE_SUBJECT_GUARD_SKIP_OVERLAP", "0.1")
+)
+SUBJECT_GUARD_SKIP_DEV = float(
+    os.environ.get("PIPELINE_SUBJECT_GUARD_SKIP_DEV", "25")
+)
+SUBJECT_GUARD_SKIP_SMALL_PCT = float(
+    os.environ.get("PIPELINE_SUBJECT_GUARD_SKIP_SMALL_PCT", "0.05")
 )
 # The segmenter can mistake a small, isolated paper blemish (a dark ink blob, a
 # dust clump, a speck of debris) for a second product and keep it alive. If such
@@ -313,8 +333,18 @@ EDGE_SHADOW_RELEASE = os.environ.get("BGR_SHADOW_RELEASE", "1") == "1"
 EDGE_SHADOW_TONE = float(os.environ.get("BGR_SHADOW_TONE", "8"))
 EDGE_SHADOW_CHROMA = float(os.environ.get("BGR_SHADOW_CHROMA", "14"))
 EDGE_SHADOW_TEXTURE = float(os.environ.get("BGR_SHADOW_TEXTURE", "8"))
-EDGE_SHADOW_BAND_PCT = float(os.environ.get("BGR_SHADOW_BAND_PCT", "1.5"))
+EDGE_SHADOW_BAND_PCT = float(os.environ.get("BGR_SHADOW_BAND_PCT", "0.4"))
 EDGE_SHADOW_MAX_FRAC = float(os.environ.get("BGR_SHADOW_MAX_FRAC", "0.35"))
+# Soft cast shadow that the mask or the wash guard kept around the product is
+# neutral, darker than paper (but not black), smooth, and connects to the
+# washed backdrop. Peel only that connected shadow; a dark neutral product has
+# a high-texture edge ring that disconnects it from the backdrop, and a very
+# dark product is excluded by the depth limit.
+SHADOW_PEEL = os.environ.get("PIPELINE_SHADOW_PEEL", "1") != "0"
+SHADOW_PEEL_DEEP = float(os.environ.get("PIPELINE_SHADOW_PEEL_DEEP", "100"))
+SHADOW_PEEL_MAX_FRAC = float(os.environ.get("PIPELINE_SHADOW_PEEL_MAX_FRAC", "0.5"))
+SHADOW_PEEL_PASSES = int(os.environ.get("PIPELINE_SHADOW_PEEL_PASSES", "1"))
+SHADOW_PEEL_RIM_PCT = float(os.environ.get("PIPELINE_SHADOW_PEEL_RIM_PCT", "0"))
 # Strip thin, near-black, low-chroma horizontal props (rails, bars, hangers) that
 # the segmenter merged into the product where they touch the garment. Linear
 # opening finds long horizontal dark runs; only components that are wide and
@@ -433,6 +463,108 @@ def _release_edge_shadow(
     out = product.copy()
     out[shadow_u8 > 0] = 0
     return out
+
+
+def _peel_connected_shadow(
+    image: np.ndarray, keep: np.ndarray, field: np.ndarray, product: np.ndarray | None = None
+) -> tuple[np.ndarray, dict[str, Any]]:
+    """Peel soft cast shadow from ``keep`` when it connects to the backdrop.
+
+    The rembg mask and the wash backdrop guard keep product the segmenter missed
+    (a tan leather base, a white appliance), but they can also keep the soft
+    grey shadow attached to that product. That shadow is neutral, only mildly
+    darker than the paper field, smooth, and contiguous with the washed paper
+    outside ``keep``. A dark product is protected by the depth limit and by the
+    textured silhouette ring that cuts it off from the backdrop; a neutral grey
+    product is protected because its own boundary also carries that ring. Only
+    shadow components that reach outside ``keep`` are peeled, and never a pixel
+    the trusted product mask already protects.
+    """
+    info: dict[str, Any] = {"peeled_pixels": 0, "peeled_fraction": 0.0}
+    if not SHADOW_PEEL or keep is None or not (keep > 0).any():
+        return keep, info
+    height, width = keep.shape[:2]
+    protected = (product > 0) if product is not None else np.zeros_like(keep > 0)
+    if SHADOW_PEEL_RIM_PCT > 0 and protected.any():
+        rim_px = max(1, int(round(min(height, width) * SHADOW_PEEL_RIM_PCT / 100.0)))
+        protected = cv2.erode(protected.astype(np.uint8) * 255, _ellipse(rim_px)) > 0
+    editable = (keep > 0) & ~protected
+    lab_image = cv2.cvtColor(image, cv2.COLOR_BGR2LAB).astype(np.float32)
+    lab_field = cv2.cvtColor(
+        np.clip(field, 0, 255).astype(np.uint8), cv2.COLOR_BGR2LAB
+    ).astype(np.float32)
+    signed = lab_image[:, :, 0] - lab_field[:, :, 0]
+    da = lab_image[:, :, 1] - lab_field[:, :, 1]
+    db = lab_image[:, :, 2] - lab_field[:, :, 2]
+    chroma = np.sqrt(da * da + db * db)
+    gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY).astype(np.float32)
+    k = max(5, (min(height, width) // 180) | 1)
+    mean = cv2.blur(gray, (k, k))
+    square = cv2.blur(gray * gray, (k, k))
+    texture = np.sqrt(np.clip(square - mean * mean, 0, None))
+    if not editable.any():
+        return keep, info
+    shadow_all = (
+        (signed <= -EDGE_SHADOW_TONE)
+        & (signed >= -SHADOW_PEEL_DEEP)
+        & (chroma < EDGE_SHADOW_CHROMA)
+        & (texture < EDGE_SHADOW_TEXTURE)
+    )
+    if not shadow_all.any():
+        return keep, info
+    all_u8 = cv2.morphologyEx(shadow_all.astype(np.uint8) * 255, cv2.MORPH_OPEN, _ellipse(1))
+    if not all_u8.any():
+        return keep, info
+    _, labels, _, _ = cv2.connectedComponentsWithStats(all_u8, 8)
+    out = keep.copy()
+    total_peeled = 0
+    cap = int((keep > 0).sum() * SHADOW_PEEL_MAX_FRAC)
+    # Very dark neutral smooth pixels the depth limit keeps: a shadow core. If
+    # a peelable component touches such a core, peeling only the lighter part
+    # leaves a seam/ragged band (worse than keeping the whole shadow). Abort
+    # those components entirely.
+    deep_core = (
+        (out > 0)
+        & editable
+        & (signed < -SHADOW_PEEL_DEEP)
+        & (chroma < EDGE_SHADOW_CHROMA)
+        & (texture < EDGE_SHADOW_TEXTURE)
+    ).astype(np.uint8) * 255
+    deep_big = np.zeros_like(deep_core)
+    if deep_core.any():
+        d_count, d_labels, d_stats, _ = cv2.connectedComponentsWithStats(deep_core, 8)
+        min_core = int(height * width * 0.003)
+        for d_index in range(1, d_count):
+            if int(d_stats[d_index, cv2.CC_STAT_AREA]) >= min_core:
+                deep_big[d_labels == d_index] = 255
+    deep_near = cv2.dilate(deep_big, _ellipse(3)) > 0
+    passes = 0
+    for passes in range(1, max(1, int(SHADOW_PEEL_PASSES)) + 1):
+        outside_labels = set(np.unique(labels[(all_u8 > 0) & (out == 0)]).tolist())
+        outside_labels.discard(0)
+        if not outside_labels:
+            break
+        if deep_near.any():
+            blocked = set(np.unique(labels[deep_near & (all_u8 > 0)]).tolist())
+            outside_labels -= blocked
+            if not outside_labels:
+                break
+        peel = np.isin(labels, list(outside_labels)) & editable & (out > 0)
+        if not peel.any():
+            break
+        step = int(peel.sum())
+        if total_peeled + step > cap:
+            break
+        out[peel] = 0
+        total_peeled += step
+        if passes >= int(SHADOW_PEEL_PASSES):
+            break
+    if total_peeled <= 0:
+        return keep, info
+    info["peeled_pixels"] = int(total_peeled)
+    info["peeled_fraction"] = round(total_peeled / float(width * height), 6)
+    info["peel_passes"] = int(passes)
+    return out, info
 
 
 def _remove_linear_dark_props(image: np.ndarray, product: np.ndarray) -> np.ndarray:
@@ -1823,6 +1955,64 @@ def closeup_guard_stage(image: np.ndarray, reason: str = "") -> dict[str, Any]:
     result = heal_stage(image, smooth=False)
     params = dict(result.get("params") or {})
     params["closeup_guard"] = reason or "close-up; kept the real background"
+    mode_text = str(params.get("mode") or "")
+    if mode_text.endswith("fallback") or params.get("heal_error"):
+        # Segmentation was unusable (tiny/oversized mask), so heal fell back to
+        # a global lightness lift. On a close-up (macro dark fabric, garment
+        # edge) that lift washes out the subject and amplifies sensor noise.
+        # Keeping the original frame is the safe close-up outcome: no wash, no
+        # halo, no damaged fabric.
+        height, width = image.shape[:2]
+        l_mean = round(float(cv2.cvtColor(image, cv2.COLOR_BGR2LAB)[:, :, 0].mean()), 2)
+        params["mode"] = "closeup-kept"
+        params["closeup_guard_noop"] = True
+        info = dict(result.get("lasso_info") or {})
+        info["closeup"] = True
+        info["closeup_guard_operation"] = "kept-original-fallback"
+        info["mode"] = "lightness"
+        metrics = {
+            "width": int(width),
+            "height": int(height),
+            "dimensions_match": True,
+            "object_mask_coverage": 0.0,
+            "product_coverage": 0.0,
+            "defect_pixels": 0,
+            "defect_mask_coverage": 0.0,
+            "object_delta_mean": 0.0,
+            "object_delta_max": 0,
+            "defect_delta_mean": 0.0,
+            "product_delta_mean": 0.0,
+            "product_delta_max": 0,
+            "changed_fraction": 0.0,
+            "seam_delta": 0,
+            "lasso_diff_pixels": 0,
+            "lasso_diff_fraction": 0.0,
+            "lasso_diff_level": "low",
+            "lightness_before_mean": l_mean,
+            "lightness_after_mean": l_mean,
+            "paper_level": 0,
+            "paper_like": False,
+            "transparent_mode": False,
+            "closeup_noop": True,
+        }
+        checks = [
+            {
+                "name": "close-up",
+                "ok": True,
+                "detail": (
+                    "Close-up kept unchanged: the product mask was unusable, so "
+                    "no global lightening was applied to the fabric."
+                ),
+            }
+        ]
+        return {
+            "cleaned": image.copy(),
+            "original": image,
+            "params": params,
+            "lasso_info": info,
+            "metrics": metrics,
+            "rule": {"ok": True, "verdict": "pass", "checks": checks},
+        }
     result["params"] = params
     info = dict(result.get("lasso_info") or {})
     info["closeup"] = True
@@ -2050,6 +2240,10 @@ def _wash_prop_region(
         area = int(stats[index, cv2.CC_STAT_AREA])
         if area < product.size * 0.0015:
             continue
+        if area < product.size * WASH_PROP_MIN_AREA_PCT:
+            # Tiny bright neutral pieces with a few dark pixels are product
+            # labels/plates (power strip, stamps), not paper sheets.
+            continue
         component = labels == index
         values = luminance[component]
         median = float(np.median(values))
@@ -2069,6 +2263,17 @@ def _wash_prop_region(
         hull = np.zeros((height, width), np.uint8)
         cv2.fillConvexPoly(hull, cv2.convexHull(points), 255)
         hull = cv2.dilate(hull, _ellipse(max(3, int(min(height, width) * 0.004))))
+        # A neutral, shiny product (dimmer face, white appliance, silver tool)
+        # looks bright and carries printed labels, so the ink test fires. If its
+        # hull covers most of the product mask it is the subject, not a paper
+        # prop beside the product: keep it.
+        product_pixels = float((product > 0).sum())
+        if product_pixels > 0 and float((hull > 0).sum()) > 0.5 * product_pixels:
+            # The dominant bright component is the subject, not a sheet beside
+            # it. Do not remove any props from this frame either: removing only
+            # the smaller bright pieces carves holes in the product (stamps,
+            # silver faces).
+            return product, np.zeros((height, width), np.uint8)
         remove[hull > 0] = 255
 
     if remove.any():
@@ -2229,6 +2434,7 @@ def wash_stage(
             mask = _rembg_mask(image, threshold=mask_threshold)
         except Exception as exc:  # noqa: BLE001 - optional dependency
             fallback_reason = str(exc)[:200]
+    source_mask = mask.copy() if mask is not None else None
     if mask is not None:
         # Fill only small pinholes (mesh, specular gaps). Large enclosed holes
         # (between chair legs, glass handles, handles/arms) are background and
@@ -2309,6 +2515,13 @@ def wash_stage(
         guard_info["background_uniform"] = True
         if rescued.any():
             keep = cv2.bitwise_or(keep, rescued)
+        keep, peel_info = _peel_connected_shadow(
+            image, keep, field, source_mask if source_mask is not None else mask
+        )
+        guard_info["shadow_peeled_pixels"] = int(peel_info.get("peeled_pixels", 0))
+        guard_info["shadow_peeled_fraction"] = round(
+            float(peel_info.get("peeled_fraction", 0.0)), 6
+        )
     elif glass:
         guard_info["enabled"] = False
         guard_info["reason"] = "glass keeps its generous protection margin"
@@ -3054,6 +3267,12 @@ def _subject_keep_guard(image: np.ndarray, mask: np.ndarray | None):
     ).astype(np.float32)[0, 0]
     dev = np.linalg.norm(lab - bg_lab, axis=2)
     gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+    gray_f = gray.astype(np.float32)
+    k_tex = max(5, (min(height, width) // 180) | 1)
+    mean_tex = cv2.blur(gray_f, (k_tex, k_tex))
+    square_tex = cv2.blur(gray_f * gray_f, (k_tex, k_tex))
+    texture = np.sqrt(np.clip(square_tex - mean_tex * mean_tex, 0, None))
+    sat = cv2.cvtColor(image, cv2.COLOR_BGR2HSV)[:, :, 1].astype(np.float32)
     edges = cv2.dilate(cv2.Canny(gray, 40, 120), _ellipse(2))
     fg = ((dev > SUBJECT_GUARD_DEV).astype(np.uint8) * 255) | edges
     fg = cv2.morphologyEx(fg, cv2.MORPH_CLOSE, _ellipse(3))
@@ -3079,6 +3298,24 @@ def _subject_keep_guard(image: np.ndarray, mask: np.ndarray | None):
         bh = int(stats[index, cv2.CC_STAT_HEIGHT])
         touches = x <= 1 or y <= 1 or x + bw >= width - 1 or y + bh >= height - 1
         component = labels == index
+        extra = component & (mask == 0)
+        if not extra.any():
+            continue
+        sat_med = float(np.median(sat[extra]))
+        tex_med = float(np.median(texture[extra]))
+        dev_med = float(np.median(dev[extra]))
+        overlap = float((component & (mask > 0)).sum()) / max(1.0, area)
+        small = area < SUBJECT_GUARD_SKIP_SMALL_PCT * frame
+        if (
+            sat_med < SUBJECT_GUARD_MIN_SAT
+            and tex_med < SUBJECT_GUARD_MIN_TEXTURE
+            and (
+                overlap >= SUBJECT_GUARD_SKIP_OVERLAP
+                or dev_med < SUBJECT_GUARD_SKIP_DEV
+                or small
+            )
+        ):
+            continue
         if touches:
             inward = 0.0
             if x <= 1 or x + bw >= width - 1:
