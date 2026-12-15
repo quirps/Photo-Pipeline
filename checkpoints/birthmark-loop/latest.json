@@ -1,18 +1,64 @@
 {
-  "generated_at": "2026-12-15T16:20:15.390083+00:00",
-  "loop_id": "feedback-2026-12-15",
+  "generated_at": "2026-12-15T16:47:09.826332+00:00",
+  "loop_id": "feedback-2026-12-15-strong",
   "status": "completed",
   "exit_reason": "completed",
   "iteration": 1,
   "completed": 34,
   "total": 34,
+  "elapsed_s": 104.9,
+  "last_case": "wg_NRR5999__0002",
+  "frozen_modes": [],
+  "mode_history": {
+    "backdrop_patch": {
+      "count": 21,
+      "paper_score_total": 828.55,
+      "stale_iterations": 0
+    },
+    "background_objects_remaining": {
+      "count": 13,
+      "paper_score_total": 347.53,
+      "stale_iterations": 0
+    },
+    "hanger_artifact": {
+      "count": 2,
+      "paper_score_total": 8.95,
+      "stale_iterations": 0
+    },
+    "minor_backdrop_mark": {
+      "count": 7,
+      "paper_score_total": 18.41,
+      "stale_iterations": 0
+    },
+    "outline_halo": {
+      "count": 8,
+      "paper_score_total": 294.31,
+      "stale_iterations": 0
+    },
+    "closeup_washout": {
+      "count": 2,
+      "paper_score_total": 0.38,
+      "stale_iterations": 0
+    },
+    "closeup_review": {
+      "count": 1,
+      "paper_score_total": 0.0,
+      "stale_iterations": 0
+    },
+    "product_damage": {
+      "count": 4,
+      "paper_score_total": 1.44,
+      "stale_iterations": 0
+    }
+  },
+  "guard": {},
   "stage_hash": "0b81dd90f79b4f03",
   "model": "birefnet-general-lite",
   "baseline_summary": "C:\\Users\\Joe\\Documents\\Playground\\photo-pipeline\\.ai\\harness\\birthmark\\gold-birefnet-2026-12-14\\summary.json",
   "target_pass_rate": 0.95,
   "missing": [],
   "summary": {
-    "loop_id": "feedback-2026-12-15",
+    "loop_id": "feedback-2026-12-15-strong",
     "iteration": 1,
     "stage_hash": "0b81dd90f79b4f03",
     "model": "birefnet-general-lite",
@@ -32,10 +78,16 @@
     "target_pass_rate": 95.0,
     "failure_modes": {
       "backdrop_patch": {
-        "count": 20,
-        "paper_score_total": 796.78,
-        "product_delta_total": 2.58,
+        "count": 21,
+        "paper_score_total": 828.55,
+        "product_delta_total": 2.78,
         "action": "Inspect top cases; fix wash paper field/mask margin around dark/thin objects and shadows."
+      },
+      "background_objects_remaining": {
+        "count": 13,
+        "paper_score_total": 347.53,
+        "product_delta_total": 5.56,
+        "action": "Close-up/wash prop removal: detect and heal foreign objects while protecting product."
       },
       "hanger_artifact": {
         "count": 2,
@@ -43,17 +95,17 @@
         "product_delta_total": 0.02,
         "action": "Whole-hanger preservation policy; never partial wire/hook removal."
       },
-      "background_objects_remaining": {
-        "count": 4,
-        "paper_score_total": 2.96,
-        "product_delta_total": 4.84,
-        "action": "Close-up/wash prop removal: detect and heal foreign objects while protecting product."
-      },
       "minor_backdrop_mark": {
-        "count": 1,
-        "paper_score_total": 4.5,
-        "product_delta_total": 0.27,
+        "count": 7,
+        "paper_score_total": 18.41,
+        "product_delta_total": 14.42,
         "action": "Low-priority backdrop polish; batch with backdrop_patch fix."
+      },
+      "outline_halo": {
+        "count": 8,
+        "paper_score_total": 294.31,
+        "product_delta_total": 0.59,
+        "action": "Reduce feather/mask edge halo; add outline metric."
       },
       "closeup_washout": {
         "count": 2,
@@ -61,11 +113,17 @@
         "product_delta_total": 1.35,
         "action": "Cap or skip lightness on close-ups; preserve dark/textured fabric luminance."
       },
-      "closeup_artifact": {
+      "closeup_review": {
         "count": 1,
         "paper_score_total": 0.0,
         "product_delta_total": 0.0,
-        "action": "Check whether close-up score is a real artifact or metric noise; review image."
+        "action": "Human review of close-up result against comment."
+      },
+      "product_damage": {
+        "count": 4,
+        "paper_score_total": 1.44,
+        "product_delta_total": 18.71,
+        "action": "Inspect mask/guard; protect product or feature regions and enforce product_delta gate."
       },
       "clean_numeric": {
         "count": 1,
@@ -78,89 +136,106 @@
         "paper_score_total": 31.77,
         "product_delta_total": 0.2,
         "action": "Out of scope for staging; exclude from fix loop and note in review."
-      },
-      "product_damage": {
-        "count": 2,
-        "paper_score_total": 1.44,
-        "product_delta_total": 14.0,
-        "action": "Inspect mask/guard; protect product or feature regions and enforce product_delta gate."
       }
     },
     "next_focus": [
-      "`backdrop_patch` (20 cases, paper score 796.78): Inspect top cases; fix wash paper field/mask margin around dark/thin objects and shadows.",
-      "`background_objects_remaining` (4 cases, paper score 2.96): Close-up/wash prop removal: detect and heal foreign objects while protecting product.",
+      "`backdrop_patch` (21 cases, paper score 828.55): Inspect top cases; fix wash paper field/mask margin around dark/thin objects and shadows.",
+      "`background_objects_remaining` (13 cases, paper score 347.53): Close-up/wash prop removal: detect and heal foreign objects while protecting product.",
+      "`outline_halo` (8 cases, paper score 294.31): Reduce feather/mask edge halo; add outline metric.",
+      "`minor_backdrop_mark` (7 cases, paper score 18.41): Low-priority backdrop polish; batch with backdrop_patch fix.",
+      "`product_damage` (4 cases, paper score 1.44): Inspect mask/guard; protect product or feature regions and enforce product_delta gate.",
       "`hanger_artifact` (2 cases, paper score 8.95): Whole-hanger preservation policy; never partial wire/hook removal.",
-      "`product_damage` (2 cases, paper score 1.44): Inspect mask/guard; protect product or feature regions and enforce product_delta gate.",
       "`closeup_washout` (2 cases, paper score 0.38): Cap or skip lightness on close-ups; preserve dark/textured fabric luminance.",
-      "`minor_backdrop_mark` (1 cases, paper score 4.50): Low-priority backdrop polish; batch with backdrop_patch fix.",
-      "`closeup_artifact` (1 cases, paper score 0.00): Check whether close-up score is a real artifact or metric noise; review image."
+      "`closeup_review` (1 cases, paper score 0.00): Human review of close-up result against comment."
     ],
     "by_category": {
       "debris_clutter": {
         "count": 1,
         "closed": 0,
         "paper_score_total": 34.89,
-        "product_delta_total": 0.15
+        "product_delta_total": 0.15,
+        "outline_score_total": 0.0,
+        "prop_score_total": 86.06
       },
       "paper_product": {
         "count": 5,
         "closed": 1,
         "paper_score_total": 45.17,
-        "product_delta_total": 12.81
+        "product_delta_total": 12.81,
+        "outline_score_total": 26.07,
+        "prop_score_total": 2.06
       },
       "cookware_houseware": {
         "count": 6,
         "closed": 0,
         "paper_score_total": 340.74,
-        "product_delta_total": 0.31
+        "product_delta_total": 0.31,
+        "outline_score_total": 31.82,
+        "prop_score_total": 72.24
       },
       "apparel_macro_closeup": {
         "count": 2,
         "closed": 2,
         "paper_score_total": 0.0,
-        "product_delta_total": 0.0
+        "product_delta_total": 0.0,
+        "outline_score_total": 0.0,
+        "prop_score_total": 0.0
       },
       "hanger_apparel": {
         "count": 1,
         "closed": 0,
         "paper_score_total": 0.38,
-        "product_delta_total": 1.35
+        "product_delta_total": 1.35,
+        "outline_score_total": 0.02,
+        "prop_score_total": 0.0
       },
       "bags_accessories": {
         "count": 2,
         "closed": 0,
         "paper_score_total": 29.67,
-        "product_delta_total": 0.33
+        "product_delta_total": 0.33,
+        "outline_score_total": 3.41,
+        "prop_score_total": 84.85
       },
       "craft_decor": {
         "count": 2,
         "closed": 0,
         "paper_score_total": 60.75,
-        "product_delta_total": 0.39
+        "product_delta_total": 0.39,
+        "outline_score_total": 0.03,
+        "prop_score_total": 0.0
       },
       "electronics_beauty_tool": {
         "count": 2,
         "closed": 0,
         "paper_score_total": 70.21,
-        "product_delta_total": 0.0
+        "product_delta_total": 0.0,
+        "outline_score_total": 2.95,
+        "prop_score_total": 42.57
       },
       "electronics_power_supply": {
         "count": 4,
         "closed": 3,
         "paper_score_total": 2.96,
-        "product_delta_total": 6.81
+        "product_delta_total": 6.81,
+        "outline_score_total": 0.48,
+        "prop_score_total": 23.7
       },
       "electronics_cables_hardware": {
         "count": 8,
         "closed": 0,
         "paper_score_total": 261.45,
-        "product_delta_total": 3.08
+        "product_delta_total": 3.08,
+        "outline_score_total": 22.57,
+        "prop_score_total": 52.34
       },
       "glassware": {
         "count": 1,
         "closed": 0,
         "paper_score_total": 0.56,
-        "product_delta_total": 0.0
+        "product_delta_total": 0.0,
+        "outline_score_total": 4.33,
+        "prop_score_total": 0.0
       }
     },
     "failed_cases": [
@@ -175,7 +250,8 @@
         "marked": true,
         "comment": "not sure what happend here",
         "failure_modes": [
-          "backdrop_patch"
+          "backdrop_patch",
+          "background_objects_remaining"
         ]
       },
       {
@@ -189,7 +265,9 @@
         "marked": true,
         "comment": "removing part of hanger",
         "failure_modes": [
-          "hanger_artifact"
+          "hanger_artifact",
+          "minor_backdrop_mark",
+          "outline_halo"
         ]
       },
       {
@@ -245,7 +323,9 @@
         "marked": true,
         "comment": "birth marks",
         "failure_modes": [
-          "backdrop_patch"
+          "backdrop_patch",
+          "background_objects_remaining",
+          "outline_halo"
         ]
       },
       {
@@ -259,7 +339,8 @@
         "marked": true,
         "comment": "",
         "failure_modes": [
-          "backdrop_patch"
+          "backdrop_patch",
+          "outline_halo"
         ]
       },
       {
@@ -287,7 +368,9 @@
         "marked": true,
         "comment": "birthmark",
         "failure_modes": [
-          "backdrop_patch"
+          "backdrop_patch",
+          "background_objects_remaining",
+          "outline_halo"
         ]
       },
       {
@@ -315,7 +398,7 @@
         "marked": true,
         "comment": "some weird spottong on the right, not sure why thats coming in",
         "failure_modes": [
-          "closeup_artifact"
+          "closeup_review"
         ]
       },
       {
@@ -343,7 +426,8 @@
         "marked": true,
         "comment": "",
         "failure_modes": [
-          "backdrop_patch"
+          "backdrop_patch",
+          "background_objects_remaining"
         ]
       },
       {
@@ -399,7 +483,8 @@
         "marked": true,
         "comment": "",
         "failure_modes": [
-          "backdrop_patch"
+          "backdrop_patch",
+          "background_objects_remaining"
         ]
       },
       {
@@ -413,7 +498,8 @@
         "marked": true,
         "comment": "",
         "failure_modes": [
-          "backdrop_patch"
+          "backdrop_patch",
+          "background_objects_remaining"
         ]
       },
       {
@@ -427,7 +513,8 @@
         "marked": true,
         "comment": "not removing all foregin objects",
         "failure_modes": [
-          "background_objects_remaining"
+          "background_objects_remaining",
+          "minor_backdrop_mark"
         ]
       },
       {
@@ -441,7 +528,8 @@
         "marked": true,
         "comment": "obivously not removing any of the background is back",
         "failure_modes": [
-          "background_objects_remaining"
+          "background_objects_remaining",
+          "product_damage"
         ]
       },
       {
@@ -469,7 +557,8 @@
         "marked": true,
         "comment": "background not being removed of foreing objects",
         "failure_modes": [
-          "background_objects_remaining"
+          "background_objects_remaining",
+          "product_damage"
         ]
       },
       {
@@ -483,6 +572,7 @@
         "marked": true,
         "comment": "looks a bit out of focus, not much we can do here",
         "failure_modes": [
+          "backdrop_patch",
           "capture_unfixable"
         ]
       },
@@ -497,7 +587,9 @@
         "marked": true,
         "comment": "",
         "failure_modes": [
-          "backdrop_patch"
+          "backdrop_patch",
+          "background_objects_remaining",
+          "outline_halo"
         ]
       },
       {
@@ -511,7 +603,9 @@
         "marked": true,
         "comment": "",
         "failure_modes": [
-          "backdrop_patch"
+          "backdrop_patch",
+          "background_objects_remaining",
+          "outline_halo"
         ]
       },
       {
@@ -553,6 +647,7 @@
         "marked": true,
         "comment": "removed features from teh object",
         "failure_modes": [
+          "minor_backdrop_mark",
           "product_damage"
         ]
       },
@@ -567,7 +662,8 @@
         "marked": true,
         "comment": "",
         "failure_modes": [
-          "backdrop_patch"
+          "backdrop_patch",
+          "outline_halo"
         ]
       },
       {
@@ -581,7 +677,8 @@
         "marked": true,
         "comment": "",
         "failure_modes": [
-          "backdrop_patch"
+          "backdrop_patch",
+          "background_objects_remaining"
         ]
       },
       {
@@ -595,6 +692,7 @@
         "marked": true,
         "comment": "removed features from the object",
         "failure_modes": [
+          "minor_backdrop_mark",
           "product_damage"
         ]
       },
@@ -623,7 +721,8 @@
         "marked": true,
         "comment": "birthmark",
         "failure_modes": [
-          "backdrop_patch"
+          "backdrop_patch",
+          "minor_backdrop_mark"
         ]
       },
       {
@@ -637,13 +736,25 @@
         "marked": true,
         "comment": "removing part of hanger",
         "failure_modes": [
-          "hanger_artifact"
+          "hanger_artifact",
+          "minor_backdrop_mark",
+          "outline_halo"
         ]
       }
     ],
-    "elapsed_s": 0.0,
-    "results_jsonl": "C:\\Users\\Joe\\Documents\\Playground\\photo-pipeline\\.ai\\harness\\birthmark\\loop\\feedback-2026-12-15\\iter-01\\results.jsonl",
-    "images_dir": "C:\\Users\\Joe\\Documents\\Playground\\photo-pipeline\\.ai\\harness\\birthmark\\loop\\feedback-2026-12-15\\iter-01\\images"
+    "timing_p50_s": 2.58,
+    "timing_p95_s": 3.22,
+    "timing_mean_s": 2.47,
+    "outline_score_total": 91.68,
+    "prop_score_total": 363.82,
+    "prop_cases": 15,
+    "hanger_loss_cases": 3,
+    "product_detail_loss_mean": 1.32,
+    "closeup_product_spot_score_total": 0.0,
+    "frozen_modes": [],
+    "elapsed_s": 104.9,
+    "results_jsonl": "C:\\Users\\Joe\\Documents\\Playground\\photo-pipeline\\.ai\\harness\\birthmark\\loop\\feedback-2026-12-15-strong\\iter-01\\results.jsonl",
+    "images_dir": "C:\\Users\\Joe\\Documents\\Playground\\photo-pipeline\\.ai\\harness\\birthmark\\loop\\feedback-2026-12-15-strong\\iter-01\\images"
   },
   "directives": "# Directives for the gold evaluation loop\n\nThe loop reads this file and includes it in each checkpoint.\n\nCurrent direction:\n\n- Iterate on marked failures until the gold quality pass rate is >= 95%.\n- Priority order: product damage / removed features -> background objects remaining -> cookware/cables backdrop patches -> close-up washout -> hanger/outline.\n- Do not enable GPU, dynamic warming, or production default changes until the full gold guard passes.\n- Keep checkpoints updated after every iteration; missing images must never stall a run.\n\nAdd new priorities, constraints, or case-specific notes below this line.",
   "checkpoint": "C:\\Users\\Joe\\Documents\\Playground\\photo-pipeline\\checkpoints\\birthmark-loop"

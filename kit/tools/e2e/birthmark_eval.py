@@ -265,6 +265,183 @@ def _analyze(orig: np.ndarray, result: np.ndarray, mask: np.ndarray) -> dict:
     product_delta_mean = float(inside.mean()) if inside.size else 0.0
     product_changed_pct = float((inside > 10).mean() * 100.0) if inside.size else 0.0
 
+    # Feature/detail loss inside the product: original detail (strong edges or
+    # dark product tones) that got lightened/changed substantially. Catches
+    # localized "removed features" that a low mean product_delta can miss.
+    gray_r = gray.astype(np.float32)
+    gray_of = gray_o.astype(np.float32)
+    product_lift_mean = 0.0
+    product_detail_loss_pct = 0.0
+    product_detail_changed_pct = 0.0
+    if eroded.any() and inside.size:
+        prod_vals = gray_of[eroded > 0]
+        dark_cut = float(np.percentile(prod_vals, 25))
+        detail_mask = (eroded > 0) & ((grad_o > 20.0) | (gray_of <= dark_cut))
+        if detail_mask.any():
+            delta_g = gray_r - gray_of
+            product_detail_loss_pct = float(
+                ((delta_g[detail_mask] > 18.0)).mean() * 100.0
+            )
+            product_detail_changed_pct = float(
+                (np.abs(delta_g[detail_mask]) > 18.0).mean() * 100.0
+            )
+        product_lift_mean = float((gray_r[eroded > 0] - gray_of[eroded > 0]).mean())
+
+    # High-frequency grey/bright spots INTRODUCED inside the product (close-up
+    # fabric spotting that the backdrop speck metric cannot see).
+    comb_o = np.zeros((height, width), np.uint8)
+    gray_b = gray_o.astype(np.uint8)
+    for k in (9, 17):
+        ker = _ellipse(k)
+        comb_o = np.maximum(
+            comb_o,
+            np.maximum(
+                cv2.morphologyEx(gray_b, cv2.MORPH_BLACKHAT, ker),
+                cv2.morphologyEx(gray_b, cv2.MORPH_TOPHAT, ker),
+            ),
+        )
+    orig_spot = cv2.dilate(((comb_o > 9) & (eroded > 0)).astype(np.uint8) * 255, _ellipse(3))
+    prod_spot_mask = ((comb > 9) & (eroded > 0) & (orig_spot == 0)).astype(np.uint8) * 255
+    n_ps, _, stats_ps, _ = cv2.connectedComponentsWithStats(prod_spot_mask, 8)
+    product_spot_count = 0
+    product_spot_area = 0
+    for i in range(1, n_ps):
+        a = int(stats_ps[i, cv2.CC_STAT_AREA])
+        if 3 <= a <= 400:
+            product_spot_count += 1
+            product_spot_area += a
+    product_spot_score = product_spot_area / frame * 10000.0
+
+    # Grey outline/halo around the product: an INTRODUCED dark neutral ring
+    # just outside the mask (band darker than the outer paper ring in the
+    # result, but not already dark the same way in the original).
+    hsv_r = cv2.cvtColor(result, cv2.COLOR_BGR2HSV)
+    sat_r = hsv_r[..., 1]
+    sat_o = hsv_o[..., 1]
+    outline_score = 0.0
+    outline_pct = 0.0
+    outline_pixels = 0
+    paper_like_bg = float(eval_bg.mean()) >= 0.05
+    if mask.any() and paper_like_bg:
+        r_inner = max(2, int(short * 0.003))
+        r_outer = max(5, int(short * 0.015))
+        r_ref = max(9, int(short * 0.04))
+        mb = (mask > 0).astype(np.uint8) * 255
+        inner = cv2.dilate(mb, _ellipse(max(3, r_inner * 2 + 1)))
+        outer = cv2.dilate(mb, _ellipse(max(5, r_outer * 2 + 1)))
+        outer2 = cv2.dilate(mb, _ellipse(max(7, r_ref * 2 + 1)))
+        band = (outer > 0) & (inner == 0)
+        ref_ring = (outer2 > 0) & (outer == 0) & bg
+        for arr in (band, ref_ring):
+            arr[:border, :] = False
+            arr[-border:, :] = False
+            arr[:, :border] = False
+            arr[:, -border:] = False
+        if band.any() and ref_ring.any():
+            outline_pixels = int(band.sum())
+            ref_r = float(np.median(resid_L[ref_ring]))
+            ref_o = float(np.median(gray_o[ref_ring]))
+            band_r = resid_L[band]
+            dark_r = (band_r < ref_r - 5.0) & (sat_r[band] < 75)
+            dark_o = (gray_o[band] < ref_o - 5.0) & (sat_o[band] < 75)
+            introduced = dark_r & (~dark_o)
+            outline_pct = float(introduced.mean() * 100.0)
+            if introduced.any():
+                strength = float(np.median(np.clip(ref_r - band_r[introduced], 0.0, 30.0)))
+                orig_strength = float(np.median(np.clip(ref_o - gray_of[band][introduced], 0.0, 30.0)))
+                gain = max(0.0, strength - max(0.0, orig_strength))
+                outline_score = outline_pct * min(1.0, gain / 10.0)
+
+    # Foreign objects / props still visible on the backdrop: distinct
+    # high-contrast or textured components (unlike smooth birth-mark blobs).
+    prop_count = 0
+    prop_area_pct = 0.0
+    prop_score = 0.0
+    props = []
+    if paper_like_bg:
+        grad_r = cv2.Sobel(gray_r, cv2.CV_32F, 1, 0, ksize=3)
+        gy_r = cv2.Sobel(gray_r, cv2.CV_32F, 0, 1, ksize=3)
+        grad_rm = cv2.magnitude(grad_r, gy_r)
+        strong = (
+            bg
+            & (
+                (resid_L <= -10.0)
+                | (resid_L >= 12.0)
+                | (resid_ab >= 12.0)
+                | (sat_r >= 75)
+            )
+        ).astype(np.uint8) * 255
+        strong = cv2.morphologyEx(strong, cv2.MORPH_OPEN, _ellipse(3))
+        strong = cv2.morphologyEx(strong, cv2.MORPH_CLOSE, _ellipse(5))
+        n_p, labels_p, stats_p, _ = cv2.connectedComponentsWithStats(strong, 8)
+        for index in range(1, n_p):
+            area_p = int(stats_p[index, cv2.CC_STAT_AREA])
+            area_pct = area_p / frame * 100.0
+            if area_pct < 0.08 or area_pct > 15.0:
+                continue
+            comp = labels_p == index
+            g90 = float(np.percentile(grad_rm[comp], 90))
+            c_med = float(np.median(resid_ab[comp]))
+            s_med = float(np.median(sat_r[comp]))
+            l_med = float(np.median(resid_L[comp]))
+            # Object-like: sharp/textured or clearly coloured, not a soft shadow.
+            if g90 < 22.0 and c_med < 12.0 and s_med < 75:
+                continue
+            contrast = abs(l_med) / 5.0 + c_med / 5.0
+            weight = (area_pct / 100.0) * (contrast + g90 / 60.0)
+            prop_count += 1
+            prop_area_pct += area_pct
+            prop_score += weight
+            x, y, w, h = (
+                int(stats_p[index, cv2.CC_STAT_LEFT]),
+                int(stats_p[index, cv2.CC_STAT_TOP]),
+                int(stats_p[index, cv2.CC_STAT_WIDTH]),
+                int(stats_p[index, cv2.CC_STAT_HEIGHT]),
+            )
+            props.append(
+                {
+                    "area_pct": round(area_pct, 3),
+                    "resid_L": round(l_med, 2),
+                    "chroma": round(c_med, 2),
+                    "sat": round(s_med, 1),
+                    "edge90": round(g90, 1),
+                    "box": [round(x / width, 3), round(y / height, 3),
+                            round(w / width, 3), round(h / height, 3)],
+                }
+            )
+        props.sort(key=lambda p: p["area_pct"] * (abs(p["resid_L"]) + p["chroma"]), reverse=True)
+        prop_score = prop_score * 100.0
+
+    # Dark thin elongated structures (hangers, hooks, rails) in the original
+    # that got lightened in the result -> partial hanger removal detector.
+    hanger_loss_pct = 0.0
+    hanger_pixels = 0
+    k_h = max(9, int(short * 0.03)) | 1
+    blackhat_o = cv2.morphologyEx(gray_o, cv2.MORPH_BLACKHAT, _ellipse(k_h))
+    thin_raw = (
+        (blackhat_o > 14)
+        & (gray_o < 140)
+        & (hsv_o[..., 1] < 60)
+    ).astype(np.uint8) * 255
+    thin_raw = cv2.morphologyEx(thin_raw, cv2.MORPH_OPEN, _ellipse(3))
+    n_h, lab_h, st_h, _ = cv2.connectedComponentsWithStats(thin_raw, 8)
+    thin_keep = np.zeros_like(thin_raw)
+    for i in range(1, n_h):
+        area_h = int(st_h[i, cv2.CC_STAT_AREA])
+        if area_h < max(40, int(frame * 0.0004)):
+            continue
+        w_h = int(st_h[i, cv2.CC_STAT_WIDTH])
+        h_h = int(st_h[i, cv2.CC_STAT_HEIGHT])
+        span = max(w_h, h_h)
+        fill = area_h / max(1, w_h * h_h)
+        if span < short * 0.12 or fill > 0.45:
+            continue
+        thin_keep[lab_h == i] = 255
+    if thin_keep.any():
+        hanger_pixels = int((thin_keep > 0).sum())
+        lifted = (gray_r - gray_of) > 18.0
+        hanger_loss_pct = float((lifted & (thin_keep > 0)).sum() / hanger_pixels * 100.0)
+
     residual_p90 = (
         float(np.percentile(np.abs(resid_L[eval_bg] - centre), 90))
         if eval_bg.any()
@@ -283,6 +460,20 @@ def _analyze(orig: np.ndarray, result: np.ndarray, mask: np.ndarray) -> dict:
         "speck_score": round(speck_score, 2),
         "product_delta_mean": round(product_delta_mean, 3),
         "product_changed_pct": round(product_changed_pct, 4),
+        "product_lift_mean": round(product_lift_mean, 3),
+        "product_detail_loss_pct": round(product_detail_loss_pct, 2),
+        "product_detail_changed_pct": round(product_detail_changed_pct, 2),
+        "product_spot_count": product_spot_count,
+        "product_spot_score": round(product_spot_score, 2),
+        "outline_score": round(outline_score, 2),
+        "outline_pct": round(outline_pct, 2),
+        "outline_pixels": outline_pixels,
+        "prop_count": prop_count,
+        "prop_area_pct": round(prop_area_pct, 3),
+        "prop_score": round(prop_score, 2),
+        "props": props[:5],
+        "hanger_pixels": hanger_pixels,
+        "hanger_loss_pct": round(hanger_loss_pct, 2),
         "bg_noise_sigma": round(mad_sigma, 2),
         "bg_residual_p90": round(residual_p90, 2),
         "bg_eval_fraction": round(float(eval_bg.mean()), 4),
@@ -585,7 +776,18 @@ def main() -> int:
     records.sort(key=lambda r: r["birthmark_score"], reverse=True)
     n = max(1, len(records))
     paper_records = [r for r in records if not r.get("closeup_guard")]
+    closeup_records = [r for r in records if r.get("closeup_guard")]
     pn = max(1, len(paper_records))
+
+    def _percentile(values: list[float], q: float) -> float:
+        if not values:
+            return 0.0
+        ordered = sorted(values)
+        idx = min(len(ordered) - 1, max(0, int(round((len(ordered) - 1) * q))))
+        return ordered[idx]
+
+    timings = [float(r.get("elapsed_s") or 0.0) for r in records]
+
     def _group_stats(rows: list[dict], key: str) -> dict:
         grouped: dict[str, list[dict]] = {}
         for rec in rows:
@@ -603,7 +805,12 @@ def main() -> int:
                 "paper_birthmark_cases": sum(1 for r in papers if r["birthmark_count"] > 0),
                 "paper_birthmark_score_total": round(sum(r["birthmark_score"] for r in papers), 2),
                 "paper_birthmark_score_mean": round(sum(r["birthmark_score"] for r in papers) / n, 2),
+                "paper_outline_score_total": round(sum(float(r.get("outline_score") or 0.0) for r in papers), 2),
+                "paper_prop_score_total": round(sum(float(r.get("prop_score") or 0.0) for r in papers), 2),
+                "paper_prop_cases": sum(1 for r in papers if int(r.get("prop_count") or 0) > 0),
                 "paper_product_delta_mean": round(sum(r["product_delta_mean"] for r in papers) / n, 3),
+                "paper_product_detail_loss_mean": round(sum(float(r.get("product_detail_loss_pct") or 0.0) for r in papers) / n, 2),
+                "hanger_loss_max": round(max((float(r.get("hanger_loss_pct") or 0.0) for r in recs), default=0.0), 2),
                 "fallback_cases": sum(1 for r in recs if r.get("fallback")),
                 "elapsed_s": round(sum(float(r.get("elapsed_s") or 0.0) for r in recs), 1),
             }
@@ -616,6 +823,9 @@ def main() -> int:
         "max_dim": args.max_dim,
         "count": len(records),
         "elapsed_s": round(time.time() - started, 1),
+        "timing_p50_s": round(_percentile(timings, 0.50), 2),
+        "timing_p95_s": round(_percentile(timings, 0.95), 2),
+        "timing_mean_s": round(sum(timings) / n, 2),
         "closeup_cases": sum(1 for r in records if r.get("closeup_guard")),
         "paper_cases": len(paper_records),
         "paper_birthmark_cases": sum(1 for r in paper_records if r["birthmark_count"] > 0),
@@ -623,7 +833,16 @@ def main() -> int:
         "paper_birthmark_score_mean": round(sum(r["birthmark_score"] for r in paper_records) / pn, 2),
         "paper_blob_score_total": round(sum(r["blob_score"] for r in paper_records), 2),
         "paper_speck_score_total": round(sum(r["speck_score"] for r in paper_records), 2),
+        "paper_outline_score_total": round(sum(float(r.get("outline_score") or 0.0) for r in paper_records), 2),
+        "paper_outline_score_mean": round(sum(float(r.get("outline_score") or 0.0) for r in paper_records) / pn, 2),
+        "paper_prop_cases": sum(1 for r in paper_records if int(r.get("prop_count") or 0) > 0),
+        "paper_prop_score_total": round(sum(float(r.get("prop_score") or 0.0) for r in paper_records), 2),
         "paper_product_delta_mean": round(sum(r["product_delta_mean"] for r in paper_records) / pn, 3),
+        "paper_product_detail_loss_mean": round(sum(float(r.get("product_detail_loss_pct") or 0.0) for r in paper_records) / pn, 2),
+        "closeup_product_delta_mean": round(sum(r["product_delta_mean"] for r in closeup_records) / max(1, len(closeup_records)), 3),
+        "closeup_product_lift_mean": round(sum(float(r.get("product_lift_mean") or 0.0) for r in closeup_records) / max(1, len(closeup_records)), 3),
+        "closeup_product_spot_score_total": round(sum(float(r.get("product_spot_score") or 0.0) for r in closeup_records), 2),
+        "hanger_loss_cases": sum(1 for r in records if float(r.get("hanger_loss_pct") or 0.0) >= 5.0),
         "birthmark_cases": sum(1 for r in records if r["birthmark_count"] > 0),
         "birthmark_count_mean": round(sum(r["birthmark_count"] for r in records) / n, 2),
         "birthmark_area_pct_mean": round(sum(r["birthmark_area_pct"] for r in records) / n, 3),
@@ -637,6 +856,8 @@ def main() -> int:
         "speck_count_mean": round(sum(r["speck_count"] for r in records) / n, 2),
         "speck_score_total": round(sum(r["speck_score"] for r in records), 2),
         "product_delta_mean": round(sum(r["product_delta_mean"] for r in records) / n, 3),
+        "product_detail_loss_mean": round(sum(float(r.get("product_detail_loss_pct") or 0.0) for r in records) / n, 2),
+        "product_spot_score_total": round(sum(float(r.get("product_spot_score") or 0.0) for r in records), 2),
         "fallback_cases": sum(1 for r in records if r["fallback"]),
         "by_bucket": _group_stats(records, "bucket"),
         "by_category": _group_stats(records, "category"),

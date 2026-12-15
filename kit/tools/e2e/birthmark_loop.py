@@ -233,43 +233,81 @@ def _failure_modes(rec: dict, comment: str) -> list[str]:
         ("closeup_washout", ("washed out", "wash out", "spotting", "spots", "overexpos", "too light", "too bright")),
         ("product_damage", ("removed feature", "features removed", "missing feature", "damaged", "erased", "cut off", "partially removed")),
         ("capture_unfixable", ("out of focus", "blurry", "blur", "not much we can do")),
-        ("hanger_artifact", ("hanger",)),
         ("outline_halo", ("outline", "halo", "grey border", "gray border")),
         ("backdrop_patch", ("birth mark", "birthmark", "grey mark", "gray mark", "patch", "smudge", "ghost", "weird mark")),
     )
     for mode, needles in keyword_map:
         if any(needle in text for needle in needles):
             modes.add(mode)
-    if not modes:
-        score = float(rec.get("birthmark_score") or 0.0)
-        prod = float(rec.get("product_delta_mean") or 0.0)
-        if rec.get("closeup_guard"):
-            if prod >= 2.0:
-                modes.add("product_damage")
-            elif score > 2.0:
-                modes.add("closeup_artifact")
-            else:
-                modes.add("closeup_review")
-        elif score >= 5.0:
-            modes.add("backdrop_patch")
-        elif prod >= 2.0:
+
+    # Numeric failure-mode signals from the stronger evaluator. These add to
+    # comment keywords instead of only firing when no comment matched.
+    score = float(rec.get("birthmark_score") or 0.0)
+    prod = float(rec.get("product_delta_mean") or 0.0)
+    detail_loss = float(rec.get("product_detail_loss_pct") or 0.0)
+    detail_changed = float(rec.get("product_detail_changed_pct") or 0.0)
+    outline = float(rec.get("outline_score") or 0.0)
+    prop_score = float(rec.get("prop_score") or 0.0)
+    prop_count = int(rec.get("prop_count") or 0)
+    spot_score = float(rec.get("product_spot_score") or 0.0)
+    lift = float(rec.get("product_lift_mean") or 0.0)
+    hanger_loss = float(rec.get("hanger_loss_pct") or 0.0)
+    category = str(rec.get("category") or "").lower()
+    is_closeup = bool(rec.get("closeup_guard"))
+    if rec.get("status") == "ok":
+        if prod >= 2.0 or detail_loss >= 10.0 or detail_changed >= 10.0:
             modes.add("product_damage")
-        elif score > 0.5:
-            modes.add("minor_backdrop_mark")
+        if is_closeup:
+            if prod >= 2.0 or lift >= 6.0:
+                modes.add("closeup_washout")
+            if spot_score >= 10.0:
+                modes.add("closeup_artifact")
         else:
+            if score >= 5.0:
+                modes.add("backdrop_patch")
+            elif score > 0.5:
+                modes.add("minor_backdrop_mark")
+            if outline >= 5.0:
+                modes.add("outline_halo")
+            if prop_score >= 10.0 or (prop_count >= 1 and float(rec.get("prop_area_pct") or 0.0) >= 0.5):
+                modes.add("background_objects_remaining")
+            if hanger_loss >= 15.0 and ("hanger" in category or "hanger" in text):
+                modes.add("hanger_artifact")
+    if not modes:
+        if is_closeup:
+            modes.add("closeup_review")
+        elif score <= 0.5 and prod <= 2.0 and outline < 5.0 and prop_score < 10.0:
             modes.add("clean_numeric")
     return sorted(modes)
 
 
-def _quality_pass(rec: dict) -> bool:
+def _quality_pass(rec: dict, comment: str = "") -> bool:
     if rec.get("status") != "ok" or rec.get("fallback"):
         return False
     prod = float(rec.get("product_delta_mean") or 0.0)
     if prod > 2.0:
         return False
+    detail_changed = float(rec.get("product_detail_changed_pct") or 0.0)
+    if detail_changed >= 10.0:
+        return False
+    category = str(rec.get("category") or "").lower()
+    text = (comment or "").lower()
+    hanger_loss = float(rec.get("hanger_loss_pct") or 0.0)
+    if hanger_loss >= 15.0 and ("hanger" in category or "hanger" in text):
+        return False
     if rec.get("closeup_guard"):
+        if float(rec.get("product_lift_mean") or 0.0) >= 6.0:
+            return False
+        if float(rec.get("product_spot_score") or 0.0) >= 10.0:
+            return False
         return True
-    return float(rec.get("birthmark_score") or 0.0) <= 0.5
+    if float(rec.get("birthmark_score") or 0.0) > 0.5:
+        return False
+    if float(rec.get("outline_score") or 0.0) >= 5.0:
+        return False
+    if float(rec.get("prop_score") or 0.0) >= 10.0:
+        return False
+    return True
 
 
 def _suggest_action(mode: str) -> str:
@@ -310,6 +348,11 @@ def _write_checkpoint(
         "iteration": state.get("iteration"),
         "completed": state.get("completed"),
         "total": state.get("total"),
+        "elapsed_s": state.get("elapsed_s"),
+        "last_case": state.get("last_case"),
+        "frozen_modes": state.get("frozen_modes") or [],
+        "mode_history": state.get("mode_history") or {},
+        "guard": state.get("guard") or {},
         "stage_hash": state.get("stage_hash") or state.get("baseline_stage_hash"),
         "model": state.get("model"),
         "baseline_summary": baseline_path,
@@ -326,11 +369,17 @@ def _write_checkpoint(
         f"- **Generated:** {payload['generated_at']}",
         f"- **Status:** {payload['status']} ({payload['exit_reason']})",
         f"- **Iteration:** {payload['iteration']} | **Progress:** {payload['completed']}/{payload['total']}",
+        f"- **Elapsed:** {payload.get('elapsed_s')}s | **Last case:** `{payload.get('last_case') or ''}`",
         f"- **Model:** {payload['model']} | **Stage hash:** `{payload['stage_hash']}`",
         f"- **Baseline:** `{baseline_path}`",
         f"- **Target pass rate:** 95%",
-        "",
     ]
+    if payload.get("frozen_modes"):
+        lines.append(f"- **Frozen modes:** " + ", ".join(f"`{m}`" for m in payload["frozen_modes"]))
+    if payload.get("guard"):
+        g = payload["guard"]
+        lines.append(f"- **Guard:** passed={g.get('passed')} regressions={len(g.get('case_regressions') or [])} reason={g.get('reason') or ''}")
+    lines.append("")
     if directive_text:
         lines += ["## Operator directives", "", directive_text, ""]
     if summary:
@@ -341,7 +390,8 @@ def _write_checkpoint(
             f"- Count: {summary.get('count')} | ok: {summary.get('ok')} | paper score total: {summary.get('paper_score_total')} | product delta total: {summary.get('paper_product_delta_total')}",
             f"- Changes: " + ", ".join(f"{k}={v}" for k, v in sorted(changes.items())),
             f"- Pass rate: {summary.get('pass_rate')}% ({summary.get('quality_pass')} / {summary.get('ok')} ok cases)",
-            f"- Elapsed: {summary.get('elapsed_s')}s",
+            f"- Timing: p50 {summary.get('timing_p50_s')}s | p95 {summary.get('timing_p95_s')}s | mean {summary.get('timing_mean_s')}s | elapsed {summary.get('elapsed_s')}s",
+            f"- Strong evals: outline {summary.get('outline_score_total', 0):.2f} | props {summary.get('prop_score_total', 0):.2f} ({summary.get('prop_cases', 0)} cases) | hanger_loss {summary.get('hanger_loss_cases', 0)} cases | detail_loss {summary.get('product_detail_loss_mean', 0):.2f} | closeup_spot {summary.get('closeup_product_spot_score_total', 0):.2f}",
             "",
             "### Failure modes",
             "",
@@ -385,9 +435,10 @@ def _write_checkpoint(
     )
     if summary:
         row += f" | changes {summary.get('changes')} | pass {summary.get('pass_rate')}%"
-    prev = history.read_text(encoding="utf-8") if history.is_file() else "# Loop history\n\n"
-    if not prev.rstrip().endswith(row):
-        history.write_text(prev.rstrip() + "\n" + row + "\n", encoding="utf-8")
+    if state.get("status") != "running":
+        prev = history.read_text(encoding="utf-8") if history.is_file() else "# Loop history\n\n"
+        if not prev.rstrip().endswith(row):
+            history.write_text(prev.rstrip() + "\n" + row + "\n", encoding="utf-8")
 
 
 def _advance_state(state_path: Path, state: dict, events: Path, event: str, **extra) -> None:
@@ -416,6 +467,13 @@ def main() -> int:
     ap.add_argument("--iterations", type=int, default=1)
     ap.add_argument("--fix-command", default="")
     ap.add_argument("--fixed-threshold", type=float, default=0.5)
+    ap.add_argument("--allow-regressions", action="store_true", help="record regressions but do not stop the loop")
+    ap.add_argument("--guard-summary", default="", help="optional candidate full-gold summary.json to gate on")
+    ap.add_argument("--guard-baseline", default="", help="baseline summary for the guard gate (default: --baseline-summary)")
+    ap.add_argument("--guard-command", default="", help="shell command to run full gold guard after an improved iteration; supports {out}, {iter}, {loop_id}")
+    ap.add_argument("--guard-timeout-minutes", type=float, default=0.0, help="guard command timeout (0 = remaining wall budget, min 10m)")
+    ap.add_argument("--guard-max-regressions", type=int, default=0)
+    ap.add_argument("--stale-iterations", type=int, default=2, help="freeze a failure mode after this many stale iterations")
     args = ap.parse_args()
 
     loop_id = args.loop_id or ("loop-" + datetime.now().strftime("%Y%m%d-%H%M%S"))
@@ -563,6 +621,7 @@ def main() -> int:
             )
             iteration_start = time.monotonic()
             last_progress = time.monotonic()
+            last_checkpoint = time.monotonic()
             attempts: dict[str, int] = {}
             if pending:
                 start_worker()
@@ -610,6 +669,9 @@ def main() -> int:
                             state["last_event"] = "case_heartbeat"
                             state["last_case"] = tag
                             _write_json(state_path, state)
+                            if now - last_checkpoint >= 15.0:
+                                last_checkpoint = now
+                                _write_checkpoint(checkpoint_dir, loop_id, state, None, marks, args.baseline_summary)
                         if now - wall_start > wall_cap_s:
                             record = {"tag": tag, "status": "paused_budget", "attempts": attempt}
                             break
@@ -672,6 +734,11 @@ def main() -> int:
                         f"score={rec_out.get('birthmark_score')}",
                         flush=True,
                     )
+                if time.monotonic() - last_checkpoint >= 10.0 or idx == len(pending):
+                    last_checkpoint = time.monotonic()
+                    state["elapsed_s"] = round(last_checkpoint - wall_start, 1)
+                    _write_json(state_path, state)
+                    _write_checkpoint(checkpoint_dir, loop_id, state, None, marks, args.baseline_summary)
             if exit_reason in ("wall_clock_cap", "no_progress"):
                 break
             stop_worker()
@@ -683,16 +750,48 @@ def main() -> int:
                 changes[str(rec.get("change") or "unknown")] = changes.get(str(rec.get("change") or "unknown"), 0) + 1
             score_total = round(sum(float(r.get("birthmark_score") or 0.0) for r in papers), 2)
             prod_total = round(sum(float(r.get("product_delta_mean") or 0.0) for r in papers), 2)
+            timings = [float(r.get("elapsed_s") or 0.0) for r in records]
+
+            def _pct_vals(values: list[float], q: float) -> float:
+                if not values:
+                    return 0.0
+                ordered = sorted(values)
+                idx = min(len(ordered) - 1, max(0, int(round((len(ordered) - 1) * q))))
+                return ordered[idx]
+
+            outline_total = round(sum(float(r.get("outline_score") or 0.0) for r in papers), 2)
+            prop_total = round(sum(float(r.get("prop_score") or 0.0) for r in papers), 2)
+            prop_cases = sum(1 for r in papers if int(r.get("prop_count") or 0) > 0)
+            hanger_loss_cases = sum(1 for r in records if float(r.get("hanger_loss_pct") or 0.0) >= 15.0)
+            detail_loss_mean = round(
+                sum(float(r.get("product_detail_loss_pct") or 0.0) for r in papers) / max(1, len(papers)), 2
+            )
+            closeups = [r for r in ok_records if r.get("closeup_guard")]
+            closeup_spot_total = round(
+                sum(float(r.get("product_spot_score") or 0.0) for r in closeups), 2
+            )
             by_category: dict[str, dict] = {}
             for rec in ok_records:
                 cat = str(rec.get("category") or "unknown")
-                entry = by_category.setdefault(cat, {"count": 0, "closed": 0, "paper_score_total": 0.0, "product_delta_total": 0.0})
+                entry = by_category.setdefault(
+                    cat,
+                    {
+                        "count": 0,
+                        "closed": 0,
+                        "paper_score_total": 0.0,
+                        "product_delta_total": 0.0,
+                        "outline_score_total": 0.0,
+                        "prop_score_total": 0.0,
+                    },
+                )
                 entry["count"] += 1
                 if rec.get("change") in ("fixed", "improved"):
                     entry["closed"] += 1
                 if not rec.get("closeup_guard"):
                     entry["paper_score_total"] = round(entry["paper_score_total"] + float(rec.get("birthmark_score") or 0.0), 2)
                     entry["product_delta_total"] = round(entry["product_delta_total"] + float(rec.get("product_delta_mean") or 0.0), 2)
+                    entry["outline_score_total"] = round(entry["outline_score_total"] + float(rec.get("outline_score") or 0.0), 2)
+                    entry["prop_score_total"] = round(entry["prop_score_total"] + float(rec.get("prop_score") or 0.0), 2)
             failure_modes: dict[str, dict] = {}
             failed_cases = []
             quality_pass = 0
@@ -701,7 +800,7 @@ def main() -> int:
                 comment = (marks.get(tag) or {}).get("comment", "")
                 modes = _failure_modes(r, comment)
                 r["failure_modes"] = modes
-                if _quality_pass(r):
+                if _quality_pass(r, comment):
                     quality_pass += 1
                 is_paper = not r.get("closeup_guard")
                 for mode in modes:
@@ -746,13 +845,58 @@ def main() -> int:
                 failed_cases.append({"tag": item.get("tag"), "status": "missing", "change": "missing", "comment": "", "failure_modes": [mode]})
             total_ok = max(1, len(ok_records))
             pass_rate = round(100.0 * quality_pass / total_ok, 1)
+
+            # Self-evolving strategy: track each failure mode across iterations;
+            # freeze a mode after N stale iterations so the loop moves to the next
+            # cluster instead of retrying the same thing.
+            prior_modes = state.get("mode_history") or {}
+            frozen = set(state.get("frozen_modes") or [])
+            for mode, info in failure_modes.items():
+                if mode in ("clean_numeric", "capture_unfixable"):
+                    continue
+                prev = prior_modes.get(mode) or {}
+                prev_count = int(prev.get("count", 0))
+                prev_score = float(prev.get("paper_score_total", 0.0))
+                cur_count = int(info.get("count", 0))
+                cur_score = float(info.get("paper_score_total", 0.0))
+                stale_n = int(prev.get("stale_iterations", 0))
+                improved = False
+                if prev_count > 0:
+                    improved = (
+                        cur_count < prev_count
+                        or cur_score < prev_score - max(1.0, 0.02 * max(1.0, prev_score))
+                    )
+                if prev_count > 0 and not improved:
+                    stale_n += 1
+                elif improved:
+                    stale_n = 0
+                if stale_n >= int(args.stale_iterations) and mode not in frozen:
+                    frozen.add(mode)
+                    _append_jsonl(
+                        events_path,
+                        {
+                            "ts": _now(),
+                            "event": "mode_frozen",
+                            "iteration": iteration,
+                            "mode": mode,
+                            "stale_iterations": stale_n,
+                        },
+                    )
+                prior_modes[mode] = {
+                    "count": cur_count,
+                    "paper_score_total": cur_score,
+                    "stale_iterations": stale_n,
+                }
+            state["mode_history"] = prior_modes
+            state["frozen_modes"] = sorted(frozen)
+
             next_focus = [
                 f"`{mode}` ({info['count']} cases, paper score {info['paper_score_total']:.2f}): {info['action']}"
                 for mode, info in sorted(
                     failure_modes.items(),
                     key=lambda kv: (-(kv[1]["paper_score_total"] + kv[1]["count"] * 5.0), kv[0]),
                 )
-                if mode not in ("clean_numeric", "capture_unfixable")
+                if mode not in ("clean_numeric", "capture_unfixable") and mode not in frozen
             ]
             iteration_summary = {
                 "loop_id": loop_id,
@@ -773,13 +917,29 @@ def main() -> int:
                 "next_focus": next_focus[:8],
                 "by_category": by_category,
                 "failed_cases": failed_cases,
+                "timing_p50_s": round(_pct_vals(timings, 0.50), 2),
+                "timing_p95_s": round(_pct_vals(timings, 0.95), 2),
+                "timing_mean_s": round(sum(timings) / max(1, len(timings)), 2),
+                "outline_score_total": outline_total,
+                "prop_score_total": prop_total,
+                "prop_cases": prop_cases,
+                "hanger_loss_cases": hanger_loss_cases,
+                "product_detail_loss_mean": detail_loss_mean,
+                "closeup_product_spot_score_total": closeup_spot_total,
+                "frozen_modes": sorted(frozen),
                 "elapsed_s": round(time.monotonic() - iteration_start, 1),
                 "results_jsonl": str(results_path),
                 "images_dir": str(iter_out),
             }
             _write_json(iter_dir / "summary.json", iteration_summary)
             state["last_iteration_summary"] = str(iter_dir / "summary.json")
-            state["iteration_summary"] = {k: iteration_summary[k] for k in ("count", "ok", "changes", "paper_score_total", "paper_product_delta_total", "quality_pass", "pass_rate", "elapsed_s")}
+            state["iteration_summary"] = {
+                k: iteration_summary[k]
+                for k in (
+                    "count", "ok", "changes", "paper_score_total", "paper_product_delta_total",
+                    "quality_pass", "pass_rate", "timing_p50_s", "timing_p95_s", "timing_mean_s", "elapsed_s",
+                )
+            }
             state["failure_modes"] = {k: v["count"] for k, v in failure_modes.items()}
             state["checkpoint_dir"] = str(checkpoint_dir)
             state["status"] = "iteration_complete"
@@ -787,9 +947,162 @@ def main() -> int:
             _write_checkpoint(checkpoint_dir, loop_id, state, iteration_summary, marks, args.baseline_summary)
             print(
                 f"[iter {iteration}] done count={len(records)} ok={len(ok_records)} changes={changes} "
-                f"pass_rate={pass_rate}% paper_score={score_total} elapsed={iteration_summary['elapsed_s']}s",
+                f"pass_rate={pass_rate}% paper_score={score_total} elapsed={iteration_summary['elapsed_s']}s "
+                f"p50={iteration_summary['timing_p50_s']}s p95={iteration_summary['timing_p95_s']}s",
                 flush=True,
             )
+
+            # Guard gate: if a full-gold summary was supplied, compare it against
+            # the baseline before promoting/continuing.
+            if args.guard_summary:
+                try:
+                    if str(E2E) not in sys.path:
+                        sys.path.insert(0, str(E2E))
+                    import guard_gate  # type: ignore
+                    guard_path = Path(args.guard_summary)
+                    guard_base_path = Path(args.guard_baseline or args.baseline_summary)
+                    guard = guard_gate.compare_summaries(
+                        _read_json(guard_base_path, {}),
+                        _read_json(guard_path, {}),
+                        max_regressions=int(args.guard_max_regressions),
+                        baseline_path=str(guard_base_path),
+                        candidate_path=str(guard_path),
+                    )
+                    guard["baseline"] = str(guard_base_path)
+                    guard["candidate"] = str(guard_path)
+                    state["guard"] = guard
+                    _write_json(guard_path.parent / "guard_gate.json", guard)
+                    _append_jsonl(
+                        events_path,
+                        {
+                            "ts": _now(),
+                            "event": "guard_gate",
+                            "iteration": iteration,
+                            "passed": bool(guard.get("passed")),
+                            "regressions": len(guard.get("case_regressions") or []),
+                            "reason": guard.get("reason"),
+                        },
+                    )
+                    _write_checkpoint(checkpoint_dir, loop_id, state, iteration_summary, marks, args.baseline_summary)
+                    if not guard.get("passed"):
+                        exit_reason = "guard_regression"
+                        state["status"] = "paused_regression"
+                        break
+                except Exception as exc:  # noqa: BLE001
+                    _append_jsonl(events_path, {"ts": _now(), "event": "guard_error", "error": f"{type(exc).__name__}: {exc}"})
+                    exit_reason = "guard_error"
+                    state["status"] = "failed"
+                    break
+
+            # Optional autonomous full-gold guard command: only run after a subset
+            # improvement with no regressions; a failing guard pauses the loop.
+            improved_count = int(changes.get("fixed", 0)) + int(changes.get("improved", 0))
+            if args.guard_command and improved_count > 0 and int(changes.get("regressed", 0)) == 0:
+                guard_out = loop_dir / f"guard-iter-{iteration:02d}"
+                guard_out.mkdir(parents=True, exist_ok=True)
+                cmd = args.guard_command.format(out=str(guard_out), iter=iteration, loop_id=loop_id)
+                remaining_s = wall_cap_s - (time.monotonic() - wall_start)
+                timeout_min = float(args.guard_timeout_minutes) or max(10.0, remaining_s / 60.0)
+                env = dict(os.environ)
+                env["PIPELINE_GUARD_OUT"] = str(guard_out)
+                _append_jsonl(
+                    events_path,
+                    {
+                        "ts": _now(),
+                        "event": "guard_start",
+                        "iteration": iteration,
+                        "command": cmd,
+                        "out": str(guard_out),
+                        "timeout_minutes": round(timeout_min, 2),
+                    },
+                )
+                try:
+                    proc = subprocess.run(
+                        cmd, shell=True, cwd=str(ROOT), capture_output=True, text=True,
+                        timeout=max(10.0, timeout_min * 60.0), env=env,
+                    )
+                except subprocess.TimeoutExpired:
+                    _append_jsonl(events_path, {"ts": _now(), "event": "guard_timeout", "iteration": iteration, "command": cmd})
+                    exit_reason = "guard_timeout"
+                    state["status"] = "failed"
+                    break
+                _append_jsonl(
+                    events_path,
+                    {
+                        "ts": _now(),
+                        "event": "guard_command",
+                        "iteration": iteration,
+                        "command": cmd,
+                        "returncode": proc.returncode,
+                        "stdout_tail": proc.stdout[-800:],
+                        "stderr_tail": proc.stderr[-800:],
+                    },
+                )
+                if proc.returncode != 0:
+                    exit_reason = "guard_command_failed"
+                    state["status"] = "failed"
+                    break
+                guard_summary_path = None
+                for line in reversed([ln.strip() for ln in proc.stdout.splitlines() if ln.strip()]):
+                    cand_line = line[6:].strip() if line.startswith("saved ") else line
+                    p = Path(cand_line)
+                    if p.is_file() and p.name == "summary.json":
+                        guard_summary_path = p
+                        break
+                if guard_summary_path is None:
+                    cand = guard_out / "summary.json"
+                    if cand.is_file():
+                        guard_summary_path = cand
+                if guard_summary_path is None:
+                    exit_reason = "guard_summary_missing"
+                    state["status"] = "failed"
+                    break
+                try:
+                    if str(E2E) not in sys.path:
+                        sys.path.insert(0, str(E2E))
+                    import guard_gate  # type: ignore
+                    guard_base_path = Path(args.guard_baseline or args.baseline_summary)
+                    guard = guard_gate.compare_summaries(
+                        _read_json(guard_base_path, {}),
+                        _read_json(guard_summary_path, {}),
+                        max_regressions=int(args.guard_max_regressions),
+                        baseline_path=str(guard_base_path),
+                        candidate_path=str(guard_summary_path),
+                    )
+                    guard["baseline"] = str(guard_base_path)
+                    guard["candidate"] = str(guard_summary_path)
+                    state["guard"] = guard
+                    _write_json(guard_out / "guard_gate.json", guard)
+                    _append_jsonl(
+                        events_path,
+                        {
+                            "ts": _now(),
+                            "event": "guard_gate",
+                            "iteration": iteration,
+                            "passed": bool(guard.get("passed")),
+                            "regressions": len(guard.get("case_regressions") or []),
+                            "reason": guard.get("reason"),
+                        },
+                    )
+                    _write_checkpoint(checkpoint_dir, loop_id, state, iteration_summary, marks, args.baseline_summary)
+                    if not guard.get("passed"):
+                        exit_reason = "guard_regression"
+                        state["status"] = "paused_regression"
+                        break
+                except Exception as exc:  # noqa: BLE001
+                    _append_jsonl(events_path, {"ts": _now(), "event": "guard_error", "error": f"{type(exc).__name__}: {exc}"})
+                    exit_reason = "guard_error"
+                    state["status"] = "failed"
+                    break
+
+            if int(changes.get("regressed", 0)) > 0 and not args.allow_regressions:
+                _append_jsonl(
+                    events_path,
+                    {"ts": _now(), "event": "regression_detected", "iteration": iteration, "changes": changes},
+                )
+                exit_reason = "regression_detected"
+                state["status"] = "paused_regression"
+                break
             if iteration >= int(args.iterations):
                 exit_reason = "completed"
                 state["status"] = "completed"
@@ -821,7 +1134,7 @@ def main() -> int:
         state["updated_at"] = _now()
         state["exit_reason"] = exit_reason
         state["elapsed_s"] = round(time.monotonic() - wall_start, 1)
-        if state.get("status") not in ("paused_budget", "paused_no_progress", "failed"):
+        if state.get("status") not in ("paused_budget", "paused_no_progress", "paused_regression", "failed"):
             state["status"] = "completed" if exit_reason in ("completed", "no_fix_command_for_next_iteration", "no_code_change_after_fix") else state.get("status")
         _write_json(state_path, state)
         _append_jsonl(events_path, {"ts": _now(), "event": "loop_stop", "reason": exit_reason, "status": state.get("status"), "elapsed_s": state.get("elapsed_s")})
