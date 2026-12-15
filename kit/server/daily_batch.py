@@ -125,17 +125,21 @@ def _drive_type(root: Path) -> int:
         return 0
 
 
+def _split_paths(value: str) -> list[Path]:
+    roots: list[Path] = []
+    for part in value.split(";"):
+        if part.strip():
+            path = Path(part.strip())
+            if path.exists():
+                roots.append(path.resolve())
+    return roots
+
+
 def removable_roots() -> list[Path]:
     env_value = os.environ.get("PIPELINE_DAILY_SOURCES", "").strip()
     if env_value:
-        roots: list[Path] = []
-        for part in env_value.split(";"):
-            if part.strip():
-                path = Path(part.strip())
-                if path.exists():
-                    roots.append(path.resolve())
-        return roots
-    roots = []
+        return _split_paths(env_value)
+    roots: list[Path] = []
     if os.name == "nt":
         mask = ctypes.windll.kernel32.GetLogicalDrives()
         for index in range(26):
@@ -144,6 +148,11 @@ def removable_roots() -> list[Path]:
             root = Path(f"{chr(65 + index)}:\\")
             if _drive_type(root) == 2 and root.exists():
                 roots.append(root)
+    seen = {str(p).lower() for p in roots}
+    for extra in _split_paths(os.environ.get("PIPELINE_DAILY_EXTRA_SOURCES", "")):
+        if str(extra).lower() not in seen:
+            roots.append(extra)
+            seen.add(str(extra).lower())
     return roots
 
 
@@ -252,11 +261,46 @@ def import_sources(
                     continue
                 candidates.append((stat.st_mtime, rel.lower(), path, source, rel, stat))
         candidates.sort(key=lambda item: (item[0], item[1]))
+        seen_hashes: dict[str, str] = {}
+        for row in rows:
+            sha = str(row.get("sha256") or "").strip()
+            if sha:
+                seen_hashes.setdefault(sha, str(row.get("name") or ""))
+        for record in state.values():
+            if isinstance(record, dict):
+                sha = str(record.get("sha256") or "").strip()
+                if sha:
+                    seen_hashes.setdefault(sha, str(record.get("name") or ""))
         added: list[dict[str, str]] = []
+        duplicates = 0
+        state_changed = False
         for _mtime, _rel_key, path, source, rel, stat in candidates:
             key_source = f"{_volume_key(source)}|{rel.lower()}|{stat.st_size}|{stat.st_mtime_ns}"
             key = hashlib.sha1(key_source.encode("utf-8", "surrogatepass")).hexdigest()
             if key in state:
+                continue
+            digest = hashlib.sha256()
+            try:
+                with path.open("rb") as handle:
+                    while True:
+                        chunk = handle.read(1 << 20)
+                        if not chunk:
+                            break
+                        digest.update(chunk)
+            except OSError as exc:
+                _log(f"read failed {path}: {exc}")
+                continue
+            sha = digest.hexdigest()
+            if sha in seen_hashes:
+                duplicates += 1
+                state[key] = {
+                    "batch": date_key,
+                    "duplicate": True,
+                    "duplicateOf": seen_hashes[sha],
+                    "originalName": path.name,
+                    "importedAt": datetime.now().isoformat(timespec="seconds"),
+                }
+                state_changed = True
                 continue
             suffix = path.suffix.lower()
             if suffix not in IMAGE_SUFFIXES:
@@ -264,9 +308,9 @@ def import_sources(
             name = f"{date_key}_{next_num:04d}{suffix}"
             next_num += 1
             dest = batch_dir / name
-            digest = hashlib.sha256()
+            copy_digest = hashlib.sha256()
             try:
-                _copy_with_hash(path, dest, digest)
+                _copy_with_hash(path, dest, copy_digest)
             except OSError as exc:
                 _log(f"copy failed {path}: {exc}")
                 continue
@@ -278,26 +322,35 @@ def import_sources(
                 "size": str(stat.st_size),
                 "mtime": datetime.fromtimestamp(stat.st_mtime).isoformat(timespec="seconds"),
                 "importedAt": datetime.now().isoformat(timespec="seconds"),
-                "sha256": digest.hexdigest(),
+                "sha256": copy_digest.hexdigest(),
             }
             rows.append(row)
             added.append(row)
+            seen_hashes[sha] = name
             state[key] = {
                 "batch": date_key,
                 "name": name,
                 "originalName": path.name,
+                "sha256": sha,
                 "importedAt": row["importedAt"],
                 "bytes": stat.st_size,
             }
+            state_changed = True
         if added:
             _write_manifest(manifest_path, rows)
+        if state_changed:
             _save_imported(root, state)
-            _log(f"imported {len(added)} image(s) into {batch_dir.name} (total {len(rows)})")
+        if added or duplicates:
+            _log(
+                f"imported {len(added)} image(s), skipped {duplicates} duplicate(s) "
+                f"into {batch_dir.name} (total {len(rows)})"
+            )
         result = {
             "ok": True,
             "date": date_key,
             "folder": str(batch_dir),
             "imported": len(added),
+            "duplicates": duplicates,
             "files": len(rows),
             "added": [row["name"] for row in added],
             "sources": [str(p) for p in source_list],

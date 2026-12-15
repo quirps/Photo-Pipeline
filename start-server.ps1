@@ -9,6 +9,8 @@ try {
     }
     $env:PIPELINE_STORAGE = Join-Path $Install "storage"
     $env:PIPELINE_CLEANUP_ROOT = Join-Path $Install "cleanup"
+    $env:PIPELINE_DAILY_ROOT = Join-Path $Install "daily"
+    $env:PIPELINE_DAILY_EXTRA_SOURCES = Join-Path $env:USERPROFILE "Documents\Temp"
     # Offload the rembg wash to the home PC via git (kit/tools/stage_bus.py).
     # Set to "0" to stage locally again. See kit/docs/offload-home.md.
     $env:PIPELINE_STAGE_EXTERNAL = "1"

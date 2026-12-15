@@ -6,8 +6,10 @@ Workflow for camera-card images that arrive on a USB card reader at the work PC.
 
 The main server starts a daily watcher (`kit/server/daily_batch.py`) on startup.
 While the server is up (09:00-17:00 by `server-hours.ps1`) it scans removable
-drives every 15 seconds, copies every new image into one folder per day with a
-fresh sequential name, and writes `manifest.csv`:
+drives plus `%USERPROFILE%\Documents\Temp` (`PIPELINE_DAILY_EXTRA_SOURCES`)
+every 15 seconds, copies every new image into one folder per day with a fresh
+sequential name, and writes `manifest.csv`. Duplicate files (same SHA-256 across
+cards/folders) are skipped, so only unique photos are numbered:
 
 ```
 %LOCALAPPDATA%\PhotoPipeline\daily\<YYYY-MM-DD>\<YYYY-MM-DD>_0001.jpg

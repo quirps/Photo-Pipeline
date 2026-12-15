@@ -82,6 +82,30 @@ def test_latest_and_status(tmp_path):
     assert st["zipExists"] is True and st["zipBytes"] > 0
 
 
+def test_content_duplicates_are_skipped_across_sources(tmp_path):
+    source_a = tmp_path / "cardA"
+    source_b = tmp_path / "cardB"
+    root = tmp_path / "daily"
+    _make_tree(source_a, {"IMG_0001.JPG": (b"same", 1700000100), "IMG_0002.JPG": (b"two", 1700000200)})
+    _make_tree(source_b, {"IMG_0001.JPG": (b"same", 1700000100), "IMG_0003.JPG": (b"three", 1700000300)})
+    result = daily_batch.import_sources(
+        root, sources=[source_a, source_b], now=datetime(2026, 12, 14, 9, 30)
+    )
+    assert result["imported"] == 3
+    assert result["duplicates"] == 1
+    folder = root / "2026-12-14"
+    names = sorted(p.name for p in folder.glob("*.jpg"))
+    assert names == [
+        "2026-12-14_0001.jpg",
+        "2026-12-14_0002.jpg",
+        "2026-12-14_0003.jpg",
+    ]
+    again = daily_batch.import_sources(
+        root, sources=[source_a, source_b], now=datetime(2026, 12, 14, 9, 31)
+    )
+    assert again["imported"] == 0 and again["duplicates"] == 0
+
+
 def test_daily_routes(client, appmod, tmp_path, monkeypatch):
     root = tmp_path / "daily"
     source = tmp_path / "usb"

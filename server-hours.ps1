@@ -48,6 +48,7 @@ function Start-Main {
   $env:PIPELINE_STORAGE = Join-Path $Root "storage"
   $env:PIPELINE_CLEANUP_ROOT = Join-Path $Root "cleanup"
   $env:PIPELINE_DAILY_ROOT = Join-Path $Root "daily"
+  $env:PIPELINE_DAILY_EXTRA_SOURCES = Join-Path $env:USERPROFILE "Documents\Temp"
   $env:PIPELINE_STAGE_EXTERNAL = "1"
   $env:PIPELINE_STAGE_FALLBACK = "0"
   $env:PORT = "$MainPort"
