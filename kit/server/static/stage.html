@@ -1255,8 +1255,9 @@ function renderPart(part) {
     bgSelect.appendChild(option);
   });
   const rawMode = String(part.stageMode || part.stage_mode || "").toLowerCase();
-  bgSelect.value = rawMode === "wash" || rawMode === "heal" || rawMode === "contrast"
-    ? "contrast"
+  bgSelect.value = rawMode === "wash_heal" || rawMode === "heal" || rawMode === "contrast"
+    ? "auto"
+    : rawMode === "wash" ? "contrast"
     : rawMode === "clean" || rawMode === "drop" ? "drop" : "auto";
   bgSelect.addEventListener("change", () => setBackgroundMode(part, bgSelect.value));
 

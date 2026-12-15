@@ -1,0 +1,58 @@
+{
+  "generated": "2026-12-15T07:12:56",
+  "count": 448,
+  "buckets": {
+    "wider_guard_2026-12-14": 24,
+    "hard_50": 50,
+    "photos_20261120": 209,
+    "root_photos": 2,
+    "root_screenshots": 5,
+    "incoming_debris": 2,
+    "daily_2026-12-14": 156
+  },
+  "categories": {
+    "glassware": 26,
+    "closeup_product": 62,
+    "paper_product": 68,
+    "electronics_power_supply": 7,
+    "electronics_cables_hardware": 98,
+    "stamps_prints": 20,
+    "wood_cutout_parts": 2,
+    "paper_cutouts": 3,
+    "hanger_apparel": 21,
+    "apparel_macro_closeup": 38,
+    "apparel_edge": 8,
+    "mixed_product": 5,
+    "negative_non_paper_text": 2,
+    "negative_ui_screenshot": 5,
+    "debris_clutter": 2,
+    "cookware_houseware": 40,
+    "bags_accessories": 13,
+    "plush_toy": 2,
+    "craft_decor": 15,
+    "electronics_beauty_tool": 11
+  },
+  "expected_modes": {
+    "heal": 26,
+    "closeup_guard": 100,
+    "wash_heal": 315,
+    "keep": 7
+  },
+  "hanger_items": 21,
+  "glass_items": 26,
+  "skipped_duplicates": [],
+  "corpus_pairs": 448,
+  "corpus_modes": {
+    "wash": 76,
+    "": 40,
+    "light": 75,
+    "clean": 222,
+    "relay": 35
+  },
+  "link_stats": {
+    "existing": 448
+  },
+  "ingested_dirs": [
+    "C:\\Users\\Joe\\Documents\\Playground\\photo-pipeline\\training\\daily"
+  ]
+}

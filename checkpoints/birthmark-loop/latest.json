@@ -1,0 +1,650 @@
+{
+  "generated_at": "2026-12-15T16:20:15.390083+00:00",
+  "loop_id": "feedback-2026-12-15",
+  "status": "completed",
+  "exit_reason": "completed",
+  "iteration": 1,
+  "completed": 34,
+  "total": 34,
+  "stage_hash": "0b81dd90f79b4f03",
+  "model": "birefnet-general-lite",
+  "baseline_summary": "C:\\Users\\Joe\\Documents\\Playground\\photo-pipeline\\.ai\\harness\\birthmark\\gold-birefnet-2026-12-14\\summary.json",
+  "target_pass_rate": 0.95,
+  "missing": [],
+  "summary": {
+    "loop_id": "feedback-2026-12-15",
+    "iteration": 1,
+    "stage_hash": "0b81dd90f79b4f03",
+    "model": "birefnet-general-lite",
+    "dataset": "C:\\Users\\Joe\\Documents\\Playground\\photo-pipeline\\gold-set",
+    "count": 34,
+    "ok": 34,
+    "missing": [],
+    "changes": {
+      "unchanged": 28,
+      "fixed": 5,
+      "improved": 1
+    },
+    "paper_score_total": 846.78,
+    "paper_product_delta_total": 25.24,
+    "quality_pass": 5,
+    "pass_rate": 14.7,
+    "target_pass_rate": 95.0,
+    "failure_modes": {
+      "backdrop_patch": {
+        "count": 20,
+        "paper_score_total": 796.78,
+        "product_delta_total": 2.58,
+        "action": "Inspect top cases; fix wash paper field/mask margin around dark/thin objects and shadows."
+      },
+      "hanger_artifact": {
+        "count": 2,
+        "paper_score_total": 8.95,
+        "product_delta_total": 0.02,
+        "action": "Whole-hanger preservation policy; never partial wire/hook removal."
+      },
+      "background_objects_remaining": {
+        "count": 4,
+        "paper_score_total": 2.96,
+        "product_delta_total": 4.84,
+        "action": "Close-up/wash prop removal: detect and heal foreign objects while protecting product."
+      },
+      "minor_backdrop_mark": {
+        "count": 1,
+        "paper_score_total": 4.5,
+        "product_delta_total": 0.27,
+        "action": "Low-priority backdrop polish; batch with backdrop_patch fix."
+      },
+      "closeup_washout": {
+        "count": 2,
+        "paper_score_total": 0.38,
+        "product_delta_total": 1.35,
+        "action": "Cap or skip lightness on close-ups; preserve dark/textured fabric luminance."
+      },
+      "closeup_artifact": {
+        "count": 1,
+        "paper_score_total": 0.0,
+        "product_delta_total": 0.0,
+        "action": "Check whether close-up score is a real artifact or metric noise; review image."
+      },
+      "clean_numeric": {
+        "count": 1,
+        "paper_score_total": 0.0,
+        "product_delta_total": 1.97,
+        "action": "No numeric failure; verify against saved comment if marked."
+      },
+      "capture_unfixable": {
+        "count": 1,
+        "paper_score_total": 31.77,
+        "product_delta_total": 0.2,
+        "action": "Out of scope for staging; exclude from fix loop and note in review."
+      },
+      "product_damage": {
+        "count": 2,
+        "paper_score_total": 1.44,
+        "product_delta_total": 14.0,
+        "action": "Inspect mask/guard; protect product or feature regions and enforce product_delta gate."
+      }
+    },
+    "next_focus": [
+      "`backdrop_patch` (20 cases, paper score 796.78): Inspect top cases; fix wash paper field/mask margin around dark/thin objects and shadows.",
+      "`background_objects_remaining` (4 cases, paper score 2.96): Close-up/wash prop removal: detect and heal foreign objects while protecting product.",
+      "`hanger_artifact` (2 cases, paper score 8.95): Whole-hanger preservation policy; never partial wire/hook removal.",
+      "`product_damage` (2 cases, paper score 1.44): Inspect mask/guard; protect product or feature regions and enforce product_delta gate.",
+      "`closeup_washout` (2 cases, paper score 0.38): Cap or skip lightness on close-ups; preserve dark/textured fabric luminance.",
+      "`minor_backdrop_mark` (1 cases, paper score 4.50): Low-priority backdrop polish; batch with backdrop_patch fix.",
+      "`closeup_artifact` (1 cases, paper score 0.00): Check whether close-up score is a real artifact or metric noise; review image."
+    ],
+    "by_category": {
+      "debris_clutter": {
+        "count": 1,
+        "closed": 0,
+        "paper_score_total": 34.89,
+        "product_delta_total": 0.15
+      },
+      "paper_product": {
+        "count": 5,
+        "closed": 1,
+        "paper_score_total": 45.17,
+        "product_delta_total": 12.81
+      },
+      "cookware_houseware": {
+        "count": 6,
+        "closed": 0,
+        "paper_score_total": 340.74,
+        "product_delta_total": 0.31
+      },
+      "apparel_macro_closeup": {
+        "count": 2,
+        "closed": 2,
+        "paper_score_total": 0.0,
+        "product_delta_total": 0.0
+      },
+      "hanger_apparel": {
+        "count": 1,
+        "closed": 0,
+        "paper_score_total": 0.38,
+        "product_delta_total": 1.35
+      },
+      "bags_accessories": {
+        "count": 2,
+        "closed": 0,
+        "paper_score_total": 29.67,
+        "product_delta_total": 0.33
+      },
+      "craft_decor": {
+        "count": 2,
+        "closed": 0,
+        "paper_score_total": 60.75,
+        "product_delta_total": 0.39
+      },
+      "electronics_beauty_tool": {
+        "count": 2,
+        "closed": 0,
+        "paper_score_total": 70.21,
+        "product_delta_total": 0.0
+      },
+      "electronics_power_supply": {
+        "count": 4,
+        "closed": 3,
+        "paper_score_total": 2.96,
+        "product_delta_total": 6.81
+      },
+      "electronics_cables_hardware": {
+        "count": 8,
+        "closed": 0,
+        "paper_score_total": 261.45,
+        "product_delta_total": 3.08
+      },
+      "glassware": {
+        "count": 1,
+        "closed": 0,
+        "paper_score_total": 0.56,
+        "product_delta_total": 0.0
+      }
+    },
+    "failed_cases": [
+      {
+        "tag": "debris_20261206T095830_1000002439",
+        "category": "debris_clutter",
+        "score": 34.89,
+        "product_delta": 0.148,
+        "status": "ok",
+        "change": "unchanged",
+        "closeup_guard": false,
+        "marked": true,
+        "comment": "not sure what happend here",
+        "failure_modes": [
+          "backdrop_patch"
+        ]
+      },
+      {
+        "tag": "h50_NRR5999__0002",
+        "category": "paper_product",
+        "score": 4.45,
+        "product_delta": 0.011,
+        "status": "ok",
+        "change": "unchanged",
+        "closeup_guard": false,
+        "marked": true,
+        "comment": "removing part of hanger",
+        "failure_modes": [
+          "hanger_artifact"
+        ]
+      },
+      {
+        "tag": "h50_NSI9326__0007",
+        "category": "paper_product",
+        "score": 0.0,
+        "product_delta": 0.0,
+        "status": "ok",
+        "change": "fixed",
+        "closeup_guard": true,
+        "marked": true,
+        "comment": "lotf of foreign objects in background",
+        "failure_modes": [
+          "background_objects_remaining"
+        ]
+      },
+      {
+        "tag": "new_2026-12-14_0015",
+        "category": "cookware_houseware",
+        "score": 121.01,
+        "product_delta": 0.0,
+        "status": "ok",
+        "change": "unchanged",
+        "closeup_guard": false,
+        "marked": true,
+        "comment": "birthmark",
+        "failure_modes": [
+          "backdrop_patch"
+        ]
+      },
+      {
+        "tag": "new_2026-12-14_0019",
+        "category": "cookware_houseware",
+        "score": 42.48,
+        "product_delta": 0.0,
+        "status": "ok",
+        "change": "unchanged",
+        "closeup_guard": false,
+        "marked": true,
+        "comment": "",
+        "failure_modes": [
+          "backdrop_patch"
+        ]
+      },
+      {
+        "tag": "new_2026-12-14_0021",
+        "category": "cookware_houseware",
+        "score": 59.37,
+        "product_delta": 0.0,
+        "status": "ok",
+        "change": "unchanged",
+        "closeup_guard": false,
+        "marked": true,
+        "comment": "birth marks",
+        "failure_modes": [
+          "backdrop_patch"
+        ]
+      },
+      {
+        "tag": "new_2026-12-14_0025",
+        "category": "cookware_houseware",
+        "score": 46.83,
+        "product_delta": 0.033,
+        "status": "ok",
+        "change": "unchanged",
+        "closeup_guard": false,
+        "marked": true,
+        "comment": "",
+        "failure_modes": [
+          "backdrop_patch"
+        ]
+      },
+      {
+        "tag": "new_2026-12-14_0030",
+        "category": "cookware_houseware",
+        "score": 4.5,
+        "product_delta": 0.273,
+        "status": "ok",
+        "change": "unchanged",
+        "closeup_guard": false,
+        "marked": true,
+        "comment": "",
+        "failure_modes": [
+          "minor_backdrop_mark"
+        ]
+      },
+      {
+        "tag": "new_2026-12-14_0040",
+        "category": "cookware_houseware",
+        "score": 66.55,
+        "product_delta": 0.009,
+        "status": "ok",
+        "change": "unchanged",
+        "closeup_guard": false,
+        "marked": true,
+        "comment": "birthmark",
+        "failure_modes": [
+          "backdrop_patch"
+        ]
+      },
+      {
+        "tag": "new_2026-12-14_0046",
+        "category": "apparel_macro_closeup",
+        "score": 0.0,
+        "product_delta": 0.0,
+        "status": "ok",
+        "change": "fixed",
+        "closeup_guard": true,
+        "marked": true,
+        "comment": "gets a bit too washed out, need to be careful when lightening, especially close ups",
+        "failure_modes": [
+          "closeup_washout"
+        ]
+      },
+      {
+        "tag": "new_2026-12-14_0050",
+        "category": "apparel_macro_closeup",
+        "score": 114.33,
+        "product_delta": 1.0,
+        "status": "ok",
+        "change": "improved",
+        "closeup_guard": true,
+        "marked": true,
+        "comment": "some weird spottong on the right, not sure why thats coming in",
+        "failure_modes": [
+          "closeup_artifact"
+        ]
+      },
+      {
+        "tag": "new_2026-12-14_0066",
+        "category": "hanger_apparel",
+        "score": 0.38,
+        "product_delta": 1.351,
+        "status": "ok",
+        "change": "unchanged",
+        "closeup_guard": false,
+        "marked": true,
+        "comment": "grey spots on black dress",
+        "failure_modes": [
+          "closeup_washout"
+        ]
+      },
+      {
+        "tag": "new_2026-12-14_0074",
+        "category": "bags_accessories",
+        "score": 23.93,
+        "product_delta": 0.036,
+        "status": "ok",
+        "change": "unchanged",
+        "closeup_guard": false,
+        "marked": true,
+        "comment": "",
+        "failure_modes": [
+          "backdrop_patch"
+        ]
+      },
+      {
+        "tag": "new_2026-12-14_0099",
+        "category": "bags_accessories",
+        "score": 5.74,
+        "product_delta": 0.291,
+        "status": "ok",
+        "change": "unchanged",
+        "closeup_guard": false,
+        "marked": true,
+        "comment": "weird marks around the border where shadow was",
+        "failure_modes": [
+          "backdrop_patch"
+        ]
+      },
+      {
+        "tag": "new_2026-12-14_0109",
+        "category": "craft_decor",
+        "score": 28.14,
+        "product_delta": 0.224,
+        "status": "ok",
+        "change": "unchanged",
+        "closeup_guard": false,
+        "marked": true,
+        "comment": "",
+        "failure_modes": [
+          "backdrop_patch"
+        ]
+      },
+      {
+        "tag": "new_2026-12-14_0112",
+        "category": "craft_decor",
+        "score": 32.61,
+        "product_delta": 0.172,
+        "status": "ok",
+        "change": "unchanged",
+        "closeup_guard": false,
+        "marked": true,
+        "comment": "",
+        "failure_modes": [
+          "backdrop_patch"
+        ]
+      },
+      {
+        "tag": "new_2026-12-14_0133",
+        "category": "electronics_beauty_tool",
+        "score": 29.93,
+        "product_delta": 0.003,
+        "status": "ok",
+        "change": "unchanged",
+        "closeup_guard": false,
+        "marked": true,
+        "comment": "",
+        "failure_modes": [
+          "backdrop_patch"
+        ]
+      },
+      {
+        "tag": "new_2026-12-14_0135",
+        "category": "electronics_beauty_tool",
+        "score": 40.28,
+        "product_delta": 0.0,
+        "status": "ok",
+        "change": "unchanged",
+        "closeup_guard": false,
+        "marked": true,
+        "comment": "",
+        "failure_modes": [
+          "backdrop_patch"
+        ]
+      },
+      {
+        "tag": "p20_1625_0115",
+        "category": "electronics_power_supply",
+        "score": 2.96,
+        "product_delta": 0.126,
+        "status": "ok",
+        "change": "unchanged",
+        "closeup_guard": false,
+        "marked": true,
+        "comment": "not removing all foregin objects",
+        "failure_modes": [
+          "background_objects_remaining"
+        ]
+      },
+      {
+        "tag": "p20_1625_0117",
+        "category": "electronics_power_supply",
+        "score": 0.0,
+        "product_delta": 2.129,
+        "status": "ok",
+        "change": "fixed",
+        "closeup_guard": false,
+        "marked": true,
+        "comment": "obivously not removing any of the background is back",
+        "failure_modes": [
+          "background_objects_remaining"
+        ]
+      },
+      {
+        "tag": "p20_1625_0118",
+        "category": "electronics_power_supply",
+        "score": 0.0,
+        "product_delta": 1.969,
+        "status": "ok",
+        "change": "fixed",
+        "closeup_guard": false,
+        "marked": true,
+        "comment": "foregin objects again",
+        "failure_modes": [
+          "clean_numeric"
+        ]
+      },
+      {
+        "tag": "p20_1625_0119",
+        "category": "electronics_power_supply",
+        "score": 0.0,
+        "product_delta": 2.581,
+        "status": "ok",
+        "change": "fixed",
+        "closeup_guard": false,
+        "marked": true,
+        "comment": "background not being removed of foreing objects",
+        "failure_modes": [
+          "background_objects_remaining"
+        ]
+      },
+      {
+        "tag": "p20_1629_0008",
+        "category": "electronics_cables_hardware",
+        "score": 31.77,
+        "product_delta": 0.202,
+        "status": "ok",
+        "change": "unchanged",
+        "closeup_guard": false,
+        "marked": true,
+        "comment": "looks a bit out of focus, not much we can do here",
+        "failure_modes": [
+          "capture_unfixable"
+        ]
+      },
+      {
+        "tag": "p20_1629_0038",
+        "category": "electronics_cables_hardware",
+        "score": 26.45,
+        "product_delta": 0.504,
+        "status": "ok",
+        "change": "unchanged",
+        "closeup_guard": false,
+        "marked": true,
+        "comment": "",
+        "failure_modes": [
+          "backdrop_patch"
+        ]
+      },
+      {
+        "tag": "p20_1629_0041",
+        "category": "electronics_cables_hardware",
+        "score": 41.61,
+        "product_delta": 0.016,
+        "status": "ok",
+        "change": "unchanged",
+        "closeup_guard": false,
+        "marked": true,
+        "comment": "",
+        "failure_modes": [
+          "backdrop_patch"
+        ]
+      },
+      {
+        "tag": "p20_1629_0066",
+        "category": "electronics_cables_hardware",
+        "score": 57.45,
+        "product_delta": 0.756,
+        "status": "ok",
+        "change": "unchanged",
+        "closeup_guard": false,
+        "marked": true,
+        "comment": "",
+        "failure_modes": [
+          "backdrop_patch"
+        ]
+      },
+      {
+        "tag": "p20_1629_0067",
+        "category": "electronics_cables_hardware",
+        "score": 37.31,
+        "product_delta": 0.358,
+        "status": "ok",
+        "change": "unchanged",
+        "closeup_guard": false,
+        "marked": true,
+        "comment": "",
+        "failure_modes": [
+          "backdrop_patch"
+        ]
+      },
+      {
+        "tag": "p20_1629_0082",
+        "category": "electronics_cables_hardware",
+        "score": 0.75,
+        "product_delta": 1.233,
+        "status": "ok",
+        "change": "unchanged",
+        "closeup_guard": false,
+        "marked": true,
+        "comment": "removed features from teh object",
+        "failure_modes": [
+          "product_damage"
+        ]
+      },
+      {
+        "tag": "p20_1629_0085",
+        "category": "electronics_cables_hardware",
+        "score": 44.55,
+        "product_delta": 0.01,
+        "status": "ok",
+        "change": "unchanged",
+        "closeup_guard": false,
+        "marked": true,
+        "comment": "",
+        "failure_modes": [
+          "backdrop_patch"
+        ]
+      },
+      {
+        "tag": "p20_1629_0092",
+        "category": "electronics_cables_hardware",
+        "score": 21.56,
+        "product_delta": 0.002,
+        "status": "ok",
+        "change": "unchanged",
+        "closeup_guard": false,
+        "marked": true,
+        "comment": "",
+        "failure_modes": [
+          "backdrop_patch"
+        ]
+      },
+      {
+        "tag": "p20_1634_0052",
+        "category": "paper_product",
+        "score": 0.69,
+        "product_delta": 12.767,
+        "status": "ok",
+        "change": "unchanged",
+        "closeup_guard": false,
+        "marked": true,
+        "comment": "removed features from the object",
+        "failure_modes": [
+          "product_damage"
+        ]
+      },
+      {
+        "tag": "p20_1634_0084",
+        "category": "paper_product",
+        "score": 35.53,
+        "product_delta": 0.024,
+        "status": "ok",
+        "change": "unchanged",
+        "closeup_guard": false,
+        "marked": true,
+        "comment": "",
+        "failure_modes": [
+          "backdrop_patch"
+        ]
+      },
+      {
+        "tag": "wg_NMZ9085__0001",
+        "category": "glassware",
+        "score": 0.56,
+        "product_delta": 0.0,
+        "status": "ok",
+        "change": "unchanged",
+        "closeup_guard": false,
+        "marked": true,
+        "comment": "birthmark",
+        "failure_modes": [
+          "backdrop_patch"
+        ]
+      },
+      {
+        "tag": "wg_NRR5999__0002",
+        "category": "paper_product",
+        "score": 4.5,
+        "product_delta": 0.011,
+        "status": "ok",
+        "change": "unchanged",
+        "closeup_guard": false,
+        "marked": true,
+        "comment": "removing part of hanger",
+        "failure_modes": [
+          "hanger_artifact"
+        ]
+      }
+    ],
+    "elapsed_s": 0.0,
+    "results_jsonl": "C:\\Users\\Joe\\Documents\\Playground\\photo-pipeline\\.ai\\harness\\birthmark\\loop\\feedback-2026-12-15\\iter-01\\results.jsonl",
+    "images_dir": "C:\\Users\\Joe\\Documents\\Playground\\photo-pipeline\\.ai\\harness\\birthmark\\loop\\feedback-2026-12-15\\iter-01\\images"
+  },
+  "directives": "# Directives for the gold evaluation loop\n\nThe loop reads this file and includes it in each checkpoint.\n\nCurrent direction:\n\n- Iterate on marked failures until the gold quality pass rate is >= 95%.\n- Priority order: product damage / removed features -> background objects remaining -> cookware/cables backdrop patches -> close-up washout -> hanger/outline.\n- Do not enable GPU, dynamic warming, or production default changes until the full gold guard passes.\n- Keep checkpoints updated after every iteration; missing images must never stall a run.\n\nAdd new priorities, constraints, or case-specific notes below this line.",
+  "checkpoint": "C:\\Users\\Joe\\Documents\\Playground\\photo-pipeline\\checkpoints\\birthmark-loop"
+}

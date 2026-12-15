@@ -98,7 +98,7 @@ class MainActivity : Activity() {
     private var barcodeOverride = ""
     private var stageServer = ""
     private var stageToken = ""
-    private var stageMode = "clean"
+    private var stageMode = "wash_heal"
     private var transparentItem = false
 
     private var cameraReady = false
@@ -694,7 +694,7 @@ class MainActivity : Activity() {
         token = prefs.getString("token", "") ?: ""
         stageServer = DiagUploader.stageServer(prefs.getString("stage_server", ""))
         stageToken = prefs.getString("stage_token", "") ?: ""
-        stageMode = (prefs.getString("stage_mode", "clean") ?: "clean").trim().ifBlank { "clean" }
+        stageMode = (prefs.getString("stage_mode", "wash_heal") ?: "wash_heal").trim().ifBlank { "wash_heal" }
         transparentItem = prefs.getBoolean("transparent", false)
         barcodeOverride = prefs.getString("barcode", "") ?: ""
         if (barcodeOverride.isNotBlank()) {

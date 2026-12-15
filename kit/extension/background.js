@@ -2597,6 +2597,31 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       .catch((error) => sendResponse({ ok: false, error: String(error.message || error) }));
     return true;
   }
+  if (message.type === "pipeline:restage") {
+    const { barcode, frameId } = message;
+    if (!barcode || !frameId) { sendResponse({ ok: false, error: "barcode and frameId required" }); return false; }
+    fetch(SERVER + "/api/items/" + encodeURIComponent(barcode) + "/frames/" + encodeURIComponent(frameId) + "/restage", { method: "POST" })
+      .then(async (response) => {
+        let data = {};
+        try { data = await response.json(); } catch (_) {}
+        serverLog("extension", "restage", { barcode, frameId, status: response.status }, response.ok ? "info" : "warning");
+        sendResponse({ ok: response.ok, status: response.status, ...data });
+      })
+      .catch((error) => sendResponse({ ok: false, error: String(error.message || error) }));
+    return true;
+  }
+  if (message.type === "pipeline:card-mode") {
+    getJson("/api/items/" + encodeURIComponent(message.barcode))
+      .then((item) => {
+        const frames = (item && item.frames) || [];
+        const f = frames[0] || {};
+        const stage = f.stage || {};
+        const mode = (stage.params && stage.params.mode) || stage.mode || f.requestedMode || "";
+        sendResponse({ ok: true, mode, frameId: f.frameId || "", stageStatus: stage.status || "" });
+      })
+      .catch((error) => sendResponse({ ok: false, error: String(error.message || error) }));
+    return true;
+  }
   if (message.type === "pipeline:feedback") {
     const tabId = sender && sender.tab && sender.tab.id;
     recordFeedback(tabId, message)

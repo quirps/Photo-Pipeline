@@ -68,14 +68,17 @@ WASH_PAPER_MAX_SAT = float(os.environ.get("PIPELINE_WASH_PAPER_MAX_SAT", "30"))
 # keying it out. Set PIPELINE_CLOSEUP_GUARD=0 to disable.
 CLOSEUP_GUARD = os.environ.get("PIPELINE_CLOSEUP_GUARD", "1") != "0"
 CLOSEUP_BORDER_PAPER_MIN = float(
-    os.environ.get("PIPELINE_CLOSEUP_BORDER_PAPER_MIN", "0.45")
+    os.environ.get("PIPELINE_CLOSEUP_BORDER_PAPER_MIN", "0.55")
 )
-CLOSEUP_PAPER_MIN_L = float(os.environ.get("PIPELINE_CLOSEUP_PAPER_MIN_L", "165"))
+CLOSEUP_PAPER_MIN_L = float(os.environ.get("PIPELINE_CLOSEUP_PAPER_MIN_L", "155"))
 CLOSEUP_PAPER_MAX_SAT = float(
     os.environ.get("PIPELINE_CLOSEUP_PAPER_MAX_SAT", "38")
 )
 CLOSEUP_PAPER_MAX_STD = float(os.environ.get("PIPELINE_CLOSEUP_PAPER_MAX_STD", "9"))
 CLOSEUP_BORDER_PCT = float(os.environ.get("PIPELINE_CLOSEUP_BORDER_PCT", "8"))
+CLOSEUP_PAPER_FRACTION_MIN = float(
+    os.environ.get("PIPELINE_CLOSEUP_PAPER_FRACTION_MIN", "0.50")
+)
 CLOSEUP_MASK_MAX_COVERAGE = float(
     os.environ.get("PIPELINE_CLOSEUP_MASK_MAX_COVERAGE", "0.62")
 )
@@ -1237,18 +1240,40 @@ def _background_summary(
     hsv = cv2.cvtColor(image, cv2.COLOR_BGR2HSV)
     sat_values = hsv[:, :, 1][seed]
     sat_median = float(np.median(sat_values)) if sat_values.size else 0.0
+    # Smooth paper can carry a low-frequency illumination gradient or soft
+    # shadow (std/range over raw luminance looks high) and still be a clean
+    # neutral backdrop. Judge uniformity on the residual to the fitted paper
+    # field as well, so such shots still get the blended wash instead of falling
+    # back to a lightness lift that exposes shadows as blotches.
+    field = _paper_field(image, seed)
+    field_l = cv2.cvtColor(
+        np.clip(field, 0, 255).astype(np.uint8), cv2.COLOR_BGR2LAB
+    )[:, :, 0].astype(np.float32)
+    resid = lab[:, :, 0].astype(np.float32) - field_l
+    resid_values = resid[seed]
+    resid_std = float(resid_values.std()) if resid_values.size else 0.0
+    resid_abs90 = (
+        float(np.percentile(np.abs(resid_values - np.median(resid_values)), 90))
+        if resid_values.size
+        else 0.0
+    )
+    neutral_paper = bool(sat_median <= WASH_PAPER_MAX_SAT and median >= 120.0)
+    flat_paper = bool(neutral_paper and std <= 6.0 and (p90 - p10) <= 60.0)
+    smooth_paper = bool(
+        neutral_paper and resid_std <= 7.5 and resid_abs90 <= 12.0
+    )
     return {
         "available": True,
         "primary_luminance": round(median, 2),
         "luminance_std": round(std, 2),
         "range": round(p90 - p10, 2),
+        "residual_std": round(resid_std, 2),
+        "residual_abs90": round(resid_abs90, 2),
         "saturation_median": round(sat_median, 2),
         "coverage": round(float(seed.mean()), 6),
-        # Paper is neutral and flat; a colored (saturated) or uneven surface is
-        # not a paper backdrop, so the destructive wash must not run on it.
-        "uniform": bool(
-            std <= 6.0 and (p90 - p10) <= 60.0 and sat_median <= WASH_PAPER_MAX_SAT
-        ),
+        # Paper is neutral and even (or smoothly graded); a coloured or textured
+        # surface is not a paper backdrop, so the destructive wash must not run.
+        "uniform": bool(flat_paper or smooth_paper),
     }
 
 
@@ -1539,6 +1564,7 @@ def classify_closeup(
         & (local_std <= CLOSEUP_PAPER_MAX_STD)
     )
     paper_fraction = float(paper.mean())
+    paper_median_l = float(np.median(light[paper])) if paper.any() else 0.0
 
     border_px = max(2, int(round(min(sh, sw) * CLOSEUP_BORDER_PCT / 100.0)))
     border = np.zeros_like(paper)
@@ -1566,18 +1592,22 @@ def classify_closeup(
             f"product fills {mask_coverage * 100:.0f}% of the frame (close-up); "
             "kept the real background"
         )
-    elif border_paper < CLOSEUP_BORDER_PAPER_MIN:
+    elif (
+        border_paper < CLOSEUP_BORDER_PAPER_MIN
+        and paper_fraction < CLOSEUP_PAPER_FRACTION_MIN
+    ):
         closeup = True
         reason = (
             "no paper-sheet backdrop at the edges "
             f"(border paper {border_paper * 100:.0f}% < "
-            f"{CLOSEUP_BORDER_PAPER_MIN * 100:.0f}%); likely a close-up, kept the "
+            f"{CLOSEUP_BORDER_PAPER_MIN * 100:.0f}% and paper {paper_fraction * 100:.0f}% < "
+            f"{CLOSEUP_PAPER_FRACTION_MIN * 100:.0f}%); likely a close-up, kept the "
             "real background"
         )
-    elif paper_fraction >= CLOSEUP_BLANK_PAPER:
+    elif paper_fraction >= CLOSEUP_BLANK_PAPER and paper_median_l >= 185.0:
         closeup = True
         reason = (
-            f"{paper_fraction * 100:.0f}% of the frame is flat pale paper; no "
+            f"{paper_fraction * 100:.0f}% of the frame is flat white paper; no "
             "separable product, kept the real background"
         )
 
@@ -1658,7 +1688,7 @@ def lightness_stage(
         * np.exp(-(darker_than_paper / 45.0) ** 2)
         * np.exp(-(gradient / 80.0) ** 2)
     ).astype(np.float32)
-    lifted = np.clip(even_f + (whitened - even_f) * weight, 0.0, 255.0)
+    lifted = np.clip(l_float + (whitened - l_float) * weight, 0.0, 255.0)
 
     # Neutralise the backdrop colour toward pure white; keep product colour.
     a_out = np.clip(
@@ -1780,6 +1810,26 @@ def lightness_stage(
         "metrics": metrics,
         "rule": {"ok": True, "verdict": "pass", "checks": checks},
     }
+
+
+def closeup_guard_stage(image: np.ndarray, reason: str = "") -> dict[str, Any]:
+    """Close-up guard: clean real paper/anomalies without washing the product.
+
+    Healing keeps the captured background when it is not paper (fabric, walls)
+    and avoids the global illumination flattening that washed out dark macro
+    garments. When the backdrop is paper, heal clones/fills foreign objects and
+    specks while preserving the close-up product.
+    """
+    result = heal_stage(image, smooth=False)
+    params = dict(result.get("params") or {})
+    params["closeup_guard"] = reason or "close-up; kept the real background"
+    result["params"] = params
+    info = dict(result.get("lasso_info") or {})
+    info["closeup"] = True
+    info["closeup_guard_operation"] = info.get("mode")
+    info["mode"] = "lightness"
+    result["lasso_info"] = info
+    return result
 
 
 def glass_stage(
@@ -2150,6 +2200,7 @@ def wash_stage(
     mask_threshold: int = 96,
     glass: bool = False,
     protect_boxes: list[list[float]] | None = None,
+    mask: np.ndarray | None = None,
 ) -> dict[str, Any]:
     """Default flow: wash blemishes away with the *same* paper background.
 
@@ -2170,14 +2221,19 @@ def wash_stage(
     feather = float(feather)
 
     fallback_reason = ""
-    mask = None
+    precomputed = mask
+    mask = precomputed.copy() if precomputed is not None else None
     source = "rembg"
-    try:
-        mask = _rembg_mask(image, threshold=mask_threshold)
-    except Exception as exc:  # noqa: BLE001 - optional dependency
-        fallback_reason = str(exc)[:200]
+    if mask is None:
+        try:
+            mask = _rembg_mask(image, threshold=mask_threshold)
+        except Exception as exc:  # noqa: BLE001 - optional dependency
+            fallback_reason = str(exc)[:200]
     if mask is not None:
-        mask = fill_holes(mask)
+        # Fill only small pinholes (mesh, specular gaps). Large enclosed holes
+        # (between chair legs, glass handles, handles/arms) are background and
+        # must stay washable or their original shadow becomes a birth-mark.
+        mask = _fill_small_holes(mask, 0.005)
         mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, _ellipse(2))
         mask = keep_components(mask, 0.0008)
         coverage = float((mask > 0).mean())
@@ -2215,6 +2271,10 @@ def wash_stage(
     field = field + _paper_texture(image, seed)
     background_summary = _background_summary(image, mask, seed)
     paper_uniform = bool(background_summary.get("uniform", False))
+
+    if not glass and paper_uniform:
+        mask = _release_edge_shadow(image, mask, field, paper_uniform)
+        coverage = float((mask > 0).mean())
 
     if WASH_REQUIRE_PAPER and not paper_uniform:
         # Not a neutral paper backdrop (garment/wall/table). Rebuilding the field
@@ -2411,6 +2471,7 @@ def _heal_defect_masks(
     field: np.ndarray,
     product_keep: np.ndarray,
     transparent: bool = False,
+    glass: bool = False,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Split background anomalies into clone-out and field-fill masks.
 
@@ -2505,12 +2566,18 @@ def _heal_defect_masks(
         | (tops + heights >= height - 1)
     )
     big_enough = areas >= HEAL_MIN_DEFECT_AREA
-    small_sel = big_enough & (areas <= HEAL_INPAINT_MAX_AREA)
+    # On glass, soft show-through/reflection patches trip the tone/texture
+    # detector as huge "anomalies". Cloning/filling those produces synthetic
+    # polygon ghosts ("birth marks"), so glass only clones tiny specks and never
+    # fills large zones; the natural stepped backdrop shading stays.
+    small_limit = min(HEAL_INPAINT_MAX_AREA, 320) if glass else HEAL_INPAINT_MAX_AREA
+    small_sel = big_enough & (areas <= small_limit)
     large_sel = (
         big_enough
-        & (areas > HEAL_INPAINT_MAX_AREA)
+        & (areas > small_limit)
         & (~touches_border)
         & (areas <= fill_max_area)
+        & (not glass)
     )
     cls = np.zeros(count, np.uint8)
     cls[small_sel] = 1
@@ -3113,6 +3180,8 @@ def heal_stage(
     mask_threshold: int = 96,
     glass: bool = False,
     hints: dict[str, Any] | None = None,
+    mask: np.ndarray | None = None,
+    smooth: bool = True,
 ) -> dict[str, Any]:
     """Weak background cleanup: keep the real paper, heal only anomalies.
 
@@ -3141,14 +3210,16 @@ def heal_stage(
     margin_pct = float(margin_pct)
 
     fallback_reason = ""
-    mask = None
+    precomputed = mask
+    mask = precomputed.copy() if precomputed is not None else None
     source = "rembg"
-    try:
-        mask = _rembg_mask(image, threshold=mask_threshold)
-    except Exception as exc:  # noqa: BLE001 - optional dependency
-        fallback_reason = str(exc)[:200]
+    if mask is None:
+        try:
+            mask = _rembg_mask(image, threshold=mask_threshold)
+        except Exception as exc:  # noqa: BLE001 - optional dependency
+            fallback_reason = str(exc)[:200]
     if mask is not None:
-        mask = fill_holes(mask)
+        mask = _fill_small_holes(mask, 0.005)
         mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, _ellipse(2))
         mask = keep_components(mask, 0.0008)
         coverage = float((mask > 0).mean())
@@ -3263,7 +3334,7 @@ def heal_stage(
     paper_target = field
     if paper_like:
         defect_small, defect_large = _heal_defect_masks(
-            image, field, product_keep
+            image, field, product_keep, glass=bool(glass or transparent_mode)
         )
         defect_small, defect_large = _merge_forced_defects(
             hint_remove, defect_small, defect_large
@@ -3309,13 +3380,19 @@ def heal_stage(
             cloned = _inpaint_components(image, defect_small)
             hit = (defect_small > 0) & (product_keep == 0)
             final[hit] = cloned[hit].astype(np.float32)
-        if defect_large.any() and not transparent_mode:
+        # Large smooth anomalies (cast shadows/reflections) are filled only for
+        # opaque scenes. On glass their "anomalies" are mostly show-through and
+        # soft shadows; filling them leaves synthetic polygonal patches ("birth
+        # marks") with a hard edge. Blend the fill wide enough on opaque scenes
+        # that no boundary shows either.
+        if defect_large.any() and not transparent_mode and not glass:
+            large_sigma = max(2.0, min(12.0, shortest * 0.012))
             large_alpha = cv2.GaussianBlur(
-                (defect_large > 0).astype(np.float32), (0, 0), 2.0
+                (defect_large > 0).astype(np.float32), (0, 0), large_sigma
             )
             large_alpha = np.clip(large_alpha, 0.0, 1.0)[:, :, None]
             final = final * (1.0 - large_alpha) + paper_target * large_alpha
-        if HEAL_SMOOTH_STRENGTH > 0:
+        if smooth and HEAL_SMOOTH_STRENGTH > 0:
             # Smooth the open paper toward a clean-paper estimate so faint pencil
             # / ink marks, mottling and residue (and their soft halos) disappear
             # and the backdrop reads even. The estimate is a normalized blur of
@@ -3505,6 +3582,119 @@ def heal_stage(
         "metrics": metrics,
         "rule": {"ok": True, "verdict": "pass", "checks": checks},
     }
+
+
+def wash_heal_stage(
+    image: np.ndarray,
+    glass: bool = False,
+    protect_boxes: list[list[float]] | None = None,
+    hints: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Combined default: heal/clone anomalies, then wash with blended paper.
+
+    The heal pass clones dust, hairs, ink and other small anomalies out of the
+    real paper first (and drops mislabelled debris islands from the mask). The
+    wash pass then rebuilds the backdrop from the clean paper field (tone,
+    smooth gradient and grain) and blends it around the untouched product.
+    If heal declines (not bright neutral paper) the wash still runs on the
+    original; if the wash declines, its honest lightness fallback is returned.
+    """
+    mask = None
+    try:
+        mask = _rembg_mask(image, threshold=96)
+    except Exception:  # noqa: BLE001 - both stages fall back cleanly
+        mask = None
+    if glass:
+        # Clear/transparent glass shows the real backdrop through it. Replacing
+        # the paper around it with a brighter synthetic field while the mask
+        # keeps the darker show-through turns the glass bowl into a grey blob,
+        # so glass uses the healing/cloning pass on the real paper instead.
+        healed = heal_stage(image, glass=True, hints=hints, mask=mask, smooth=True)
+        healed.setdefault("params", {})["requestedMode"] = "wash_heal"
+        return healed
+    # The heal prep pass only clones/drops defects; the open-paper smoothing is
+    # left to the wash field so no normalized-blur blotches ("birth marks") are
+    # created before the paper is rebuilt.
+    healed = heal_stage(image, glass=glass, hints=hints, mask=mask, smooth=False)
+    heal_info = healed.get("lasso_info") or {}
+    heal_metrics = healed.get("metrics") or {}
+    heal_params = healed.get("params") or {}
+    heal_applied = bool(
+        str(heal_info.get("mode") or "") == "heal"
+        and heal_metrics.get("paper_like")
+        and not heal_params.get("heal_error")
+    )
+    base = healed["cleaned"] if heal_applied else image
+    washed = wash_stage(base, glass=glass, protect_boxes=protect_boxes, mask=mask)
+    wash_info = dict(washed.get("lasso_info") or {})
+    wash_params = dict(washed.get("params") or {})
+    wash_ran = str(wash_info.get("mode") or "") == "wash"
+    if heal_applied and not wash_ran:
+        # Never hand back a healed frame when the wash declined: a lightness
+        # fallback on top of healed paper keeps softened shadows as blotches.
+        # Re-run the wash on the original so the fallback is the normal honest
+        # lightness pass over the untouched capture.
+        washed = wash_stage(image, glass=glass, protect_boxes=protect_boxes, mask=mask)
+        wash_info = dict(washed.get("lasso_info") or {})
+        wash_params = dict(washed.get("params") or {})
+        wash_ran = str(wash_info.get("mode") or "") == "wash"
+
+    result = dict(washed)
+    result["original"] = image
+    metrics = dict(washed.get("metrics") or {})
+    for key, value in heal_metrics.items():
+        if key.startswith("heal_") or key in (
+            "paper_like",
+            "paper_residual_p90",
+            "transparent_mode",
+        ):
+            metrics.setdefault(key, value)
+    clone_pixels = int(heal_metrics.get("heal_inpaint_pixels") or 0)
+    smooth_pixels = int(heal_metrics.get("heal_field_pixels") or 0)
+    metrics["heal_pass"] = heal_applied
+    metrics["heal_clone_pixels"] = clone_pixels
+    metrics["heal_smooth_pixels"] = smooth_pixels
+    metrics["wash_blend_pixels"] = int(
+        round(
+            float((washed.get("metrics") or {}).get("changed_fraction") or 0.0)
+            * image.shape[0]
+            * image.shape[1]
+        )
+    )
+    result["metrics"] = metrics
+
+    checks = list((washed.get("rule") or {}).get("checks") or [])
+    checks.append(
+        {
+            "name": "background heal",
+            "ok": True,
+            "detail": (
+                f"Cloned/healed {clone_pixels} px of blemishes before blending the paper."
+                if heal_applied
+                else "Heal pass skipped (backdrop is not bright neutral paper); blended paper field only."
+            ),
+        }
+    )
+    result["rule"] = {"ok": True, "verdict": "pass", "checks": checks}
+
+    params = wash_params
+    params["requestedMode"] = "wash_heal"
+    params["heal_pass"] = heal_applied
+    params["heal_paper_like"] = bool(heal_metrics.get("paper_like"))
+    if heal_applied:
+        params["heal_inpaint_pixels"] = clone_pixels
+        params["heal_field_pixels"] = smooth_pixels
+        params["heal_debris_pixels"] = int(
+            heal_metrics.get("heal_debris_pixels") or 0
+        )
+    if wash_ran:
+        params["mode"] = "wash_heal"
+        wash_info["mode"] = "wash_heal"
+    else:
+        params["heal_before_fallback"] = heal_applied
+    result["params"] = params
+    result["lasso_info"] = wash_info
+    return result
 
 
 def clean_stage(

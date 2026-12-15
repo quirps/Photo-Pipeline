@@ -46,6 +46,43 @@ def test_wash_success_reports_wash(tmp_path, monkeypatch):
     assert st["rule"]["verdict"] == "pass"
 
 
+def test_wash_heal_success_reports_wash_heal(tmp_path, monkeypatch):
+    image, mask = noise_scene(4)
+    source = write_image(tmp_path / "src.png", image)
+    fake_rembg(monkeypatch, mask)
+
+    out = _render(tmp_path, source, "wash_heal")
+    data, st = out["data"], out["stage"]
+    assert data["mode"] == "wash_heal"
+    assert st["mode"] == "wash_heal"
+    assert st["requestedMode"] == "wash_heal"
+    assert data["identityVerified"] is True
+    assert st["fallback"] is False
+    result = result_json(tmp_path / "out")
+    assert result["params"]["mode"] == "wash_heal"
+    assert result["params"]["heal_pass"] is True
+    assert result["metrics"]["heal_clone_pixels"] >= 0
+    checks = {c["name"] for c in result["rule"]["checks"]}
+    assert {"paper wash", "background heal"} <= checks
+
+
+def test_wash_heal_fallback_is_honest(tmp_path, monkeypatch):
+    image, _ = noise_scene(5)
+    source = write_image(tmp_path / "src.png", image)
+    failing_rembg(monkeypatch)
+
+    out = _render(tmp_path, source, "wash_heal")
+    data, st = out["data"], out["stage"]
+    assert data["mode"] == "light"
+    assert data["requestedMode"] == "wash_heal"
+    assert data["fallbackReason"]
+    assert st["fallback"] is True
+
+
+def test_default_stage_mode_is_wash_heal(tmp_path):
+    assert batch.STAGE_MODE == "wash_heal"
+
+
 def test_wash_fallback_is_honest(tmp_path, monkeypatch):
     image, _ = noise_scene(1)
     source = write_image(tmp_path / "src.png", image)

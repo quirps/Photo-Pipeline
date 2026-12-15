@@ -16,7 +16,7 @@ import checkpoints
 SAFE = re.compile(r"[^A-Za-z0-9._-]+")
 BARCODE_MAX = 120
 FAST_STAGE_DIM = max(512, int(os.environ.get("PIPELINE_FAST_STAGE_DIM", "1600")))
-STAGE_MODE = os.environ.get("PIPELINE_STAGE_MODE", "wash").strip().lower()
+STAGE_MODE = os.environ.get("PIPELINE_STAGE_MODE", "wash_heal").strip().lower()
 # When set, this server never runs the (CPU-heavy) rembg wash itself. Uploads
 # stay "queued"; kit/tools/stage_bus.py exports them for a worker on another
 # machine and imports the finished artifacts back. See kit/docs/offload-home.md.
@@ -448,6 +448,8 @@ class BatchStore:
                         "productDeltaMax": (stage.get("metrics") or {}).get("product_delta_max"),
                         "lassoDiffPixels": (stage.get("metrics") or {}).get("lasso_diff_pixels"),
                         "rule": (stage.get("rule") or {}).get("verdict"),
+                        "mode": (stage.get("params") or {}).get("mode") or stage.get("mode") or frame.get("stage_mode") or "",
+                        "stageStatus": stage.get("status") or "",
                     }
                 )
             approved.sort(key=lambda entry: entry.get("order") or 0)
@@ -560,23 +562,30 @@ def render_to_dir(
     from stage import (
         classify_closeup,
         clean_stage,
+        closeup_guard_stage,
         glass_stage,
         hard_gate,
         heal_stage,
         lightness_stage,
         stage_image,
+        wash_heal_stage,
         wash_stage,
     )
 
     requested_mode = (
-        mode if mode in ("wash", "heal", "clean", "light", "legacy") else "wash"
+        mode
+        if mode in ("wash_heal", "wash", "heal", "clean", "light", "legacy")
+        else STAGE_MODE
     )
+    wash_heal_mode = requested_mode == "wash_heal"
     wash_mode = requested_mode == "wash"
     heal_mode = requested_mode == "heal"
     clean_mode = requested_mode == "clean"
     legacy_mode = requested_mode == "legacy"
     light_mode = not legacy_mode
-    artifact_fast = fast or wash_mode or heal_mode or light_mode or glass
+    artifact_fast = (
+        fast or wash_heal_mode or wash_mode or heal_mode or light_mode or glass
+    )
 
     image = cv2.imread(str(source), cv2.IMREAD_COLOR)
     if image is None:
@@ -602,15 +611,15 @@ def render_to_dir(
         # Close-up of the product: there is little/no paper sheet to remove, so
         # keying the background out would erase the object. Keep the real
         # background with a gentle lightness pass.
-        result = lightness_stage(image)
-        result.setdefault("params", {})["closeup_guard"] = (
-            closeup_info.get("reason") or "close-up; kept the real background"
+        result = closeup_guard_stage(
+            image, reason=closeup_info.get("reason") or "close-up; kept the real background"
         )
         _li = result.get("lasso_info") if isinstance(result.get("lasso_info"), dict) else {}
-        _li["mode"] = "lightness"
         _li["closeup"] = True
         _li["border_paper_fraction"] = closeup_info.get("border_paper_fraction")
         result["lasso_info"] = _li
+    elif wash_heal_mode:
+        result = wash_heal_stage(image, glass=glass, hints=hints)
     elif heal_mode:
         result = heal_stage(image, glass=glass, hints=hints)
     elif wash_mode:
@@ -625,15 +634,23 @@ def render_to_dir(
         result = lightness_stage(image)
     stage_ms = round((time.perf_counter() - stage_started) * 1000, 1)
     mode_name = (
-        "heal"
-        if heal_mode
+        "wash_heal"
+        if wash_heal_mode
         else (
-            "wash"
-            if wash_mode
+            "heal"
+            if heal_mode
             else (
-                "glass"
-                if glass
-                else ("clean" if clean_mode else ("stage" if legacy_mode else "light"))
+                "wash"
+                if wash_mode
+                else (
+                    "glass"
+                    if glass
+                    else (
+                        "clean"
+                        if clean_mode
+                        else ("stage" if legacy_mode else "light")
+                    )
+                )
             )
         )
     )
@@ -645,6 +662,7 @@ def render_to_dir(
     actual_mode = {
         "lightness": "light",
         "wash": "wash",
+        "wash_heal": "wash_heal",
         "clean": "clean",
         "heal": "heal",
         "glass": "glass",
@@ -950,7 +968,7 @@ class StageQueue:
         item_mode = str((item or {}).get("stage_mode") or "").strip().lower()
         requested_mode = (
             item_mode
-            if item_mode in ("wash", "heal", "clean", "light", "legacy")
+            if item_mode in ("wash_heal", "wash", "heal", "clean", "light", "legacy")
             else STAGE_MODE
         )
         glass_mode = bool((item or {}).get("glass"))
@@ -958,10 +976,12 @@ class StageQueue:
         requested_before = requested_mode
         # Transparent items must never go through a cut-out; heal keeps the real
         # paper and only repairs anomalies (cloning), so route them to heal.
-        if transparent_mode and requested_mode in ("wash", "clean"):
+        if transparent_mode and requested_mode in ("wash_heal", "wash", "clean"):
             requested_mode = "heal"
         transparent_routed = (
-            transparent_mode and requested_mode == "heal" and requested_before in ("wash", "clean")
+            transparent_mode
+            and requested_mode == "heal"
+            and requested_before in ("wash_heal", "wash", "clean")
         )
         if not source.is_file() or not stage_id:
             raise ValueError("missing source frame or stage id")

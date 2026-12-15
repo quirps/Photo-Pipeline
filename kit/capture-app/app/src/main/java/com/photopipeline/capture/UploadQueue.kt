@@ -54,7 +54,7 @@ class UploadQueue(context: Context, private val listener: Listener) {
         val context: String,
         var stageServer: String = "",
         var stageToken: String = "",
-        var stageMode: String = "clean",
+        var stageMode: String = "wash_heal",
         var transparent: Boolean = false,
         var attempts: Int = 0,
         var lastError: String? = null,
@@ -100,7 +100,7 @@ class UploadQueue(context: Context, private val listener: Listener) {
         context: String,
         stageServer: String = "",
         stageToken: String = "",
-        stageMode: String = "clean",
+        stageMode: String = "wash_heal",
         transparent: Boolean = false
     ) {
         if (closed) return
@@ -265,7 +265,7 @@ class UploadQueue(context: Context, private val listener: Listener) {
                 // produces a raw upload; log it so a stuck queue is explainable.
                 AppLog.i("stage", "$label: not relayed (stage_server blank) -> raw upload")
             } else {
-                val stageMode = if (entry.transparent) "heal" else entry.stageMode.ifBlank { "clean" }
+                val stageMode = if (entry.transparent) "heal" else entry.stageMode.ifBlank { "wash_heal" }
                 try {
                     val staged = ServerClient.stage(
                         base = stageBase,
@@ -501,7 +501,7 @@ class UploadQueue(context: Context, private val listener: Listener) {
                             context = item.optString("context"),
                             stageServer = item.optString("stage_server"),
                             stageToken = item.optString("stage_token"),
-                            stageMode = item.optString("stage_mode", "clean").ifBlank { "clean" },
+                            stageMode = item.optString("stage_mode", "wash_heal").ifBlank { "wash_heal" },
                             transparent = item.optBoolean("transparent", false),
                             attempts = item.optInt("attempts"),
                             lastError = item.optString("lastError").takeIf { it.isNotBlank() },

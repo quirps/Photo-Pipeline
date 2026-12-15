@@ -854,7 +854,7 @@ def _apply_upload_stage_meta(
     if not key:
         return
     mode_value = _normalize_stage_mode(stage_mode)
-    if mode_value in ("wash", "heal", "clean", "light", "legacy"):
+    if mode_value in ("wash_heal", "wash", "heal", "clean", "light", "legacy"):
         STORE.set_part_meta(key, stage_mode=mode_value)
     if transparent is not None:
         value = str(transparent).strip().lower() in ("1", "true", "yes", "on")
@@ -1631,7 +1631,9 @@ def retake_frame(
     mode = _normalize_stage_mode(body.get("mode") or "")
     hints = body.get("hints") if isinstance(body.get("hints"), dict) else {}
     from_original = bool(body.get("fromOriginal"))
-    if mode and mode not in ("auto", "wash", "heal", "clean", "light", "legacy"):
+    if mode and mode not in (
+        "auto", "wash_heal", "wash", "heal", "clean", "light", "legacy"
+    ):
         return JSONResponse({"error": "invalid mode"}, status_code=400)
     frame = STORE.update_frame(
         barcode,
@@ -1833,9 +1835,11 @@ def set_item_stage_mode(
 ):
     body = payload or {}
     mode = _normalize_stage_mode(body.get("mode") or "auto")
-    if mode not in ("auto", "wash", "heal", "clean", "light", "legacy"):
+    if mode not in (
+        "auto", "wash_heal", "wash", "heal", "clean", "light", "legacy"
+    ):
         return JSONResponse(
-            {"error": "mode must be auto, contrast, drop, wash, heal, clean, light or legacy"},
+            {"error": "mode must be auto, contrast, drop, wash_heal, wash, heal, clean, light or legacy"},
             status_code=400,
         )
     try:
@@ -4153,6 +4157,94 @@ def admin_recover(
     LOG.log("admin", "recover", level="warning", barcode=barcode, requeued=len(requeued))
     return {"ok": True, "barcode": barcode, "requeued": requeued, "active": STORE.active()}
 
+
+BIRTHMARK_REPORT = Path(
+    os.environ.get(
+        "PIPELINE_BIRTHMARK_REPORT",
+        BASE.parent / "reports" / "birthmark-2026-12-14",
+    )
+).resolve()
+GOLD_FEEDBACK = Path(
+    os.environ.get(
+        "PIPELINE_GOLD_FEEDBACK",
+        BASE.parent / "gold-set" / "feedback.json",
+    )
+).resolve()
+GOLD_FEEDBACK_LOCK = threading.Lock()
+
+
+def _read_gold_feedback() -> dict[str, Any]:
+    if not GOLD_FEEDBACK.is_file():
+        return {"updated_at": None, "items": {}}
+    try:
+        data = json.loads(GOLD_FEEDBACK.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {"updated_at": None, "items": {}}
+    if isinstance(data, dict) and isinstance(data.get("items"), dict):
+        return data
+    if isinstance(data, dict):
+        return {"updated_at": None, "items": data}
+    return {"updated_at": None, "items": {}}
+
+
+@app.get("/api/birthmark/feedback")
+def get_birthmark_feedback():
+    return _read_gold_feedback()
+
+
+@app.post("/api/birthmark/feedback")
+def save_birthmark_feedback(payload: dict[str, Any] | None = Body(default=None)):
+    body = dict(payload or {})
+    tag = str(body.get("tag") or "").strip()
+    if not tag:
+        return JSONResponse({"error": "tag is required"}, status_code=400)
+    allowed = (
+        "marked",
+        "comment",
+        "bucket",
+        "category",
+        "expected_mode",
+        "actual_mode",
+        "state",
+        "score",
+        "area_pct",
+        "product_delta_mean",
+        "model",
+        "closeup_guard",
+        "fallback",
+    )
+    with GOLD_FEEDBACK_LOCK:
+        data = _read_gold_feedback()
+        items = dict(data.get("items") or {})
+        existing = dict(items.get(tag) or {})
+        for key in allowed:
+            if key in body:
+                existing[key] = body[key]
+        existing["tag"] = tag
+        existing["updated_at"] = datetime.now(timezone.utc).isoformat()
+        items[tag] = existing
+        now = datetime.now(timezone.utc).isoformat()
+        GOLD_FEEDBACK.parent.mkdir(parents=True, exist_ok=True)
+        tmp = GOLD_FEEDBACK.with_suffix(".json.tmp")
+        tmp.write_text(
+            json.dumps({"updated_at": now, "items": items}, indent=2),
+            encoding="utf-8",
+        )
+        os.replace(tmp, GOLD_FEEDBACK)
+    return {"ok": True, "item": existing}
+
+
+if BIRTHMARK_REPORT.is_dir():
+
+    @app.get("/birthmark")
+    def birthmark_redirect():
+        return RedirectResponse("/birthmark/")
+
+    app.mount(
+        "/birthmark",
+        StaticFiles(directory=str(BIRTHMARK_REPORT), html=True),
+        name="birthmark-report",
+    )
 
 app.mount("/", StaticFiles(directory=BASE / "static", html=True), name="static")
 

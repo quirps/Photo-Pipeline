@@ -94,9 +94,9 @@ class SettingsActivity : Activity() {
         stageToken.hint = "Matches the stage service --token"
         root.addView(stageToken)
 
-        root.addView(label("Stage mode (clean | heal | wash | light)"))
-        stageMode = field(prefs.getString("stage_mode", "clean") ?: "clean")
-        stageMode.hint = "heal keeps the real paper; clean cuts background out"
+        root.addView(label("Stage mode (wash_heal | heal | wash | clean | light)"))
+        stageMode = field(prefs.getString("stage_mode", "wash_heal") ?: "wash_heal")
+        stageMode.hint = "wash_heal blends the paper background and heals/clones blemishes; heal keeps real paper; clean cuts out"
         root.addView(stageMode)
 
         transparent = CheckBox(this).apply {
@@ -123,7 +123,7 @@ class SettingsActivity : Activity() {
                 .putString("token", token.text.toString().trim())
                 .putString("stage_server", DiagUploader.stageServer(stageServer.text.toString()))
                 .putString("stage_token", stageToken.text.toString().trim())
-                .putString("stage_mode", stageMode.text.toString().trim().lowercase().ifBlank { "clean" })
+                .putString("stage_mode", stageMode.text.toString().trim().lowercase().ifBlank { "wash_heal" })
                 .putBoolean("transparent", transparent.isChecked)
                 .putString("update_url", DiagUploader.updateUrl(updateUrl.text.toString()))
                 .putString("barcode", barcode.text.toString().trim())
@@ -176,7 +176,7 @@ class SettingsActivity : Activity() {
         sb.append("android ").append(Build.VERSION.RELEASE).append(" ").append(Build.MODEL).append("\n")
         sb.append("server ").append(prefs.getString("server", "")).append("\n")
         sb.append("stage_server ").append(DiagUploader.stageServer(prefs.getString("stage_server", ""))).append("\n")
-        sb.append("stage_mode ").append(prefs.getString("stage_mode", "clean")).append("\n")
+        sb.append("stage_mode ").append(prefs.getString("stage_mode", "wash_heal")).append("\n")
         sb.append("transparent ").append(prefs.getBoolean("transparent", false)).append("\n")
         sb.append("stage_token ").append(if ((prefs.getString("stage_token", "") ?: "").isBlank()) "blank" else "set").append("\n")
         sb.append("barcode ").append(prefs.getString("barcode", "")).append("\n")

@@ -55,9 +55,9 @@ import pipelog  # noqa: E402
 from fastapi import FastAPI, File, Form, Header, Request, Response, UploadFile  # noqa: E402
 from fastapi.responses import FileResponse, JSONResponse  # noqa: E402
 
-VERSION = "0.2.1"
+VERSION = "0.2.2"
 TOKEN = ""
-MODES = ("wash", "heal", "light", "glass", "clean")
+MODES = ("wash_heal", "wash", "heal", "light", "glass", "clean")
 # Vision check: decide whether the background should be replaced at all, and
 # which regions are product that must be kept. Runs on this (home) PC where the
 # OpenRouter/Gemini (or other vision) key lives. Best-effort: if the model isn't
@@ -102,14 +102,19 @@ def _run_stage(
         heal_stage,
         lightness_stage,
         stage_image,
+        wash_heal_stage,
         wash_stage,
     )
 
-    requested = mode if mode in MODES else "wash"
+    requested = mode if mode in MODES else "wash_heal"
     # A transparent item must never be cut out; heal keeps the real paper and
     # only repairs anomalies, and the wide glass band protects thin edges.
     if requested == "heal":
         return heal_stage(image, glass=glass or transparent, hints=hints)
+    if requested == "wash_heal":
+        return wash_heal_stage(
+            image, glass=glass, protect_boxes=protect_boxes, hints=hints
+        )
     if requested == "wash":
         return wash_stage(image, glass=glass, protect_boxes=protect_boxes)
     if requested == "glass":
@@ -126,6 +131,7 @@ def health() -> dict[str, Any]:
     return {
         "ok": True,
         "version": VERSION,
+        "defaultMode": "wash_heal",
         "modes": list(MODES),
         "ai": {"enabled": AI_ENABLED, "profile": AI_PROFILE},
         "logPath": str(LOG_PATH),
@@ -225,7 +231,7 @@ def logs(limit: int = 200, level: str = "") -> dict[str, Any]:
 @app.post("/stage")
 async def stage(
     file: UploadFile = File(...),
-    mode: str = Form("wash"),
+    mode: str = Form("wash_heal"),
     glass: int = Form(0),
     fast: int = Form(1),
     transparent: int = Form(0),
@@ -285,15 +291,24 @@ async def stage(
             interpolation=cv2.INTER_AREA,
         )
 
-    requested = mode if mode in MODES else "wash"
+    requested = mode if mode in MODES else "wash_heal"
     transparent_mode = bool(transparent) or bool(hint_data.get("transparent"))
+    # Default for now: blended paper background + healing/cloning.
+    # Legacy phone builds still send "wash" or "clean" as their stored default;
+    # route those to the combined action unless PIPELINE_STAGE_LEGACY_MODES=1.
+    if (
+        not transparent_mode
+        and requested in ("wash", "clean")
+        and os.environ.get("PIPELINE_STAGE_LEGACY_MODES", "0") != "1"
+    ):
+        requested = "wash_heal"
     # A transparent item must never be cut out. Route any cut-out mode to heal
     # before the wash-as-clean default treats it as a removal request.
-    if transparent_mode and requested in ("wash", "clean"):
+    if transparent_mode and requested in ("wash_heal", "wash", "clean"):
         requested = "heal"
     ai = None
     protect_boxes = None
-    if AI_ENABLED and requested in ("wash", "glass", "clean"):
+    if AI_ENABLED and requested in ("wash_heal", "wash", "glass", "clean"):
         try:
             from judge import decide_stage
 
@@ -336,13 +351,13 @@ async def stage(
         if boxes:
             protect_boxes = (protect_boxes or []) + boxes
 
-    # The capture app may still send "wash" (keeps the paper) on older builds.
-    # This deployment wants real removal, so treat wash as clean by default.
+    # Optional rollback: treat wash as flat-white clean. Off by default now that
+    # the default is the combined blended-background + heal/clone mode.
     # A transparent item rerouted to heal must never be cut out.
     if (
         requested == "wash"
         and not transparent_mode
-        and os.environ.get("PIPELINE_STAGE_WASH_AS_CLEAN", "1") != "0"
+        and os.environ.get("PIPELINE_STAGE_WASH_AS_CLEAN", "0") == "1"
     ):
         requested = "clean"
 
@@ -375,7 +390,7 @@ async def stage(
         return JSONResponse({"error": "could not encode result"}, status_code=500)
     if requested == "glass":
         mode_name = "glass"
-    elif requested in ("wash", "clean", "heal"):
+    elif requested in ("wash_heal", "wash", "clean", "heal"):
         mode_name = requested
     else:
         mode_name = "light"
@@ -385,6 +400,7 @@ async def stage(
     actual_mode = {
         "lightness": "light",
         "wash": "wash",
+        "wash_heal": "wash_heal",
         "clean": "clean",
         "heal": "heal",
         "glass": "glass",

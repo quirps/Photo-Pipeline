@@ -44,7 +44,7 @@ SERVER = KIT / "server"
 if str(SERVER) not in sys.path:
     sys.path.insert(0, str(SERVER))
 
-VALID_MODES = ("wash", "heal", "clean", "light", "legacy")
+VALID_MODES = ("wash_heal", "wash", "heal", "clean", "light", "legacy")
 
 
 def _now() -> str:
@@ -177,9 +177,9 @@ def cmd_worker(args: argparse.Namespace) -> int:
             failed += 1
             continue
         try:
-            worker_mode = str(job.get("mode") or "wash")
+            worker_mode = str(job.get("mode") or "wash_heal")
             # Transparent items are healed/cloned on the real paper, never cut out.
-            if bool(job.get("transparent")) and worker_mode in ("wash", "clean"):
+            if bool(job.get("transparent")) and worker_mode in ("wash_heal", "wash", "clean"):
                 worker_mode = "heal"
             out = batch.render_to_dir(
                 source,
