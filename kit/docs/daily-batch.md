@@ -113,9 +113,11 @@ The home stage service saves it under `daily-incoming/`.
 
 ### Manual home-relay troubleshooting
 
-- Phone Settings now has **Test home server** (`/health` + `/daily-batches`) and
-  the daily relay reports the failing phase (`work server status`, `download`,
-  `upload`) with the exact HTTP status/body in **Share log**.
+- Phone Settings now has **Test home server** (`/health` + `/daily-batches`,
+  result shown in a Toast and at the top of Settings) and the daily relay opens
+  a modal progress dialog (download/upload bytes, %, phase). The failure text
+  names the phase (`work server status`, `download`, `upload`) and the exact
+  HTTP status/body is in **Share log**.
 - On a failed attempt the phone now deletes its temporary `daily-batch.zip` so
   retries do not exhaust internal storage.
 - The capture app posts to `POST /daily-batch/raw` (raw zip body, no multipart

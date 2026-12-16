@@ -150,7 +150,8 @@ object ServerClient {
         base: String,
         path: String,
         token: String,
-        dest: File
+        dest: File,
+        onProgress: ((Long, Long) -> Unit)? = null
     ): Long {
         val connection = URL(normalize(base) + path).openConnection() as HttpURLConnection
         try {
@@ -164,7 +165,9 @@ object ServerClient {
                 val body = connection.errorStream?.bufferedReader()?.use { it.readText() }.orEmpty()
                 throw IOException("HTTP $code: ${body.take(200)}")
             }
+            val contentLength = connection.contentLengthLong
             var total = 0L
+            var lastReport = 0L
             connection.inputStream.use { input ->
                 dest.parentFile?.mkdirs()
                 FileOutputStream(dest, false).use { output ->
@@ -174,9 +177,14 @@ object ServerClient {
                         if (count <= 0) break
                         output.write(buffer, 0, count)
                         total += count
+                        if (total - lastReport >= (1L shl 20)) {
+                            lastReport = total
+                            onProgress?.invoke(total, contentLength)
+                        }
                     }
                 }
             }
+            onProgress?.invoke(total, if (contentLength > 0) contentLength else total)
             return total
         } finally {
             connection.disconnect()
@@ -191,7 +199,8 @@ object ServerClient {
         field: String,
         file: File,
         filename: String,
-        mime: String = "application/zip"
+        mime: String = "application/zip",
+        onProgress: ((Long, Long) -> Unit)? = null
     ): JSONObject {
         val boundary = "----Pipeline${UUID.randomUUID().toString().replace("-", "")}"
         val header = (
@@ -211,18 +220,28 @@ object ServerClient {
             connection.setRequestProperty("Content-Type", "multipart/form-data; boundary=$boundary")
             connection.setRequestProperty("Accept", "application/json")
             if (token.isNotBlank()) connection.setRequestProperty("X-Stage-Token", token)
+            var sent = header.size.toLong()
+            var lastReport = 0L
             connection.outputStream.use { output ->
                 output.write(header)
+                onProgress?.invoke(sent, total)
                 file.inputStream().use { input ->
                     val buffer = ByteArray(1 shl 16)
                     while (true) {
                         val count = input.read(buffer)
                         if (count <= 0) break
                         output.write(buffer, 0, count)
+                        sent += count
+                        if (sent - lastReport >= (1L shl 20)) {
+                            lastReport = sent
+                            onProgress?.invoke(sent, total)
+                        }
                     }
                 }
                 output.write(footer)
+                sent += footer.size
             }
+            onProgress?.invoke(sent, total)
             val code = connection.responseCode
             val stream = if (code in 200..299) connection.inputStream else connection.errorStream
             val response = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
@@ -240,7 +259,8 @@ object ServerClient {
         token: String,
         file: File,
         filename: String,
-        mime: String = "application/zip"
+        mime: String = "application/zip",
+        onProgress: ((Long, Long) -> Unit)? = null
     ): JSONObject {
         val connection = URL(normalize(base) + path).openConnection() as HttpURLConnection
         try {
@@ -248,11 +268,14 @@ object ServerClient {
             connection.connectTimeout = 10000
             connection.readTimeout = 1800000
             connection.doOutput = true
-            connection.setFixedLengthStreamingMode(file.length())
+            val total = file.length()
+            connection.setFixedLengthStreamingMode(total)
             connection.setRequestProperty("Content-Type", mime)
             connection.setRequestProperty("Accept", "application/json")
             connection.setRequestProperty("X-Batch-Name", filename)
             if (token.isNotBlank()) connection.setRequestProperty("X-Stage-Token", token)
+            var sent = 0L
+            var lastReport = 0L
             connection.outputStream.use { output ->
                 file.inputStream().use { input ->
                     val buffer = ByteArray(1 shl 16)
@@ -260,9 +283,15 @@ object ServerClient {
                         val count = input.read(buffer)
                         if (count <= 0) break
                         output.write(buffer, 0, count)
+                        sent += count
+                        if (sent - lastReport >= (1L shl 20)) {
+                            lastReport = sent
+                            onProgress?.invoke(sent, total)
+                        }
                     }
                 }
             }
+            onProgress?.invoke(sent, total)
             val code = connection.responseCode
             val stream = if (code in 200..299) connection.inputStream else connection.errorStream
             val response = stream?.bufferedReader()?.use { it.readText() }.orEmpty()

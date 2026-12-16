@@ -1,6 +1,7 @@
 package com.photopipeline.capture
 
 import android.app.Activity
+import android.app.Dialog
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -11,10 +12,13 @@ import android.os.Build
 import android.os.Bundle
 import android.text.InputType
 import android.view.ViewGroup
+import android.view.Window
+import android.view.WindowManager
 import android.widget.Button
 import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.LinearLayout
+import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
@@ -74,6 +78,12 @@ class SettingsActivity : Activity() {
         versionInfo.textSize = 12f
         versionInfo.setPadding(0, 0, 0, dp(6))
         root.addView(versionInfo)
+
+        status = TextView(this)
+        status.setTextColor(Color.rgb(201, 247, 225))
+        status.textSize = 13f
+        status.setPadding(0, dp(8), 0, dp(10))
+        root.addView(status)
 
         root.addView(label("Server URL"))
         server = field(prefs.getString("server", DiagUploader.DEFAULT_SERVER) ?: DiagUploader.DEFAULT_SERVER)
@@ -161,11 +171,6 @@ class SettingsActivity : Activity() {
         val shareLog = button("Share log") { shareLog() }
         root.addView(shareLog, matchWrap())
 
-        status = TextView(this)
-        status.setTextColor(Color.rgb(201, 247, 225))
-        status.textSize = 13f
-        status.setPadding(0, dp(14), 0, 0)
-        root.addView(status)
         return scroll
     }
 
@@ -205,31 +210,117 @@ class SettingsActivity : Activity() {
         startActivity(Intent.createChooser(intent, "Share log"))
     }
 
+    private fun formatMb(bytes: Long): String = "%.1f".format(bytes / (1024.0 * 1024.0))
+
+    private fun showTransferDialog(title: String): Triple<Dialog, TextView, ProgressBar> {
+        val box = LinearLayout(this)
+        box.orientation = LinearLayout.VERTICAL
+        box.setPadding(dp(22), dp(18), dp(22), dp(14))
+        val message = TextView(this)
+        message.setTextColor(Color.rgb(238, 242, 247))
+        message.textSize = 14f
+        message.text = "Starting..."
+        box.addView(message)
+        val bar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal)
+        bar.isIndeterminate = true
+        bar.max = 1000
+        val lp = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT
+        )
+        lp.topMargin = dp(14)
+        box.addView(bar, lp)
+        val dialog = Dialog(this)
+        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
+        dialog.setContentView(box)
+        dialog.setCancelable(false)
+        dialog.setCanceledOnTouchOutside(false)
+        dialog.window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        dialog.show()
+        return Triple(dialog, message, bar)
+    }
+
+    private fun finishTransfer(
+        dialog: Dialog,
+        message: TextView,
+        bar: ProgressBar,
+        text: String,
+        ok: Boolean,
+        indeterminate: Boolean = false
+    ) {
+        runOnUiThread {
+            message.text = "$text\n\nTap outside to close"
+            bar.isIndeterminate = indeterminate
+            if (ok && !indeterminate) bar.progress = bar.max
+            dialog.setCancelable(true)
+            dialog.setCanceledOnTouchOutside(true)
+            dialog.window?.decorView?.setOnClickListener { if (dialog.isCancelable) dialog.dismiss() }
+        }
+    }
+
     private fun sendDailyBatch() {
         val workBase = server.text.toString().trim().ifEmpty { DiagUploader.DEFAULT_SERVER }
         val workToken = token.text.toString().trim()
         val homeBase = DiagUploader.stageServer(stageServer.text.toString())
         val homeToken = stageToken.text.toString().trim()
+        val (dialog, message, bar) = showTransferDialog("Send today's batch to home")
         status.text = "Checking work server for today's batch..."
         executor.execute {
             val dest = File(filesDir, "daily-batch.zip")
             var phase = "work server status"
+            var lastPercent = -1
+            fun progress(label: String): (Long, Long) -> Unit = { sent, total ->
+                val pct = if (total > 0) ((sent * 1000L) / total).toInt().coerceIn(0, 1000) else -1
+                if (pct != lastPercent) {
+                    lastPercent = pct
+                    runOnUiThread {
+                        if (pct >= 0) {
+                            bar.isIndeterminate = false
+                            bar.max = 1000
+                            bar.progress = pct
+                            val pctText = "%.0f".format(pct / 10.0)
+                            message.text = "$label ${formatMb(sent)} / ${formatMb(total)} MB ($pctText%)"
+                        } else {
+                            bar.isIndeterminate = true
+                            message.text = "$label ${formatMb(sent)} MB"
+                        }
+                        status.text = message.text
+                    }
+                }
+            }
             try {
+                runOnUiThread { message.text = "Checking work server for today's batch..." }
                 val info = ServerClient.getJson(workBase, "/api/daily/status", workToken)
                 val date = info.optString("date").ifBlank { "today" }
                 val count = info.optInt("files", 0)
                 if (count <= 0) {
-                    runOnUiThread { status.text = "No daily batch on work server yet ($date)" }
+                    val text = "No daily batch on work server yet ($date)"
+                    runOnUiThread { status.text = text }
+                    finishTransfer(dialog, message, bar, text, ok = false, indeterminate = true)
                     return@execute
                 }
                 phase = "download from work server"
-                runOnUiThread { status.text = "Downloading $date ($count images)..." }
-                val bytes = ServerClient.downloadFile(workBase, "/api/daily/latest.zip", workToken, dest)
+                runOnUiThread {
+                    message.text = "Downloading $date ($count images)..."
+                    status.text = message.text
+                    bar.isIndeterminate = true
+                }
+                val bytes = ServerClient.downloadFile(
+                    workBase,
+                    "/api/daily/latest.zip",
+                    workToken,
+                    dest,
+                    progress("Downloading $date")
+                )
                 AppLog.i("daily", "downloaded $date zip ${bytes}B from work server")
                 phase = "upload to home server $homeBase"
+                val uploadProgress = progress("Uploading to home")
                 runOnUiThread {
-                    status.text = "Sending ${"%.1f".format(bytes / (1024.0 * 1024.0))} MB to home server..."
+                    message.text = "Sending ${formatMb(bytes)} MB to home server..."
+                    status.text = message.text
+                    bar.isIndeterminate = true
                 }
+                lastPercent = -1
                 val name = "daily-$date.zip"
                 val response = try {
                     ServerClient.uploadRawFile(
@@ -238,12 +329,14 @@ class SettingsActivity : Activity() {
                         token = homeToken,
                         file = dest,
                         filename = name,
-                        mime = "application/zip"
+                        mime = "application/zip",
+                        onProgress = uploadProgress
                     )
                 } catch (error: Exception) {
                     // Older home stage services only have the multipart route.
                     if ((error.message ?: "").contains("HTTP 404")) {
                         AppLog.i("daily", "raw endpoint unavailable; falling back to multipart")
+                        lastPercent = -1
                         ServerClient.uploadFile(
                             base = homeBase,
                             path = "/daily-batch",
@@ -251,20 +344,23 @@ class SettingsActivity : Activity() {
                             field = "file",
                             file = dest,
                             filename = name,
-                            mime = "application/zip"
+                            mime = "application/zip",
+                            onProgress = uploadProgress
                         )
                     } else {
                         throw error
                     }
                 }
                 val saved = response.optString("name").ifBlank { name }
+                val done = "Sent $saved (${formatMb(bytes)} MB) to home server"
                 AppLog.i("daily", "sent $saved (${response.optLong("bytes", bytes)}B) to $homeBase")
-                runOnUiThread {
-                    status.text = "Sent $saved (${"%.1f".format(bytes / (1024.0 * 1024.0))} MB) to home server"
-                }
+                runOnUiThread { status.text = done }
+                finishTransfer(dialog, message, bar, done, ok = true)
             } catch (error: Exception) {
                 AppLog.e("daily", "batch relay failed during $phase: ${error.message}")
-                runOnUiThread { status.text = "Batch relay failed ($phase): ${error.message}" }
+                val failed = "Batch relay failed ($phase): ${error.message}"
+                runOnUiThread { status.text = failed }
+                finishTransfer(dialog, message, bar, failed, ok = false, indeterminate = true)
             } finally {
                 try { dest.delete() } catch (ignored: Exception) { }
             }
@@ -282,8 +378,10 @@ class SettingsActivity : Activity() {
                 val count = batches.optJSONArray("items")?.length() ?: 0
                 "OK: stage ${health.optString("version", "?")} incoming=$count zip(s)"
             }
+            val text = result.getOrElse { "Failed: ${it.message}" }
             runOnUiThread {
-                status.text = result.getOrElse { "Failed: ${it.message}" }
+                status.text = text
+                Toast.makeText(this, text, Toast.LENGTH_LONG).show()
             }
         }
     }
@@ -298,8 +396,10 @@ class SettingsActivity : Activity() {
                 val ip = info?.optString("lan_ip").orEmpty()
                 "OK: ${health.optString("status", "reachable")}${if (ip.isNotBlank()) " at $ip" else ""}"
             }
+            val text = result.getOrElse { "Failed: ${it.message}" }
             runOnUiThread {
-                status.text = result.getOrElse { "Failed: ${it.message}" }
+                status.text = text
+                Toast.makeText(this, text, Toast.LENGTH_LONG).show()
             }
         }
     }
