@@ -1,4 +1,6 @@
-﻿import hashlib
+﻿import csv
+import hashlib
+import io
 import json
 import os
 import re
@@ -8,6 +10,7 @@ import threading
 import time
 import traceback
 import uuid
+import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -33,6 +36,8 @@ from learning import LearningStore
 from curation import CurationStore
 from partmeta import PartMetaQueue
 from sessions import SessionStore
+from iteminfo import ItemInfoStore, safe_part
+from batch_stage import BatchStageStore
 
 import daily_batch
 
@@ -201,6 +206,9 @@ META_QUEUE = PartMetaQueue(
     STATION_COOKIE,
 ) if PART_META_ENABLED else None
 SESSIONS = SessionStore(SESSIONS_ROOT, max_sessions=MAX_SESSIONS)
+ITEM_INFO = ItemInfoStore(DATA_ROOT / "item_meta")
+BATCH_STAGE = BatchStageStore(DATA_ROOT / "batch_stage.json")
+BATCH_EXPORT_ROOT = DATA_ROOT / "batch_exports"
 CURATION = CurationStore(DATA_ROOT / "curation.json")
 CACHE: dict[str, tuple[int, int, dict[str, Any]]] = {}
 CACHE_PATH = DATA_ROOT / "photos_cache.json"
@@ -2956,6 +2964,557 @@ def cleanup_artifact(item_id: str, artifact: str):
     if not path.is_file():
         return JSONResponse({"error": "not found"}, status_code=404)
     return FileResponse(path, headers={"Cache-Control": "no-store"})
+
+
+# --------------------------------------------------------------------------- #
+# Batch staging console (work PC): main-page session cards + local item frames
+# + GetItem metadata -> review/remove items -> package a batch zip.
+# --------------------------------------------------------------------------- #
+_BATCH_HASH_CACHE: dict[str, tuple[int, int, str, str]] = {}
+_BATCH_HASH_LOCK = threading.Lock()
+
+
+def _batch_file_hashes(path: Path) -> tuple[str, str]:
+    try:
+        stat = path.stat()
+    except OSError:
+        return "", ""
+    key = str(path)
+    with _BATCH_HASH_LOCK:
+        cached = _BATCH_HASH_CACHE.get(key)
+        if cached and cached[0] == stat.st_size and cached[1] == stat.st_mtime_ns:
+            return cached[2], cached[3]
+    sha1 = hashlib.sha1()
+    sha256 = hashlib.sha256()
+    try:
+        with path.open("rb") as handle:
+            for chunk in iter(lambda: handle.read(1 << 20), b""):
+                sha1.update(chunk)
+                sha256.update(chunk)
+    except OSError:
+        return "", ""
+    out = (sha1.hexdigest(), sha256.hexdigest())
+    with _BATCH_HASH_LOCK:
+        _BATCH_HASH_CACHE[key] = (stat.st_size, stat.st_mtime_ns, out[0], out[1])
+    return out
+
+
+def _batch_choose_session(session: str = "") -> dict[str, Any] | None:
+    today = datetime.now().astimezone().date().isoformat()
+    if session:
+        candidate = SESSIONS.get(session)
+        if candidate and str(candidate.get("day") or "") == today and candidate.get("cards"):
+            return candidate
+    listing = SESSIONS.list()
+    candidates: list[dict[str, Any]] = []
+    for summary in listing.get("sessions") or []:
+        if str(summary.get("day") or "") != today:
+            continue
+        if int(summary.get("cardCount") or 0) <= 0:
+            continue
+        detail = SESSIONS.get(str(summary.get("id") or ""))
+        if detail and detail.get("cards"):
+            candidates.append(detail)
+    if not candidates:
+        return None
+    candidates.sort(
+        key=lambda c: (len(c.get("cards") or []), str(c.get("updatedAt") or "")),
+        reverse=True,
+    )
+    return candidates[0]
+
+
+def _batch_frame_entry(frame: dict[str, Any]) -> dict[str, Any]:
+    stage = frame.get("stage") or {}
+    name = str(frame.get("name") or "")
+    raw_path = STORAGE / name if name else None
+    raw_exists = bool(raw_path and raw_path.is_file())
+    stage_id = str(stage.get("id") or "")
+    status = str(stage.get("status") or "")
+    cleaned_path = CLEANUP_ROOT / stage_id / "cleaned.png" if stage_id else None
+    cleaned_exists = bool(status == "done" and cleaned_path and cleaned_path.is_file())
+    preview_path = CLEANUP_ROOT / stage_id / "cleaned-preview.jpg" if stage_id else None
+    preview_exists = bool(status == "done" and preview_path and preview_path.is_file())
+    return {
+        "frameId": str(frame.get("frameId") or ""),
+        "order": frame.get("order"),
+        "name": name,
+        "stageId": stage_id,
+        "stageStatus": status,
+        "mode": str(stage.get("mode") or ""),
+        "error": str(stage.get("error") or ""),
+        "rawUrl": f"/photos/{quote(name)}" if raw_exists else "",
+        "cleanedUrl": f"/cleanup/{quote(stage_id)}/cleaned-preview.jpg" if preview_exists else "",
+        "rawExists": raw_exists,
+        "cleanedExists": cleaned_exists,
+    }
+
+
+def _batch_overview(session: str = "") -> dict[str, Any]:
+    today = datetime.now().astimezone().date().isoformat()
+    chosen = _batch_choose_session(session)
+    session_id = str(chosen.get("id") or "") if chosen else ""
+    cards = chosen.get("cards") or [] if chosen else []
+    store_data = STORE.list_items()
+    items_by_key: dict[str, dict[str, Any]] = {}
+    for item in store_data.get("items") or []:
+        for value in (item.get("barcode"), item.get("partNumber")):
+            key = str(value or "").strip().lower()
+            if key:
+                items_by_key.setdefault(key, item)
+    excluded_set = BATCH_STAGE.excluded()
+    entries: list[dict[str, Any]] = []
+    seen: set[str] = set()
+
+    def _entry(
+        part: str,
+        card: dict[str, Any] | None,
+        slot: int | None,
+        item: dict[str, Any] | None,
+    ) -> dict[str, Any]:
+        info_rec = ITEM_INFO.get(part)
+        item_info = (info_rec or {}).get("item") or {}
+        images: list[dict[str, Any]] = []
+        seen_image_hashes: set[str] = set()
+
+        def _add_image(entry: dict[str, Any]) -> None:
+            digest = str(entry.get("sha256") or "")
+            if digest and digest in seen_image_hashes:
+                return
+            if digest:
+                seen_image_hashes.add(digest)
+            images.append(entry)
+
+        if card:
+            for idx, image in enumerate(card.get("images") or [], 1):
+                hash_value = str(image.get("hash") or "")
+                path = SESSIONS.image_path(session_id, hash_value) if session_id and hash_value else None
+                sha1 = sha256 = ""
+                size = None
+                if path and path.is_file():
+                    sha1, sha256 = _batch_file_hashes(path)
+                    size = path.stat().st_size
+                if not sha256:
+                    sha256 = hash_value
+                _add_image(
+                    {
+                        "id": f"card:{idx}:{hash_value[:12]}",
+                        "source": "card",
+                        "kind": "card",
+                        "slot": idx,
+                        "hash": hash_value,
+                        "sha1": sha1,
+                        "sha256": sha256,
+                        "bytes": size,
+                        "width": image.get("width"),
+                        "height": image.get("height"),
+                        "url": f"/api/sessions/{quote(session_id)}/image/{quote(hash_value)}",
+                        "status": "captured",
+                    }
+                )
+        frames: list[dict[str, Any]] = []
+        if item:
+            for frame in item.get("frames") or []:
+                fentry = _batch_frame_entry(frame)
+                frames.append(fentry)
+                raw_path = STORAGE / fentry["name"] if fentry["name"] else None
+                if raw_path and raw_path.is_file():
+                    path = raw_path
+                    kind = "frame_raw"
+                    url = fentry["rawUrl"]
+                elif fentry["cleanedExists"] and fentry["stageId"]:
+                    path = CLEANUP_ROOT / fentry["stageId"] / "cleaned.png"
+                    kind = "frame_cleaned"
+                    url = fentry["cleanedUrl"]
+                else:
+                    continue
+                sha1, sha256 = _batch_file_hashes(path)
+                if not sha256:
+                    continue
+                _add_image(
+                    {
+                        "id": f"frame:{fentry['frameId']}:{sha256[:12]}",
+                        "source": "frame",
+                        "kind": kind,
+                        "frameId": fentry["frameId"],
+                        "stageId": fentry["stageId"],
+                        "stageStatus": fentry["stageStatus"],
+                        "name": fentry["name"] if kind == "frame_raw" else "",
+                        "hash": "",
+                        "sha1": sha1,
+                        "sha256": sha256,
+                        "bytes": path.stat().st_size,
+                        "url": url,
+                        "cleanedUrl": fentry["cleanedUrl"],
+                        "status": fentry["stageStatus"] or "received",
+                    }
+                )
+        info_summary: dict[str, Any] = {}
+        if info_rec:
+            info_summary = {
+                "available": True,
+                "fetchedAt": info_rec.get("fetchedAt") or "",
+                "source": info_rec.get("source") or "",
+                "itemId": item_info.get("itemId") or "",
+                "title": item_info.get("title") or "",
+                "category": item_info.get("category") or {},
+                "specifications": item_info.get("specifications") or {},
+                "specCount": len(item_info.get("specifications") or {}),
+                "pictures": item_info.get("pictures") or [],
+                "conditionDescription": str(item_info.get("conditionDescription") or "")[:300],
+                "descriptionPreview": str(item_info.get("description") or "")[:500],
+            }
+        status_counts: dict[str, int] = {}
+        for frame in frames:
+            key = frame.get("stageStatus") or "received"
+            status_counts[key] = status_counts.get(key, 0) + 1
+        key_upper = part.upper()
+        excluded = key_upper in excluded_set
+        title = (
+            (card.get("title") if card else "")
+            or (item.get("title") if item else "")
+            or item_info.get("title")
+            or ""
+        )
+        return {
+            "partNumber": part,
+            "barcode": (item.get("barcode") if item else "") or part,
+            "title": title,
+            "slot": slot,
+            "excluded": excluded,
+            "included": not excluded,
+            "itemInfoAvailable": bool(info_rec),
+            "item": info_summary,
+            "images": images,
+            "imageCount": len(images),
+            "frames": frames,
+            "frameCount": len(frames),
+            "frameStatus": status_counts,
+            "updatedAt": (item.get("updated") if item else None) or (info_rec or {}).get("fetchedAt") or "",
+        }
+
+    for slot, card in enumerate(cards, 1):
+        part = str(card.get("partNumber") or "").strip()
+        if not part:
+            continue
+        key = part.lower()
+        if key in seen:
+            continue
+        seen.add(key)
+        item = items_by_key.get(key)
+        entries.append(_entry(part, card, slot, item))
+    for item in store_data.get("items") or []:
+        part = str(item.get("partNumber") or item.get("barcode") or "").strip()
+        if not part or part.lower() in seen:
+            continue
+        if not item.get("frames"):
+            continue
+        if not _item_snapped_today(item, today):
+            continue
+        seen.add(part.lower())
+        entries.append(_entry(part, None, None, item))
+    active = str(store_data.get("active") or "")
+    included_entries = [entry for entry in entries if not entry["excluded"]]
+    summary = {
+        "itemCount": len(entries),
+        "includedCount": len(included_entries),
+        "excludedCount": len(entries) - len(included_entries),
+        "imageCount": sum(entry["imageCount"] for entry in included_entries),
+        "allImageCount": sum(entry["imageCount"] for entry in entries),
+        "missingItemInfo": sum(1 for entry in entries if not entry["itemInfoAvailable"]),
+        "frameCount": sum(entry["frameCount"] for entry in entries),
+        "framesStaged": sum(entry["frameStatus"].get("done", 0) for entry in entries),
+        "framesQueued": sum(
+            entry["frameStatus"].get("queued", 0) + entry["frameStatus"].get("running", 0)
+            for entry in entries
+        ),
+        "framesError": sum(entry["frameStatus"].get("error", 0) for entry in entries),
+    }
+    state = BATCH_STAGE.state()
+    return {
+        "ok": True,
+        "day": today,
+        "generatedAt": datetime.now(timezone.utc).isoformat(),
+        "sessionId": session_id,
+        "sessionsAvailable": [
+            str(entry.get("id") or "")
+            for entry in (SESSIONS.list().get("sessions") or [])
+            if str(entry.get("day") or "") == today and int(entry.get("cardCount") or 0) > 0
+        ],
+        "activeBarcode": active,
+        "items": entries,
+        "summary": summary,
+        "excludedUpdatedAt": state.get("updatedAt"),
+    }
+
+
+def _batch_resolve_image_file(session_id: str, image: dict[str, Any]) -> Path | None:
+    kind = str(image.get("kind") or "")
+    if kind == "card":
+        hash_value = str(image.get("hash") or "")
+        if not hash_value:
+            return None
+        return SESSIONS.image_path(session_id, hash_value)
+    if kind == "frame_raw":
+        name = str(image.get("name") or "")
+        return (STORAGE / name) if name else None
+    if kind == "frame_cleaned":
+        stage_id = str(image.get("stageId") or "")
+        return (CLEANUP_ROOT / stage_id / "cleaned.png") if stage_id else None
+    return None
+
+
+def _batch_package_zip(session: str = "") -> tuple[Path, dict[str, Any]]:
+    overview = _batch_overview(session)
+    included = [entry for entry in overview["items"] if not entry.get("excluded")]
+    if not included:
+        raise ValueError("no included items to package")
+    day = str(overview.get("day") or datetime.now().astimezone().date().isoformat())
+    session_id = str(overview.get("sessionId") or "")
+    created = datetime.now(timezone.utc).isoformat()
+    BATCH_EXPORT_ROOT.mkdir(parents=True, exist_ok=True)
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    zip_path = BATCH_EXPORT_ROOT / f"batch-{day}-{stamp}.zip"
+    tmp = zip_path.with_name(zip_path.name + ".part")
+    manifest_images: list[dict[str, Any]] = []
+    manifest_items: list[dict[str, Any]] = []
+    csv_rows: list[dict[str, str]] = []
+    files_to_write: list[tuple[str, Path]] = []
+    meta_to_write: list[tuple[str, dict[str, Any]]] = []
+    seq = 0
+    for entry in included:
+        part = str(entry.get("partNumber") or "").strip()
+        if not part:
+            continue
+        info_rec = ITEM_INFO.get(part)
+        item_norm = (info_rec or {}).get("item") or {}
+        raw_item_path = ""
+        if info_rec is not None:
+            raw_item_path = f"{day}/item_meta/{safe_part(part)}.json"
+            meta_to_write.append((raw_item_path, info_rec))
+        entry_image_names: list[str] = []
+        for image in entry.get("images") or []:
+            path = _batch_resolve_image_file(session_id, image)
+            if path is None or not path.is_file():
+                continue
+            sha1, sha256 = _batch_file_hashes(path)
+            if not sha256:
+                continue
+            if any(existing.get("sha256") == sha256 for existing in manifest_images if existing.get("partNumber") == part):
+                continue
+            seq += 1
+            suffix = path.suffix.lower()
+            if suffix not in (".jpg", ".jpeg", ".png", ".webp"):
+                suffix = ".jpg"
+            base_name = f"{day}_{seq:04d}_{safe_part(part)}{suffix}"
+            zip_entry = f"{day}/images/{safe_part(part)}/{base_name}"
+            original_name = path.name
+            kind = str(image.get("kind") or "")
+            image_row = {
+                "name": base_name,
+                "zipEntry": zip_entry,
+                "originalName": original_name,
+                "sha1": sha1,
+                "sha256": sha256,
+                "bytes": path.stat().st_size,
+                "source": kind,
+                "partNumber": part,
+                "slot": image.get("slot") if image.get("slot") is not None else image.get("frameId"),
+                "item": item_norm,
+                "itemMetaPath": raw_item_path,
+            }
+            manifest_images.append(image_row)
+            entry_image_names.append(base_name)
+            files_to_write.append((zip_entry, path))
+            csv_rows.append(
+                {
+                    "name": base_name,
+                    "originalName": original_name,
+                    "source": f"batch:{session_id}" if kind == "card" else "frame",
+                    "sourceKey": str(
+                        image.get("hash") or image.get("frameId") or image.get("name") or ""
+                    ),
+                    "size": str(image_row["bytes"]),
+                    "mtime": created,
+                    "importedAt": created,
+                    "sha256": sha256,
+                    "sha1": sha1,
+                    "partNumber": part,
+                }
+            )
+        manifest_items.append(
+            {
+                "partNumber": part,
+                "title": entry.get("title") or item_norm.get("title") or "",
+                "item": item_norm,
+                "rawItemPath": raw_item_path,
+                "images": entry_image_names,
+                "imageCount": len(entry_image_names),
+                "sourceImages": entry.get("imageCount", 0),
+                "frameCount": entry.get("frameCount", 0),
+            }
+        )
+    manifest = {
+        "schemaVersion": 1,
+        "kind": "photo-pipeline-batch",
+        "createdAt": created,
+        "batchDate": day,
+        "sessionId": session_id,
+        "itemCount": len(manifest_items),
+        "imageCount": len(manifest_images),
+        "images": manifest_images,
+        "items": manifest_items,
+    }
+    csv_buffer = io.StringIO()
+    csv_fields = [
+        "name",
+        "originalName",
+        "source",
+        "sourceKey",
+        "size",
+        "mtime",
+        "importedAt",
+        "sha256",
+        "sha1",
+        "partNumber",
+    ]
+    writer = csv.DictWriter(csv_buffer, fieldnames=csv_fields, lineterminator="\n")
+    writer.writeheader()
+    for row in csv_rows:
+        writer.writerow(row)
+    try:
+        with zipfile.ZipFile(tmp, "w", compression=zipfile.ZIP_STORED) as zf:
+            zf.writestr(f"{day}/manifest.json", json.dumps(manifest, indent=2, ensure_ascii=False))
+            zf.writestr(f"{day}/manifest.csv", csv_buffer.getvalue())
+            for meta_path, record in meta_to_write:
+                zf.writestr(meta_path, json.dumps(record, ensure_ascii=False))
+            for zip_entry, path in files_to_write:
+                zf.write(path, arcname=zip_entry)
+        os.replace(tmp, zip_path)
+    finally:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+    try:
+        zip_path.with_suffix(".manifest.json").write_text(
+            json.dumps(manifest, indent=2, ensure_ascii=False), encoding="utf-8"
+        )
+    except OSError:
+        pass
+    return zip_path, manifest
+
+
+@app.post("/api/items/{barcode}/item-info")
+def save_item_info(barcode: str, payload: dict[str, Any] | None = Body(default=None)):
+    body = payload or {}
+    raw = body.get("raw")
+    if raw is None:
+        raw = body.get("payload")
+    if raw is None:
+        raw = body
+    part = normalize_barcode(barcode) or str(barcode or "").strip()
+    if not part:
+        return JSONResponse({"ok": False, "error": "part number required"}, status_code=400)
+    try:
+        record = ITEM_INFO.save(part, raw, str(body.get("source") or "extension"))
+    except Exception as exc:  # noqa: BLE001
+        return JSONResponse({"ok": False, "error": f"could not save item info: {exc}"}, status_code=500)
+    item = record.get("item") or {}
+    try:
+        STORE.set_part_meta(
+            part,
+            title=item.get("title") or "",
+            stationItemId=item.get("itemId") or "",
+            metaState="ok",
+            metaError="",
+            metaFetchedAt=record.get("fetchedAt"),
+        )
+    except Exception:  # noqa: BLE001 - item may not exist in local store yet
+        pass
+    _trace(
+        {
+            "event": "item-info",
+            "barcode": part,
+            "title": item.get("title") or "",
+            "specCount": len(item.get("specifications") or {}),
+        }
+    )
+    return {"ok": True, "partNumber": part, "fetchedAt": record.get("fetchedAt"), "item": item}
+
+
+@app.get("/api/items/{barcode}/item-info")
+def get_item_info(barcode: str):
+    part = normalize_barcode(barcode) or str(barcode or "").strip()
+    record = ITEM_INFO.get(part)
+    if record is None:
+        return JSONResponse({"ok": False, "error": "no item info"}, status_code=404)
+    return {"ok": True, **record}
+
+
+@app.get("/api/batch/overview")
+def batch_overview(session: str = ""):
+    return _batch_overview(session)
+
+
+@app.post("/api/batch/exclude")
+def batch_exclude(payload: dict[str, Any] | None = Body(default=None)):
+    body = payload or {}
+    part = str(body.get("partNumber") or body.get("barcode") or "").strip()
+    if not part:
+        return JSONResponse({"ok": False, "error": "partNumber required"}, status_code=400)
+    excluded = bool(body.get("excluded", True))
+    state = BATCH_STAGE.set_excluded(part, excluded)
+    _trace({"event": "batch-exclude", "barcode": part, "excluded": excluded})
+    return {"ok": True, "partNumber": part.upper(), "excluded": excluded, "state": state}
+
+
+@app.get("/api/batch/package.zip")
+def batch_package_zip(session: str = ""):
+    try:
+        path, manifest = _batch_package_zip(session)
+    except ValueError as exc:
+        return JSONResponse({"ok": False, "error": str(exc)}, status_code=404)
+    except Exception as exc:  # noqa: BLE001
+        return JSONResponse({"ok": False, "error": f"package failed: {exc}"}, status_code=500)
+    _trace(
+        {
+            "event": "batch-package",
+            "file": path.name,
+            "bytes": path.stat().st_size,
+            "items": manifest.get("itemCount"),
+            "images": manifest.get("imageCount"),
+        }
+    )
+    return FileResponse(
+        path,
+        media_type="application/zip",
+        filename=path.name,
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@app.get("/api/batch/latest.zip")
+def batch_latest_zip():
+    if not BATCH_EXPORT_ROOT.is_dir():
+        return JSONResponse({"ok": False, "error": "no batch package yet"}, status_code=404)
+    zips = sorted(BATCH_EXPORT_ROOT.glob("batch-*.zip"), key=lambda p: p.stat().st_mtime, reverse=True)
+    if not zips:
+        return JSONResponse({"ok": False, "error": "no batch package yet"}, status_code=404)
+    return FileResponse(
+        zips[0],
+        media_type="application/zip",
+        filename=zips[0].name,
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@app.get("/batch")
+def batch_page():
+    return FileResponse(
+        BASE / "static" / "batch.html",
+        headers={"Cache-Control": "no-store, max-age=0"},
+    )
 
 
 @app.get("/status")

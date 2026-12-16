@@ -1,5 +1,5 @@
 (() => {
-  const PP_SESSIONS_VERSION = "0.7.10";
+  const PP_SESSIONS_VERSION = "0.7.11";
   console.log("[PP-sess] sessions.js injected", PP_SESSIONS_VERSION, location.href);
 
   function ppContextAlive() {
@@ -46,6 +46,11 @@
   const hashCache = new Map();
   const sentImages = new Set();
   const previewCache = new Map();
+  const itemInfoSent = new Set();
+  const itemInfoRetryAt = new Map();
+  let itemInfoRunning = false;
+  let autoCaptureTimer = 0;
+  let lastAutoSig = "";
 
   function sleep(ms) {
     return new Promise((resolve) => setTimeout(resolve, ms));
@@ -144,6 +149,56 @@
     snapshotTimer = setTimeout(snapshot, typeof delay === "number" ? delay : SNAPSHOT_DELAY_MS);
   }
 
+  function cardSignature(cards) {
+    return (cards || []).map((card) =>
+      String(card.partNumber || "") + ":" +
+      (card.images || []).map((image) => (image.data || "").length).join(",")
+    ).join("|");
+  }
+
+  async function captureItemInfoForCards(cards, force) {
+    if (itemInfoRunning) return;
+    itemInfoRunning = true;
+    try {
+      for (const card of cards || []) {
+        const part = String(card.partNumber || "").trim();
+        const key = part.toLowerCase();
+        if (!part || itemInfoSent.has(key)) continue;
+        if (!force && (itemInfoRetryAt.get(key) || 0) > Date.now()) continue;
+        const response = await send({ type: "pipeline:capture-item-info", partNumber: part });
+        if (response && response.ok) {
+          itemInfoSent.add(key);
+          itemInfoRetryAt.delete(key);
+        } else {
+          itemInfoRetryAt.set(key, Date.now() + 30000);
+          console.warn("[PP-sess] item-info capture failed", part, response && response.error);
+        }
+      }
+    } finally {
+      itemInfoRunning = false;
+    }
+  }
+
+  async function autoCaptureCurrentPage(force) {
+    if (restoring || snapshotRunning) return;
+    const cards = readCards();
+    if (!cards.length) return;
+    const sig = cardSignature(cards);
+    const missingInfo = cards.some((card) => !itemInfoSent.has(String(card.partNumber || "").toLowerCase()));
+    if (!force && sig === lastAutoSig && !missingInfo) return;
+    lastAutoSig = sig;
+    try {
+      await snapshot();
+    } catch (error) {
+      console.warn("[PP-sess] auto capture failed", error.message || error);
+    }
+  }
+
+  function scheduleAutoCapture(delay) {
+    clearTimeout(autoCaptureTimer);
+    autoCaptureTimer = setTimeout(() => autoCaptureCurrentPage(false), typeof delay === "number" ? delay : 3500);
+  }
+
   async function snapshot() {
     if (restoring) return;
     const cards = readCards();
@@ -201,6 +256,9 @@
       if (sentImages.size > 4000) sentImages.clear();
       setBadge(payloadCards.length + " cards", "ok");
       setGuardLine();
+      captureItemInfoForCards(payloadCards).catch((error) => {
+        console.warn("[PP-sess] item-info capture error", error.message || error);
+      });
     } catch (error) {
       setBadge("offline", "bad");
       console.warn("[PP-sess] snapshot error", error.message || error);
@@ -378,7 +436,7 @@
       .card-row .pn { font: 700 11.5px ui-monospace, Consolas, monospace; color: #c4a6ff; }
       .card-row .ti { color: #9aa2ad; font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 290px; }
       .empty { color: #8b95a3; text-align: center; padding: 18px 10px; }
-      .pfoot { display: flex; gap: 8px; padding: 9px 11px; border-top: 1px solid #262b33; }
+      .pfoot { display: flex; flex-wrap: wrap; gap: 8px; padding: 9px 11px; border-top: 1px solid #262b33; }
       .pfoot button {
         flex: 1; font: inherit; font-size: 11px; font-weight: 600;
         color: #e9dcff; background: #241b38; border: 1px solid #6d4bb0;
@@ -406,6 +464,8 @@
       <div class="list" id="list"><div class="empty">Loading…</div></div>
       <div class="pfoot">
         <button id="save" class="primary" type="button">Save now</button>
+        <button id="capture" type="button">Capture batch</button>
+        <button id="batch" type="button">Batch page</button>
         <button id="stage" type="button">Staging</button>
         <button id="scan" type="button">Set scan box</button>
         <button id="close" type="button">Close</button>
@@ -641,6 +701,30 @@
     await snapshot();
     toast("Saved " + cards.length + " card(s) to session " + (sessionId || "") + ".");
   });
+  $("capture").addEventListener("click", async () => {
+    const cards = readCards();
+    if (!cards.length) {
+      toast("No cards on the page to capture yet.");
+      return;
+    }
+    try {
+      await ensureSession();
+      await snapshot();
+      await captureItemInfoForCards(cards, true);
+      toast("Captured " + cards.length + " card(s) to batch staging.");
+    } catch (error) {
+      toast("Capture failed: " + (error.message || error));
+    }
+  });
+  $("batch").addEventListener("click", async () => {
+    const id = sessionStorage.getItem(SESSION_KEY) || sessionId || "";
+    const response = await send({ type: "pipeline:open-batch", session: id });
+    if (!response.ok) {
+      toast("Could not open batch staging: " + (response.error || "unknown"));
+      return;
+    }
+    toast("Opened batch staging.");
+  });
 
   $("scan").addEventListener("click", () => startLearn());
   $("scan").title = "Tell the extension which input the scanner/manual part entry uses.";
@@ -705,6 +789,7 @@
         requestAnimationFrame(() => {
           queued = false;
           setButtonState();
+          scheduleAutoCapture(3500);
         });
       });
       observer.observe(grid, {
@@ -807,6 +892,7 @@
       setButtonState();
     }
     observe();
+    if (readCards().length) scheduleAutoCapture(2500);
     refreshList();
   }
 
@@ -842,6 +928,13 @@
       window.__ppSessionsBeat = Date.now();
     }
   }, 1500);
+
+  // Periodic safety net: if cards appeared/changed without a mutation we saw,
+  // still capture the open session to batch staging (debounced, no-op when the
+  // card signature and GetItem captures are already current).
+  setInterval(() => {
+    if (!document.hidden && !restoring && readCards().length) scheduleAutoCapture(300);
+  }, 15000);
 
   if (document.readyState === "loading") {
     document.addEventListener("DOMContentLoaded", init, { once: true });

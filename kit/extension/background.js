@@ -591,6 +591,60 @@ async function analyzeCondition(texts) {
   return response.json();
 }
 
+async function persistItemInfo(partNumber, info) {
+  const part = String(partNumber || "").trim();
+  if (!part) throw new Error("partNumber required");
+  const payload = {
+    source: "extension",
+    partNumber: part,
+    pageUrl: (info && info.source) || "",
+    raw: info ? info.raw : null
+  };
+  const response = await fetch(SERVER + "/api/items/" + encodeURIComponent(part) + "/item-info", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload)
+  });
+  let data = {};
+  try { data = await response.json(); } catch (_) {}
+  if (!response.ok) throw new Error(data.error || ("item-info returned " + response.status));
+  return data;
+}
+
+async function captureItemInfo(tabId, partNumber) {
+  const part = String(partNumber || "").trim();
+  if (!tabId || !part) throw new Error("tab and partNumber required");
+  const results = await chrome.scripting.executeScript({
+    target: { tabId },
+    world: "MAIN",
+    func: fetchPartConditionInPage,
+    args: [{ partNumber: part }]
+  });
+  const info = results && results[0] ? results[0].result : null;
+  if (!info || !info.ok) {
+    throw new Error(info ? (info.error || ("HTTP " + info.status)) : "no GetItem data");
+  }
+  if (!info.raw) throw new Error("GetItem payload was empty");
+  const saved = await persistItemInfo(part, info);
+  const item = saved && saved.item ? saved.item : {};
+  const specCount = item.specifications ? Object.keys(item.specifications).length : 0;
+  serverLog("extension", "item-info", {
+    barcode: part,
+    title: item.title || "",
+    specCount
+  });
+  return { ok: true, partNumber: part, item, fetchedAt: saved.fetchedAt || "" };
+}
+
+async function openBatch(tabId, sessionId) {
+  const params = new URLSearchParams();
+  if (sessionId) params.set("session", sessionId);
+  if (tabId) params.set("tab", String(tabId));
+  const url = SERVER + "/batch" + (params.toString() ? "?" + params.toString() : "");
+  const created = await chrome.tabs.create({ url });
+  return { tabId: created.id || null, url };
+}
+
 async function fixLight(tabId, barcode, photoIndex, frameId, direction, strength) {
   if (!tabId) throw new Error("No tab to fix.");
   let match = null;
@@ -2026,7 +2080,8 @@ function fetchPartConditionInPage(arg) {
       conditionDescription,
       description,
       conditions,
-      source
+      source,
+      raw: data
     };
   })();
 }
@@ -2558,6 +2613,19 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       .catch((error) => sendResponse({ ok: false, error: String(error.message || error) }));
     return true;
   }
+  if (message.type === "pipeline:capture-item-info") {
+    const tabId = sender && sender.tab && sender.tab.id;
+    captureItemInfo(tabId, message.partNumber)
+      .then((data) => sendResponse(data))
+      .catch((error) => {
+        serverLog("extension", "item-info-failed", {
+          barcode: message.partNumber || "",
+          error: String(error.message || error)
+        }, "warning");
+        sendResponse({ ok: false, error: String(error.message || error) });
+      });
+    return true;
+  }
   if (message.type === "pipeline:condition") {
     const tabId = sender && sender.tab && sender.tab.id;
     chrome.scripting.executeScript({
@@ -2705,6 +2773,13 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message.type === "pipeline:open-stage") {
     const tabId = (sender && sender.tab && sender.tab.id) || message.tabId;
     openStage(tabId, message.session)
+      .then((data) => sendResponse({ ok: true, ...data }))
+      .catch((error) => sendResponse({ ok: false, error: String(error.message || error) }));
+    return true;
+  }
+  if (message.type === "pipeline:open-batch") {
+    const tabId = (sender && sender.tab && sender.tab.id) || message.tabId;
+    openBatch(tabId, message.session)
       .then((data) => sendResponse({ ok: true, ...data }))
       .catch((error) => sendResponse({ ok: false, error: String(error.message || error) }));
     return true;

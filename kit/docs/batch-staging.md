@@ -1,0 +1,63 @@
+# Batch staging console (work PC test flow)
+
+A lightweight work-PC staging view used to test the capture → review → package
+path before the home/GCP batch pipeline is wired in.
+
+## What happens
+
+1. The Chrome extension (0.7.22) auto-captures the open Bulk Imaging page:
+   - saves the current page cards/images as today's session
+     (`data/sessions/<id>/`, SHA-256 image hashes),
+   - fetches the full GetItem payload per card from the logged-in page session
+     and POSTs it to `POST /api/items/{part}/item-info` (stored under
+     `data/item_meta/<part>.json`; raw JSON + normalized title/description/
+     condition/category/`Specifications`/pictures).
+   - The Sessions panel also has **Capture batch** (force immediate capture)
+     and **Batch page** buttons; auto-capture is debounced on card mutations and
+     checks every 15s.
+2. Open `http://127.0.0.1:8787/batch` on the work PC:
+   - header summary: items, included/removed, images, missing GetItem, local
+     frame counts staged/queued/error,
+   - one card per part number with title, GetItem badge, image count, frame
+     status pills, and collapsible image thumbnails (source + sha1/sha256 in
+     hover title),
+   - **X** on a card asks to confirm, then excludes that part from packaging
+     (`POST /api/batch/exclude`); removed cards move to a Removed section with
+     **Restore**,
+   - **Package batch zip** downloads
+     `GET /api/batch/package.zip?session=<id>`.
+3. The package zip (`batch-<date>-<stamp>.zip` in `data/batch_exports/`):
+   - `<date>/manifest.json` — `kind=photo-pipeline-batch`, flat `images` (name,
+     zipEntry, originalName, sha1, sha256, bytes, source card/frame_raw/
+     frame_cleaned, partNumber, slot, normalized item, itemMetaPath) and grouped
+     `items`,
+   - `<date>/manifest.csv` — daily-compatible per-image rows (`name`,
+     `originalName`, `sha256`, `sha1`, `partNumber`, ...),
+   - `<date>/item_meta/<part>.json` — stored raw GetItem record,
+   - `<date>/images/<part>/<date>_<seq>_<part>.<ext>` — unique images per part
+     (deduped by sha256 per part; card images and local raw/cleaned frames are
+     both captured, deduped when bytes match).
+   Only included (not removed) items are packaged.
+
+## API summary
+
+- `POST /api/items/{barcode}/item-info` — body `{source, raw}` (raw GetItem
+  payload); returns normalized `item`.
+- `GET /api/items/{barcode}/item-info` — stored record.
+- `GET /api/batch/overview?session=` — live overview for the page.
+- `POST /api/batch/exclude` — `{partNumber, excluded: true|false}`.
+- `GET /api/batch/package.zip?session=` — build + download batch zip.
+- `GET /api/batch/latest.zip` — newest built package.
+- `GET /batch` — the staging console page.
+
+## Test notes
+
+- `kit/tests/test_batch_stage.py` covers GetItem normalization/store, exclusion
+  store, session card image hashes, overview, exclude/restore, and package zip
+  manifest/hashes.
+- Runtime copies on the work PC (`server/`, `extension/`) need the updated
+  files and the Chrome extension reloaded at `chrome://extensions` after pulling
+  source changes.
+- Source-side: `kit/server/iteminfo.py`, `kit/server/batch_stage.py`,
+  `kit/server/static/batch.html`, `kit/server/app.py`,
+  `kit/extension/background.js`, `kit/extension/sessions.js`.

@@ -1,0 +1,500 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Photo Pipeline - Batch Staging</title>
+<style>
+  :root {
+    --bg: #0b0d10;
+    --panel: #12161c;
+    --panel2: #171c24;
+    --line: #26303c;
+    --text: #e8eef5;
+    --muted: #8b98a8;
+    --accent: #7c3aed;
+    --accent2: #a855f7;
+    --good: #34d399;
+    --warn: #f5b94c;
+    --bad: #f87171;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font: 14px/1.45 system-ui, -apple-system, Segoe UI, sans-serif;
+  }
+  header {
+    position: sticky;
+    top: 0;
+    z-index: 5;
+    background: rgba(11, 13, 16, .96);
+    border-bottom: 1px solid var(--line);
+    padding: 12px 18px;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 12px;
+  }
+  h1 { font-size: 18px; margin: 0; font-weight: 700; }
+  .sub { color: var(--muted); font-size: 12px; }
+  .spacer { flex: 1; }
+  button, .btn {
+    font: inherit;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--text);
+    background: #1d2530;
+    border: 1px solid #344152;
+    border-radius: 8px;
+    padding: 6px 10px;
+    cursor: pointer;
+    text-decoration: none;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+  button:hover, .btn:hover { border-color: var(--accent2); }
+  button.primary, .btn.primary {
+    background: linear-gradient(115deg, #4c1d95, #7c3aed, #a855f7);
+    border-color: #b58cff;
+    color: #fff;
+  }
+  button.danger { color: #fecaca; border-color: #5b2a2a; background: #2a1417; }
+  button:disabled { opacity: .45; cursor: default; }
+  main { padding: 16px 18px 40px; max-width: 1500px; margin: 0 auto; }
+  .summary {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-bottom: 14px;
+  }
+  .stat {
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    padding: 8px 12px;
+    min-width: 110px;
+  }
+  .stat b { display: block; font-size: 18px; }
+  .stat span { color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: .04em; }
+  .stat.warn b { color: var(--warn); }
+  .stat.bad b { color: var(--bad); }
+  .stat.good b { color: var(--good); }
+  .notice {
+    background: #1a2230;
+    border: 1px solid #334155;
+    border-radius: 10px;
+    padding: 10px 12px;
+    margin-bottom: 12px;
+    color: #cbd5e1;
+    font-size: 12.5px;
+  }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(380px, 1fr)); gap: 12px; }
+  .card {
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+  }
+  .card.excluded { opacity: .55; }
+  .card-head {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    padding: 10px 12px;
+    border-bottom: 1px solid var(--line);
+    background: var(--panel2);
+    cursor: pointer;
+  }
+  .part {
+    font: 700 13px ui-monospace, Consolas, monospace;
+    color: #d8c7ff;
+    letter-spacing: .02em;
+  }
+  .title { font-size: 12px; color: #cbd5e1; margin-top: 2px; overflow: hidden; text-overflow: ellipsis; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+  .head-meta { flex: 1; min-width: 0; }
+  .pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 10.5px;
+    font-weight: 600;
+    padding: 2px 6px;
+    border-radius: 999px;
+    border: 1px solid #334155;
+    color: #9fb0c3;
+    background: #101720;
+    margin: 2px 3px 0 0;
+  }
+  .pill.good { color: #6ee7b7; border-color: #1e5a44; background: #0f2a20; }
+  .pill.warn { color: #fbd38d; border-color: #5b4a1e; background: #2a2110; }
+  .pill.bad { color: #fca5a5; border-color: #5b2a2a; background: #2a1417; }
+  .card-head .remove {
+    flex: none;
+    padding: 4px 8px;
+    font-size: 12px;
+    color: #fecaca;
+    background: #2a1417;
+    border-color: #5b2a2a;
+  }
+  .card-body { padding: 10px 12px 12px; display: none; }
+  .card.open .card-body { display: block; }
+  .images { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 8px; }
+  .thumb {
+    position: relative;
+    width: 86px;
+    height: 86px;
+    border-radius: 8px;
+    overflow: hidden;
+    border: 1px solid #2f3a48;
+    background: #070a0d;
+    flex: none;
+  }
+  .thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .thumb .tag {
+    position: absolute;
+    left: 3px;
+    bottom: 3px;
+    right: 3px;
+    font-size: 9px;
+    line-height: 1.1;
+    padding: 2px 4px;
+    border-radius: 4px;
+    background: rgba(0,0,0,.72);
+    color: #cbd5e1;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .thumb .tag.card { color: #c4b5fd; }
+  .thumb .tag.done { color: #6ee7b7; }
+  .thumb .tag.error { color: #fca5a5; }
+  .fmeta { color: var(--muted); font-size: 11.5px; margin: 6px 0; white-space: pre-wrap; }
+  .specs { display: flex; flex-wrap: wrap; gap: 4px; margin: 6px 0; }
+  .spec { font-size: 10.5px; border: 1px solid #2c3745; border-radius: 6px; padding: 2px 5px; color: #b6c4d4; background: #0e141c; }
+  .section-title { margin: 18px 0 8px; color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: .08em; }
+  .empty { color: var(--muted); padding: 18px; border: 1px dashed #303b4a; border-radius: 10px; text-align: center; }
+  .toast {
+    position: fixed;
+    left: 50%;
+    bottom: 18px;
+    transform: translateX(-50%);
+    background: #10231a;
+    border: 1px solid #2f7a55;
+    color: #c9f7e1;
+    padding: 9px 14px;
+    border-radius: 10px;
+    font-weight: 600;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity .18s ease;
+    z-index: 20;
+  }
+  .toast.show { opacity: 1; }
+  .toast.bad { border-color: #7a2f2f; background: #2a1010; color: #fecaca; }
+  .modal {
+    position: fixed;
+    inset: 0;
+    background: rgba(2, 5, 9, .72);
+    display: none;
+    align-items: center;
+    justify-content: center;
+    z-index: 30;
+    padding: 18px;
+  }
+  .modal.show { display: flex; }
+  .modal-box {
+    width: min(420px, 100%);
+    background: var(--panel);
+    border: 1px solid #3b4757;
+    border-radius: 12px;
+    padding: 16px;
+    box-shadow: 0 24px 70px rgba(0,0,0,.55);
+  }
+  .modal-box h3 { margin: 0 0 8px; font-size: 15px; }
+  .modal-box p { margin: 0 0 14px; color: #cbd5e1; font-size: 13px; }
+  .modal-actions { display: flex; justify-content: flex-end; gap: 8px; }
+</style>
+</head>
+<body>
+<header>
+  <div>
+    <h1>Batch staging</h1>
+    <div class="sub" id="subtitle">Waiting for session...</div>
+  </div>
+  <div class="spacer"></div>
+  <button id="refresh" type="button">Refresh</button>
+  <button id="package" class="primary" type="button">Package batch zip</button>
+</header>
+<main>
+  <div class="summary" id="summary"></div>
+  <div class="notice" id="notice" hidden></div>
+  <div class="grid" id="activeGrid"></div>
+  <div id="excludedWrap" hidden>
+    <div class="section-title">Removed from batch</div>
+    <div class="grid" id="excludedGrid"></div>
+  </div>
+  <div class="empty" id="empty" hidden>No items in the batch yet.</div>
+</main>
+<div class="toast" id="toast"></div>
+<div class="modal" id="modal">
+  <div class="modal-box">
+    <h3 id="modalTitle">Remove item?</h3>
+    <p id="modalText"></p>
+    <div class="modal-actions">
+      <button id="modalCancel" type="button">Cancel</button>
+      <button id="modalConfirm" class="danger" type="button">Remove</button>
+    </div>
+  </div>
+</div>
+<script>
+(() => {
+  const $ = (id) => document.getElementById(id);
+  let overview = null;
+  let pendingPart = "";
+  let refreshTimer = 0;
+  let loading = false;
+  const openCards = new Set();
+
+  function esc(value) {
+    return String(value == null ? "" : value)
+      .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+  }
+  function fmtBytes(value) {
+    const n = Number(value || 0);
+    if (!Number.isFinite(n) || n <= 0) return "";
+    if (n >= 1024 * 1024) return (n / (1024 * 1024)).toFixed(1) + " MB";
+    if (n >= 1024) return (n / 1024).toFixed(0) + " KB";
+    return n + " B";
+  }
+  function toast(text, bad) {
+    const el = $("toast");
+    el.textContent = text;
+    el.classList.toggle("bad", Boolean(bad));
+    el.classList.add("show");
+    clearTimeout(toast._timer);
+    toast._timer = setTimeout(() => el.classList.remove("show"), 3600);
+  }
+  function showModal(part, title, onConfirm) {
+    pendingPart = part;
+    $("modalTitle").textContent = "Remove " + part + " from batch?";
+    $("modalText").textContent = title
+      ? ("This skips " + part + " (" + title + ") when packaging. The main page and saved images are not touched.")
+      : ("This skips " + part + " when packaging. The main page and saved images are not touched.");
+    $("modalConfirm").onclick = async () => {
+      closeModal();
+      try {
+        await postJson("/api/batch/exclude", { partNumber: part, excluded: true });
+        toast("Removed " + part + " from the batch.");
+        await refresh();
+      } catch (error) {
+        toast("Remove failed: " + error.message, true);
+      }
+    };
+    $("modal").classList.add("show");
+  }
+  function closeModal() {
+    $("modal").classList.remove("show");
+    pendingPart = "";
+  }
+  async function postJson(url, body) {
+    const response = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body || {})
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(data.error || ("HTTP " + response.status));
+    return data;
+  }
+  function renderStats(data) {
+    const s = data.summary || {};
+    const stats = [
+      ["items", s.itemCount || 0, ""],
+      ["included", s.includedCount || 0, "good"],
+      ["removed", s.excludedCount || 0, ""],
+      ["images", s.imageCount || 0, ""],
+      ["no GetItem", s.missingItemInfo || 0, (s.missingItemInfo || 0) > 0 ? "warn" : ""],
+      ["frames staged", s.framesStaged || 0, ""],
+      ["frames queued", s.framesQueued || 0, (s.framesQueued || 0) > 0 ? "warn" : ""],
+      ["frame errors", s.framesError || 0, (s.framesError || 0) > 0 ? "bad" : ""],
+    ];
+    $("summary").innerHTML = stats.map(([label, value, cls]) =>
+      `<div class="stat ${cls}"><b>${esc(value)}</b><span>${esc(label)}</span></div>`
+    ).join("");
+    const parts = [];
+    parts.push("Session: " + (data.sessionId || "none"));
+    if (data.activeBarcode) parts.push("active: " + data.activeBarcode);
+    if (data.excludedUpdatedAt) parts.push("batch edits: " + data.excludedUpdatedAt);
+    $("subtitle").textContent = parts.join(" | ");
+    const notice = $("notice");
+    if (!data.sessionId && !data.items.length) {
+      notice.hidden = false;
+      notice.textContent = "No main-page session captured yet. Keep the Bulk Imaging tab open (the extension captures cards, images and GetItem details automatically, or click Capture batch in the Sessions panel), or have the phone upload photos to this server.";
+    } else if (!data.sessionId) {
+      notice.hidden = false;
+      notice.textContent = "No saved main-page session for today yet; showing today's local item frames.";
+    } else if ((s.missingItemInfo || 0) > 0) {
+      notice.hidden = false;
+      notice.textContent = (s.missingItemInfo || 0) + " item(s) do not have GetItem details captured yet.";
+    } else {
+      notice.hidden = true;
+      notice.textContent = "";
+    }
+  }
+  function imageHtml(image) {
+    const src = image.url || "";
+    const tag = image.kind === "card" ? "card " + (image.slot || "") :
+      (image.kind === "frame_raw" ? "raw " : "clean ") + (image.stageStatus || "");
+    const cls = image.kind === "card" ? "card" : (image.stageStatus === "done" ? "done" : image.stageStatus === "error" ? "error" : "");
+    const title = [
+      image.sha1 ? "sha1 " + image.sha1 : "",
+      image.sha256 ? "sha256 " + image.sha256 : "",
+      image.bytes ? fmtBytes(image.bytes) : "",
+    ].filter(Boolean).join("\n");
+    if (!src) {
+      return `<div class="thumb" title="${esc(title)}"><div class="tag ${cls}">${esc(tag)}</div></div>`;
+    }
+    return `<a class="thumb" href="${esc(src)}" target="_blank" rel="noopener" title="${esc(title)}">` +
+      `<img loading="lazy" src="${esc(src)}" alt="">` +
+      `<div class="tag ${cls}">${esc(tag)}</div></a>`;
+  }
+  function cardHtml(item, excludedMode) {
+    const info = item.item || {};
+    const open = openCards.has(item.partNumber) || (!excludedMode && item.imageCount > 0 && false);
+    const pills = [];
+    pills.push(`<span class="pill ${item.itemInfoAvailable ? "good" : "warn"}">${item.itemInfoAvailable ? "GetItem" : "no GetItem"}</span>`);
+    pills.push(`<span class="pill">${item.imageCount} image${item.imageCount === 1 ? "" : "s"}</span>`);
+    if (item.frameCount) pills.push(`<span class="pill">${item.frameCount} frame${item.frameCount === 1 ? "" : "s"}</span>`);
+    for (const [status, count] of Object.entries(item.frameStatus || {})) {
+      if (!count) continue;
+      const cls = status === "done" ? "good" : status === "error" ? "bad" : "warn";
+      pills.push(`<span class="pill ${cls}">${esc(status)} ${count}</span>`);
+    }
+    if (item.slot) pills.push(`<span class="pill">slot ${item.slot}</span>`);
+    const specs = Object.entries(info.specifications || {});
+    const specsHtml = specs.length
+      ? `<div class="specs">` + specs.slice(0, 12).map(([k, v]) =>
+          `<span class="spec">${esc(k)}: ${esc(Array.isArray(v) ? v.join(", ") : v)}</span>`).join("") +
+        (specs.length > 12 ? `<span class="spec">+${specs.length - 12} more</span>` : "") + `</div>`
+      : "";
+    const metaLines = [];
+    if (info.title && info.title !== item.title) metaLines.push("GetItem title: " + info.title);
+    if (info.category && info.category.name) metaLines.push("Category: " + info.category.name);
+    if (info.itemId) metaLines.push("ItemId: " + info.itemId);
+    if (info.fetchedAt) metaLines.push("GetItem captured: " + info.fetchedAt);
+    if (info.conditionDescription) metaLines.push("Condition: " + info.conditionDescription);
+    if (info.descriptionPreview) metaLines.push("Description: " + info.descriptionPreview);
+    const imagesHtml = (item.images || []).length
+      ? item.images.map(imageHtml).join("")
+      : `<div class="fmeta">No images captured for this item yet.</div>`;
+    const framesHtml = (item.frames || []).length
+      ? `<div class="fmeta">` + item.frames.map((frame) =>
+          `${esc(frame.frameId)}: ${esc(frame.stageStatus || "received")}${frame.mode ? " (" + esc(frame.mode) + ")" : ""}${frame.error ? " - " + esc(frame.error) : ""}`
+        ).join("<br>") + `</div>`
+      : "";
+    const removeBtn = excludedMode
+      ? `<button class="remove restore" type="button" data-restore="${esc(item.partNumber)}">Restore</button>`
+      : `<button class="remove" type="button" data-remove="${esc(item.partNumber)}">X</button>`;
+    return `<div class="card${open ? " open" : ""}${excludedMode ? " excluded" : ""}" data-part="${esc(item.partNumber)}">` +
+      `<div class="card-head" data-toggle="${esc(item.partNumber)}">` +
+        `<div class="head-meta">` +
+          `<div class="part">${esc(item.partNumber)}</div>` +
+          `<div class="title">${esc(item.title || "")}</div>` +
+          `<div>${pills.join("")}</div>` +
+        `</div>` +
+        removeBtn +
+      `</div>` +
+      `<div class="card-body">` +
+        `<div class="images">${imagesHtml}</div>` +
+        specsHtml +
+        `<div class="fmeta">${esc(metaLines.join("\n"))}</div>` +
+        framesHtml +
+      `</div>` +
+    `</div>`;
+  }
+  function render(data) {
+    overview = data;
+    renderStats(data);
+    const items = data.items || [];
+    const active = items.filter((item) => !item.excluded);
+    const removed = items.filter((item) => item.excluded);
+    $("activeGrid").innerHTML = active.map((item) => cardHtml(item, false)).join("");
+    $("excludedGrid").innerHTML = removed.map((item) => cardHtml(item, true)).join("");
+    $("excludedWrap").hidden = removed.length === 0;
+    $("empty").hidden = items.length !== 0;
+    $("package").disabled = active.length === 0;
+  }
+  async function refresh() {
+    if (loading) return;
+    loading = true;
+    try {
+      const response = await fetch("/api/batch/overview", { cache: "no-store" });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error || ("HTTP " + response.status));
+      render(data);
+    } catch (error) {
+      toast("Overview failed: " + error.message, true);
+    } finally {
+      loading = false;
+    }
+  }
+  function scheduleRefresh() {
+    clearTimeout(refreshTimer);
+    refreshTimer = setTimeout(() => { refresh().finally(scheduleRefresh); }, 3000);
+  }
+  document.addEventListener("click", async (event) => {
+    const remove = event.target.closest("[data-remove]");
+    if (remove) {
+      event.stopPropagation();
+      const part = remove.getAttribute("data-remove");
+      const item = (overview && (overview.items || []).find((entry) => entry.partNumber === part)) || null;
+      showModal(part, item ? item.title : "", null);
+      return;
+    }
+    const restore = event.target.closest("[data-restore]");
+    if (restore) {
+      event.stopPropagation();
+      const part = restore.getAttribute("data-restore");
+      try {
+        await postJson("/api/batch/exclude", { partNumber: part, excluded: false });
+        toast("Restored " + part + ".");
+        await refresh();
+      } catch (error) {
+        toast("Restore failed: " + error.message, true);
+      }
+      return;
+    }
+    const head = event.target.closest("[data-toggle]");
+    if (head) {
+      const card = head.closest(".card");
+      if (!card) return;
+      const part = head.getAttribute("data-toggle");
+      card.classList.toggle("open");
+      if (card.classList.contains("open")) openCards.add(part);
+      else openCards.delete(part);
+    }
+  });
+  $("refresh").addEventListener("click", () => refresh());
+  $("package").addEventListener("click", () => {
+    if (!overview || !overview.items || !overview.items.some((item) => !item.excluded)) {
+      toast("No included items to package.", true);
+      return;
+    }
+    const session = overview.sessionId ? ("?session=" + encodeURIComponent(overview.sessionId)) : "";
+    window.location.href = "/api/batch/package.zip" + session;
+  });
+  $("modalCancel").addEventListener("click", closeModal);
+  $("modal").addEventListener("click", (event) => {
+    if (event.target === $("modal")) closeModal();
+  });
+  refresh().finally(scheduleRefresh);
+})();
+</script>
+</body>
+</html>
