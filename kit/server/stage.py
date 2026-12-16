@@ -191,6 +191,21 @@ SUBJECT_GUARD_SKIP_DEV = float(
 SUBJECT_GUARD_SKIP_SMALL_PCT = float(
     os.environ.get("PIPELINE_SUBJECT_GUARD_SKIP_SMALL_PCT", "0.05")
 )
+SUBJECT_GUARD_SKIP_BORDER_BAND = (
+    os.environ.get("PIPELINE_SUBJECT_GUARD_SKIP_BORDER_BAND", "1") != "0"
+)
+SUBJECT_GUARD_BORDER_BAND_SPAN = float(
+    os.environ.get("PIPELINE_SUBJECT_GUARD_BORDER_BAND_SPAN", "0.75")
+)
+SUBJECT_GUARD_BORDER_BAND_MAX_PCT = float(
+    os.environ.get("PIPELINE_SUBJECT_GUARD_BORDER_BAND_MAX_PCT", "0.25")
+)
+SUBJECT_GUARD_BORDER_BAND_DARK = float(
+    os.environ.get("PIPELINE_SUBJECT_GUARD_BORDER_BAND_DARK", "18")
+)
+SUBJECT_GUARD_BORDER_BAND_SAT = float(
+    os.environ.get("PIPELINE_SUBJECT_GUARD_BORDER_BAND_SAT", "55")
+)
 # The segmenter can mistake a small, isolated paper blemish (a dark ink blob, a
 # dust clump, a speck of debris) for a second product and keep it alive. If such
 # an island is small, compact, clearly darker than the paper and well separated
@@ -3417,6 +3432,25 @@ def _subject_keep_guard(image: np.ndarray, mask: np.ndarray | None):
             if y <= 1 or y + bh >= height - 1:
                 inward = max(inward, float(bh))
             if area >= border_min and inward >= depth_min:
+                if SUBJECT_GUARD_SKIP_BORDER_BAND:
+                    # A long, thin, dark neutral band along one frame border is a
+                    # table edge / cast-shadow strip, not a product missing from
+                    # the mask. Rescuing it freezes the band into the wash.
+                    span = max(bw, bh)
+                    thick = min(bw, bh)
+                    border_gray = np.median(
+                        np.concatenate(
+                            [gray[0, :], gray[-1, :], gray[:, 0], gray[:, -1]]
+                        )
+                    )
+                    gray_med = float(np.median(gray[extra]))
+                    if (
+                        span >= SUBJECT_GUARD_BORDER_BAND_SPAN * max(width, height)
+                        and thick <= SUBJECT_GUARD_BORDER_BAND_MAX_PCT * short
+                        and sat_med <= SUBJECT_GUARD_BORDER_BAND_SAT
+                        and gray_med <= float(border_gray) - SUBJECT_GUARD_BORDER_BAND_DARK
+                    ):
+                        continue
                 add[component] = 255
                 info["border"] += 1
             continue

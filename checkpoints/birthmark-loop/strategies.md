@@ -240,3 +240,8 @@ plus `p20_1629_0026` and `new_2026-12-14_0100` (the two guard-gate touched cases
 - Result: corpus_IMG_0047 modes now product_damage only; loop eedback-2026-12-16-calib3 label agreement 20/21 (95.2%).
 - Remaining known miss: 
 ew_2026-12-14_0007 subtle inner-rim jagged shadow.
+
+## S13 - Subject guard: skip long dark neutral border bands (KEEP)
+- Hypothesis: corpus_NMB16350__0001 kept the table edge because _subject_keep_guard rescued the wide dark neutral bottom band as a border subject component (raw mask bottom band 0 -> guard bottom band 83%).
+- Change: skip long thin dark neutral border components in _subject_keep_guard (span >=75% max dim, thickness <=25% short, sat<=55, >=18 gray darker than border). Env PIPELINE_SUBJECT_GUARD_SKIP_BORDER_BAND=1 default.
+- Result: NMB16350 prop 159.7 -> 0.0, clean_numeric pass; 37-case loop calib4 pass rate 81.1% -> 83.8%, no regressions in set. Evidence .ai/harness/birthmark/probe-2026-12-16-borderband, loop eedback-2026-12-16-calib4.

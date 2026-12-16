@@ -27,3 +27,4 @@ Known miss: `new_2026-12-14_0007` (`edge_shadow_artifact` too subtle for the tig
 - `new_2026-12-14_0007`: same jagged-shadow class as `_0002`/`_0004`; subtle inner-rim nubs should fail.
 - `corpus_IMG_0047`: removed top title is part of the product cover; `product_damage` confirmed as the primary mode.
 - `corpus_NMB16350__0001`: bottom table shadow/edge should be removed as background; `background_objects_remaining` confirmed.
+  - FIXED in stage S13 (`_subject_keep_guard` skips long dark neutral border bands): `NMB16350` now clean_numeric, prop 159.7 -> 0.0, 37-case set pass rate 81.1% -> 83.8%, no regressions in the 37-case set. Manifest label updated to `pass` for regression tracking.

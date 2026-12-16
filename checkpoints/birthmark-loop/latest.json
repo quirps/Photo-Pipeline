@@ -1,12 +1,12 @@
 {
-  "generated_at": "2026-12-16T16:21:45.436173+00:00",
-  "loop_id": "feedback-2026-12-16-calib3",
+  "generated_at": "2026-12-16T16:28:20.000876+00:00",
+  "loop_id": "feedback-2026-12-16-calib5",
   "status": "completed",
   "exit_reason": "completed",
   "iteration": 1,
   "completed": 37,
   "total": 37,
-  "elapsed_s": 116.1,
+  "elapsed_s": 119.1,
   "last_case": "wg_NMZ9085__0001",
   "frozen_modes": [],
   "mode_history": {
@@ -17,11 +17,6 @@
     },
     "visual_review": {
       "count": 2,
-      "paper_score_total": 0.0,
-      "stale_iterations": 0
-    },
-    "background_objects_remaining": {
-      "count": 5,
       "paper_score_total": 0.0,
       "stale_iterations": 0
     },
@@ -40,6 +35,11 @@
       "paper_score_total": 0.0,
       "stale_iterations": 0
     },
+    "background_objects_remaining": {
+      "count": 4,
+      "paper_score_total": 0.0,
+      "stale_iterations": 0
+    },
     "backdrop_patch": {
       "count": 5,
       "paper_score_total": 0.0,
@@ -52,15 +52,15 @@
     }
   },
   "guard": {},
-  "stage_hash": "283817a8e97e84c0",
+  "stage_hash": "90886128032cd06f",
   "model": "birefnet-general-lite",
   "baseline_summary": "C:\\Users\\Joe\\Documents\\Playground\\photo-pipeline\\.ai\\harness\\birthmark\\expanded-overnight-2026-12-15\\summary.json",
   "target_pass_rate": 0.95,
   "missing": [],
   "summary": {
-    "loop_id": "feedback-2026-12-16-calib3",
+    "loop_id": "feedback-2026-12-16-calib5",
     "iteration": 1,
-    "stage_hash": "283817a8e97e84c0",
+    "stage_hash": "90886128032cd06f",
     "model": "birefnet-general-lite",
     "dataset": "C:\\Users\\Joe\\Documents\\Playground\\photo-pipeline\\.ai\\harness\\birthmark\\sets\\feedback-2026-12-16",
     "count": 37,
@@ -71,8 +71,8 @@
     },
     "paper_score_total": 24.21,
     "paper_product_delta_total": 2.49,
-    "quality_pass": 30,
-    "pass_rate": 81.1,
+    "quality_pass": 31,
+    "pass_rate": 83.8,
     "target_pass_rate": 95.0,
     "failure_modes": {
       "closeup_review": {
@@ -82,9 +82,9 @@
         "action": "Human review of close-up result against comment."
       },
       "clean_numeric": {
-        "count": 8,
+        "count": 9,
         "paper_score_total": 6.78,
-        "product_delta_total": 0.67,
+        "product_delta_total": 0.92,
         "action": "No numeric failure; verify against saved comment if marked."
       },
       "visual_review": {
@@ -92,12 +92,6 @@
         "paper_score_total": 0.0,
         "product_delta_total": 0.19,
         "action": "No threshold failure matched; inspect image to confirm."
-      },
-      "background_objects_remaining": {
-        "count": 5,
-        "paper_score_total": 0.0,
-        "product_delta_total": 0.41,
-        "action": "Close-up/wash prop removal: detect and heal foreign objects while protecting product."
       },
       "product_damage": {
         "count": 5,
@@ -116,6 +110,12 @@
         "paper_score_total": 0.0,
         "product_delta_total": 0.05,
         "action": "Whole-hanger preservation policy; never partial wire/hook removal."
+      },
+      "background_objects_remaining": {
+        "count": 4,
+        "paper_score_total": 0.0,
+        "product_delta_total": 0.15,
+        "action": "Close-up/wash prop removal: detect and heal foreign objects while protecting product."
       },
       "backdrop_patch": {
         "count": 5,
@@ -151,7 +151,7 @@
       "`product_damage` (5 cases, paper score 17.43): Inspect mask/guard; protect product or feature regions and enforce product_delta gate.",
       "`closeup_review` (7 cases, paper score 0.00): Human review of close-up result against comment.",
       "`backdrop_patch` (5 cases, paper score 0.00): Inspect top cases; fix wash paper field/mask margin around dark/thin objects and shadows.",
-      "`background_objects_remaining` (5 cases, paper score 0.00): Close-up/wash prop removal: detect and heal foreign objects while protecting product.",
+      "`background_objects_remaining` (4 cases, paper score 0.00): Close-up/wash prop removal: detect and heal foreign objects while protecting product.",
       "`edge_shadow_artifact` (3 cases, paper score 0.00): Jagged dark shadow nubs remain along the product base edge; remove the edge shadow cleanly without biting the product.",
       "`closeup_washout` (2 cases, paper score 0.00): Cap or skip lightness on close-ups; preserve dark/textured fabric luminance.",
       "`visual_review` (2 cases, paper score 0.00): No threshold failure matched; inspect image to confirm.",
@@ -162,9 +162,9 @@
         "count": 14,
         "closed": 0,
         "paper_score_total": 17.43,
-        "product_delta_total": 0.81,
-        "outline_score_total": 25.0,
-        "prop_score_total": 191.54
+        "product_delta_total": 0.8,
+        "outline_score_total": 24.82,
+        "prop_score_total": 31.87
       },
       "debris_clutter": {
         "count": 2,
@@ -448,14 +448,14 @@
         "tag": "corpus_NMB16350__0001",
         "category": "unreviewed_batch",
         "score": 0.0,
-        "product_delta": 0.258,
+        "product_delta": 0.254,
         "status": "ok",
         "change": "unchanged",
         "closeup_guard": false,
         "marked": false,
         "comment": "",
         "failure_modes": [
-          "background_objects_remaining"
+          "clean_numeric"
         ]
       },
       {
@@ -768,19 +768,19 @@
         ]
       }
     ],
-    "timing_p50_s": 2.42,
-    "timing_p95_s": 3.36,
-    "timing_mean_s": 2.2,
-    "outline_score_total": 71.35,
-    "prop_score_total": 191.54,
-    "prop_cases": 3,
+    "timing_p50_s": 2.52,
+    "timing_p95_s": 3.44,
+    "timing_mean_s": 2.27,
+    "outline_score_total": 71.17,
+    "prop_score_total": 31.87,
+    "prop_cases": 2,
     "hanger_loss_cases": 0,
     "product_detail_loss_mean": 0.07,
     "closeup_product_spot_score_total": 1.28,
     "frozen_modes": [],
-    "elapsed_s": 116.0,
-    "results_jsonl": "C:\\Users\\Joe\\Documents\\Playground\\photo-pipeline\\.ai\\harness\\birthmark\\loop\\feedback-2026-12-16-calib3\\iter-01\\results.jsonl",
-    "images_dir": "C:\\Users\\Joe\\Documents\\Playground\\photo-pipeline\\.ai\\harness\\birthmark\\loop\\feedback-2026-12-16-calib3\\iter-01\\images"
+    "elapsed_s": 119.1,
+    "results_jsonl": "C:\\Users\\Joe\\Documents\\Playground\\photo-pipeline\\.ai\\harness\\birthmark\\loop\\feedback-2026-12-16-calib5\\iter-01\\results.jsonl",
+    "images_dir": "C:\\Users\\Joe\\Documents\\Playground\\photo-pipeline\\.ai\\harness\\birthmark\\loop\\feedback-2026-12-16-calib5\\iter-01\\images"
   },
   "directives": "# Directives for the gold evaluation loop\n\nThe loop reads this file and includes it in each checkpoint.\n\nCurrent direction:\n\n- Iterate on marked failures until the gold quality pass rate is >= 95%.\n- Priority order: product damage / removed features -> background objects remaining -> cookware/cables backdrop patches -> close-up washout -> hanger/outline.\n- Do not enable GPU, dynamic warming, or production default changes until the full gold guard passes.\n- Keep checkpoints updated after every iteration; missing images must never stall a run.\n\nAdd new priorities, constraints, or case-specific notes below this line.\n\n- Target sets stay small: the marked feedback cases plus a few controls, never\n  more than 50 tags; use fewer (5-15) when testing one specific failure mode.\n- Keep a variety of failure modes in the set; rotate strategy hypotheses every\n  iteration and log them in `strategies.md` (kept / rejected / evidence).\n- Never count a score win that deletes a product part the rembg mask missed;\n  check `product_delta_mean` blind spots visually on changed cases.\n- Run the full 441-case gold guard only when keeping a strategy, not per probe.\n\n## 2026-12-16 operator review calibration\n\n- Review the expanded-overnight report feedback in `operator-feedback-2026-12-16.md` before any new stage change.\n- Report preview orientation must respect EXIF (`ImageOps.exif_transpose`): rotated previews made real successes look like overlaid/stacked images.\n- Calibrate metrics against the labeled feedback set first (`sets/feedback-2026-12-16`, `operator_label` column) and report label agreement in every checkpoint.\n- Primary false-positive cleanup:\n  - close-ups: never raise erasure/product-damage on close-up guards; spot failures need real visible change.\n  - outline halo threshold >= 10; low-score (<10) outlines are not failures.\n  - props fail only when the scene actually changed (changed_pct_gt8 >= 2) and prop score is meaningful.\n  - do not count peeled horizontal neutral shadow strips as erased product parts.\n- Primary missed-failure cleanup:\n  - product damage: erased attached/cover/title/garment parts must fail as `product_damage` even with small area when strong edge/chroma; large erased foreground patches too.\n  - jagged dark shadow nubs along the product base edge are `edge_shadow_artifact` (bottom tight-band high-pass delta), not normal shadow.\n- Keep `product_damage` as the single operator-facing label for erased/missing product parts (legacy `product_erasure_mask_miss` detail may stay in metrics).\n- Next big test only after the labeled feedback set matches and the targeted loop has no unexplained regressions.\n\n## 2026-12-16 operator answers (autonomous loop)\n\n- `new_2026-12-14_0007` is the same jagged-shadow class as `_0002`/`_0004`; subtle inner-rim nubs should fail too. Treat as a known metric miss until contour/inner-rim detection captures it.\n- `corpus_IMG_0047`: the removed top title belongs to the product cover; `product_damage` is the correct primary mode (suppress consequence modes like `backdrop_patch` when border erasure is the cause).\n- `corpus_NMB16350__0001`: the bottom table shadow/edge is expected background removal; `background_objects_remaining` is correct and the stage should peel/remove that border band without eating the camera.",
   "checkpoint": "C:\\Users\\Joe\\Documents\\Playground\\photo-pipeline\\checkpoints\\birthmark-loop"

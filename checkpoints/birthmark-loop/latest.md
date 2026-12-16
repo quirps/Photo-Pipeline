@@ -1,10 +1,10 @@
-# Gold eval loop checkpoint - feedback-2026-12-16-calib3
+# Gold eval loop checkpoint - feedback-2026-12-16-calib5
 
-- **Generated:** 2026-12-16T16:21:45.436173+00:00
+- **Generated:** 2026-12-16T16:28:20.000876+00:00
 - **Status:** completed (completed)
 - **Iteration:** 1 | **Progress:** 37/37
-- **Elapsed:** 116.1s | **Last case:** `wg_NMZ9085__0001`
-- **Model:** birefnet-general-lite | **Stage hash:** `283817a8e97e84c0`
+- **Elapsed:** 119.1s | **Last case:** `wg_NMZ9085__0001`
+- **Model:** birefnet-general-lite | **Stage hash:** `90886128032cd06f`
 - **Baseline:** `C:\Users\Joe\Documents\Playground\photo-pipeline\.ai\harness\birthmark\expanded-overnight-2026-12-15\summary.json`
 - **Target pass rate:** 95%
 
@@ -57,19 +57,19 @@ Add new priorities, constraints, or case-specific notes below this line.
 
 - Count: 37 | ok: 37 | paper score total: 24.21 | product delta total: 2.49
 - Changes: unchanged=37
-- Pass rate: 81.1% (30 / 37 ok cases)
-- Timing: p50 2.42s | p95 3.36s | mean 2.2s | elapsed 116.0s
-- Strong evals: outline 71.35 | props 191.54 (3 cases) | hanger_loss 0 cases | detail_loss 0.07 | closeup_spot 1.28
+- Pass rate: 83.8% (31 / 37 ok cases)
+- Timing: p50 2.52s | p95 3.44s | mean 2.27s | elapsed 119.1s
+- Strong evals: outline 71.17 | props 31.87 (2 cases) | hanger_loss 0 cases | detail_loss 0.07 | closeup_spot 1.28
 
 ### Failure modes
 
 | Failure mode | Cases | Paper score | Product delta | Suggested action |
 |---|---:|---:|---:|---|
-| `clean_numeric` | 8 | 6.78 | 0.67 | No numeric failure; verify against saved comment if marked. |
+| `clean_numeric` | 9 | 6.78 | 0.92 | No numeric failure; verify against saved comment if marked. |
 | `closeup_review` | 7 | 0.00 | 0.00 | Human review of close-up result against comment. |
 | `backdrop_patch` | 5 | 0.00 | 0.45 | Inspect top cases; fix wash paper field/mask margin around dark/thin objects and shadows. |
-| `background_objects_remaining` | 5 | 0.00 | 0.41 | Close-up/wash prop removal: detect and heal foreign objects while protecting product. |
 | `product_damage` | 5 | 17.43 | 0.36 | Inspect mask/guard; protect product or feature regions and enforce product_delta gate. |
+| `background_objects_remaining` | 4 | 0.00 | 0.15 | Close-up/wash prop removal: detect and heal foreign objects while protecting product. |
 | `edge_shadow_artifact` | 3 | 0.00 | 0.32 | Jagged dark shadow nubs remain along the product base edge; remove the edge shadow cleanly without biting the product. |
 | `closeup_washout` | 2 | 0.00 | 0.04 | Cap or skip lightness on close-ups; preserve dark/textured fabric luminance. |
 | `visual_review` | 2 | 0.00 | 0.19 | No threshold failure matched; inspect image to confirm. |
@@ -85,7 +85,7 @@ Add new priorities, constraints, or case-specific notes below this line.
 - `product_damage` (5 cases, paper score 17.43): Inspect mask/guard; protect product or feature regions and enforce product_delta gate.
 - `closeup_review` (7 cases, paper score 0.00): Human review of close-up result against comment.
 - `backdrop_patch` (5 cases, paper score 0.00): Inspect top cases; fix wash paper field/mask margin around dark/thin objects and shadows.
-- `background_objects_remaining` (5 cases, paper score 0.00): Close-up/wash prop removal: detect and heal foreign objects while protecting product.
+- `background_objects_remaining` (4 cases, paper score 0.00): Close-up/wash prop removal: detect and heal foreign objects while protecting product.
 - `edge_shadow_artifact` (3 cases, paper score 0.00): Jagged dark shadow nubs remain along the product base edge; remove the edge shadow cleanly without biting the product.
 - `closeup_washout` (2 cases, paper score 0.00): Cap or skip lightness on close-ups; preserve dark/textured fabric luminance.
 - `visual_review` (2 cases, paper score 0.00): No threshold failure matched; inspect image to confirm.
@@ -107,7 +107,7 @@ Add new priorities, constraints, or case-specific notes below this line.
 - `debris_20261206T095830_1000002439` [ok/unchanged] modes=clean_numeric score=6.78 prod=0.049 - not sure what happend here
 - `debris_20261206T095830_1000002440` [ok/unchanged] modes=clean_numeric score=0.0 prod=0.033
 - `h50_NMB16398__0004` [ok/unchanged] modes=visual_review score=0.0 prod=0.191
-- `corpus_NMB16350__0001` [ok/unchanged] modes=background_objects_remaining score=0.0 prod=0.258
+- `corpus_NMB16350__0001` [ok/unchanged] modes=clean_numeric score=0.0 prod=0.254
 - `corpus_IMG_0037` [ok/unchanged] modes=product_damage score=0.0 prod=0.054
 - `new_2026-12-14_0004` [ok/unchanged] modes=edge_shadow_artifact score=0.0 prod=0.174
 - `new_2026-12-14_0002` [ok/unchanged] modes=edge_shadow_artifact score=0.0 prod=0.133
