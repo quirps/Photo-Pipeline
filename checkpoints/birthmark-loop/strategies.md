@@ -141,9 +141,12 @@ plus `p20_1629_0026` and `new_2026-12-14_0100` (the two guard-gate touched cases
   (`NRC25052` pair 2.6/2.65, `NRC25180` pair 4.34/4.38, `new_0001` 2.64,
   `new_0142` 5.5). Reverted the local-field code.
 
-### L2 - Deep-shadow abort only when core is large (KEPT)
+### L2 - Deep-shadow abort only when core is large (KEPT, committed b67d546)
 - `SHADOW_PEEL_DEEP_ABORT_FRAC` 0.02: 0041 deep core 0.72% frame (peel now
   runs, 27.66 -> 13.72); 0116 deep core 8.3% (still aborts, stays 0).
+- Full gold `gold-fix1l-2026-12-15`: total **74.81** (from 88.78), gate
+  **passed**, 0 regressions, 10 warnings. 36-loop `fix1j`: pass 80.6%, paper
+  37.54.
 
 ### L3 - `_paper_field` clamp only for confined seeds (REJECTED)
 - Gold gate `gold-fix1k-2026-12-15`: total 61.25 (best) but 3 new regressions
