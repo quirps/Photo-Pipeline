@@ -4158,10 +4158,18 @@ def admin_recover(
     return {"ok": True, "barcode": barcode, "requeued": requeued, "active": STORE.active()}
 
 
+def _latest_birthmark_report() -> Path:
+    reports_dir = BASE.parent / "reports"
+    candidates = [p for p in reports_dir.glob("birthmark-*") if p.is_dir()]
+    if not candidates:
+        return reports_dir / "birthmark-2026-12-14"
+    return max(candidates, key=lambda p: (p.name, p.stat().st_mtime))
+
+
 BIRTHMARK_REPORT = Path(
     os.environ.get(
         "PIPELINE_BIRTHMARK_REPORT",
-        BASE.parent / "reports" / "birthmark-2026-12-14",
+        str(_latest_birthmark_report()),
     )
 ).resolve()
 GOLD_FEEDBACK = Path(

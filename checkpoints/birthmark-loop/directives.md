@@ -18,3 +18,19 @@ Add new priorities, constraints, or case-specific notes below this line.
 - Never count a score win that deletes a product part the rembg mask missed;
   check `product_delta_mean` blind spots visually on changed cases.
 - Run the full 441-case gold guard only when keeping a strategy, not per probe.
+
+## 2026-12-16 operator review calibration
+
+- Review the expanded-overnight report feedback in `operator-feedback-2026-12-16.md` before any new stage change.
+- Report preview orientation must respect EXIF (`ImageOps.exif_transpose`): rotated previews made real successes look like overlaid/stacked images.
+- Calibrate metrics against the labeled feedback set first (`sets/feedback-2026-12-16`, `operator_label` column) and report label agreement in every checkpoint.
+- Primary false-positive cleanup:
+  - close-ups: never raise erasure/product-damage on close-up guards; spot failures need real visible change.
+  - outline halo threshold >= 10; low-score (<10) outlines are not failures.
+  - props fail only when the scene actually changed (changed_pct_gt8 >= 2) and prop score is meaningful.
+  - do not count peeled horizontal neutral shadow strips as erased product parts.
+- Primary missed-failure cleanup:
+  - product damage: erased attached/cover/title/garment parts must fail as `product_damage` even with small area when strong edge/chroma; large erased foreground patches too.
+  - jagged dark shadow nubs along the product base edge are `edge_shadow_artifact` (bottom tight-band high-pass delta), not normal shadow.
+- Keep `product_damage` as the single operator-facing label for erased/missing product parts (legacy `product_erasure_mask_miss` detail may stay in metrics).
+- Next big test only after the labeled feedback set matches and the targeted loop has no unexplained regressions.

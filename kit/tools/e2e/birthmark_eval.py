@@ -171,6 +171,19 @@ def _analyze(orig: np.ndarray, result: np.ndarray, mask: np.ndarray) -> dict:
     candidate = cv2.morphologyEx(candidate, cv2.MORPH_OPEN, _ellipse(3))
     candidate = cv2.morphologyEx(candidate, cv2.MORPH_CLOSE, _ellipse(5))
 
+    # Visible edit support: how much of the frame actually changed. Used to
+    # suppress metric-only failures on frames that are effectively unchanged.
+    diff_gray_all = cv2.cvtColor(cv2.absdiff(orig, result), cv2.COLOR_BGR2GRAY)
+    changed_pct_gt8 = float((diff_gray_all > 8).mean() * 100.0)
+    changed_pct_gt30 = float((diff_gray_all > 30).mean() * 100.0)
+    changed_pct_gt60 = float((diff_gray_all > 60).mean() * 100.0)
+
+    hsv_r_early = cv2.cvtColor(result, cv2.COLOR_BGR2HSV)
+    gray_r_u8 = cv2.cvtColor(result, cv2.COLOR_BGR2GRAY)
+    gx_early = cv2.Sobel(gray_r_u8, cv2.CV_32F, 1, 0, ksize=3)
+    gy_early = cv2.Sobel(gray_r_u8, cv2.CV_32F, 0, 1, ksize=3)
+    grad_r_early = cv2.magnitude(gx_early, gy_early)
+
     count, labels, stats, _ = cv2.connectedComponentsWithStats(candidate, 8)
     # Change map relative to the ORIGINAL, with its own quadratic field removed.
     # A "birth mark" is a localized blob that the stage INTRODUCED: it deviates
@@ -184,6 +197,8 @@ def _analyze(orig: np.ndarray, result: np.ndarray, mask: np.ndarray) -> dict:
 
     blobs = []
     new_blobs = []
+    mark_blobs: list[dict] = []
+    shadow_blobs: list[dict] = []
     ring_kernel = _ellipse(max(9, int(short * 0.035)) | 1)
     for index in range(1, count):
         area = int(stats[index, cv2.CC_STAT_AREA])
@@ -207,19 +222,39 @@ def _analyze(orig: np.ndarray, result: np.ndarray, mask: np.ndarray) -> dict:
         inside_d = float(np.median(delta_res[component]))
         ring_d = float(np.median(delta_res[ring]))
         introduced_l = abs(inside_d - ring_d)
+        comp_delta_mean = float(np.mean(np.abs(delta_L[component])))
         x, y, w, h = (
             int(stats[index, cv2.CC_STAT_LEFT]),
             int(stats[index, cv2.CC_STAT_TOP]),
             int(stats[index, cv2.CC_STAT_WIDTH]),
             int(stats[index, cv2.CC_STAT_HEIGHT]),
         )
+        if x <= border or y <= border or x + w >= width - border or y + h >= height - border:
+            continue
         weight = (area / frame) * (contrast_l / 5.0 + contrast_c / 5.0)
-        introduced = bool(introduced_l >= 1.2)
+        introduced = bool(introduced_l >= 1.2 and comp_delta_mean >= 2.0)
+        comp_grad = float(np.median(grad_r_early[component]))
+        comp_sat = float(np.median(hsv_r_early[..., 1][component]))
+        comp_chroma = float(np.median(resid_ab[component]))
+        # Smooth neutral darker-than-ring patch = cast-shadow / shadow-peel
+        # remnant; compact, textured, coloured, or very high contrast = mark.
+        shadow_like = bool(
+            contrast_c < 14.0
+            and comp_chroma < 14.0
+            and comp_sat < 60.0
+            and comp_grad < 28.0
+            and contrast_l <= 40.0
+        )
         blob = {
             "area_pct": round(area_pct, 3),
             "contrast_L": round(contrast_l, 2),
             "contrast_chroma": round(contrast_c, 2),
             "introduced_L": round(introduced_l, 2),
+            "component_delta_L": round(comp_delta_mean, 2),
+            "texture": round(comp_grad, 2),
+            "sat": round(comp_sat, 1),
+            "shadow_like": shadow_like,
+            "kind": "shadow" if shadow_like else "mark",
             "synthetic": introduced,
             "weight": round(float(weight), 4),
             "box": [round(x / width, 3), round(y / height, 3),
@@ -228,10 +263,18 @@ def _analyze(orig: np.ndarray, result: np.ndarray, mask: np.ndarray) -> dict:
         blobs.append(blob)
         if introduced:
             new_blobs.append(blob)
+            if shadow_like:
+                shadow_blobs.append(blob)
+            else:
+                mark_blobs.append(blob)
     blobs.sort(key=lambda b: b["weight"], reverse=True)
     new_blobs.sort(key=lambda b: b["weight"], reverse=True)
+    mark_blobs.sort(key=lambda b: b["weight"], reverse=True)
+    shadow_blobs.sort(key=lambda b: b["weight"], reverse=True)
     blob_score = float(sum(b["weight"] for b in blobs)) * 100.0
     birthmark_score = float(sum(b["weight"] for b in new_blobs)) * 100.0
+    mark_score = float(sum(b["weight"] for b in mark_blobs)) * 100.0
+    shadow_score = float(sum(b["weight"] for b in shadow_blobs)) * 100.0
 
     # Small high-frequency leftovers (dust, lint, specks) on the open paper.
     gray = cv2.cvtColor(result, cv2.COLOR_BGR2GRAY)
@@ -260,7 +303,7 @@ def _analyze(orig: np.ndarray, result: np.ndarray, mask: np.ndarray) -> dict:
     eroded = cv2.erode(mask, _ellipse(max(3, int(short * 0.006))))
     if not eroded.any():
         eroded = mask
-    diff = cv2.cvtColor(cv2.absdiff(orig, result), cv2.COLOR_BGR2GRAY)
+    diff = diff_gray_all
     inside = diff[eroded > 0]
     product_delta_mean = float(inside.mean()) if inside.size else 0.0
     product_changed_pct = float((inside > 10).mean() * 100.0) if inside.size else 0.0
@@ -315,12 +358,21 @@ def _analyze(orig: np.ndarray, result: np.ndarray, mask: np.ndarray) -> dict:
     # Grey outline/halo around the product: an INTRODUCED dark neutral ring
     # just outside the mask (band darker than the outer paper ring in the
     # result, but not already dark the same way in the original).
-    hsv_r = cv2.cvtColor(result, cv2.COLOR_BGR2HSV)
+    hsv_r = hsv_r_early
     sat_r = hsv_r[..., 1]
     sat_o = hsv_o[..., 1]
     outline_score = 0.0
     outline_pct = 0.0
     outline_pixels = 0
+    outline_dark_pixels = 0
+    outline_area_pct = 0.0
+    outline_strength = 0.0
+    outline_band_width_px = 0
+    outline_introduced_pct = 0.0
+    outline_band_grad = 0.0
+    outline_band_sat = 0.0
+    outline_quadrants = 0
+    outline_kind = "none"
     paper_like_bg = float(eval_bg.mean()) >= 0.05
     if mask.any() and paper_like_bg:
         r_inner = max(2, int(short * 0.003))
@@ -339,6 +391,7 @@ def _analyze(orig: np.ndarray, result: np.ndarray, mask: np.ndarray) -> dict:
             arr[:, -border:] = False
         if band.any() and ref_ring.any():
             outline_pixels = int(band.sum())
+            outline_band_width_px = int(max(r_outer - r_inner, 0))
             ref_r = float(np.median(resid_L[ref_ring]))
             ref_o = float(np.median(gray_o[ref_ring]))
             band_r = resid_L[band]
@@ -346,11 +399,34 @@ def _analyze(orig: np.ndarray, result: np.ndarray, mask: np.ndarray) -> dict:
             dark_o = (gray_o[band] < ref_o - 5.0) & (sat_o[band] < 75)
             introduced = dark_r & (~dark_o)
             outline_pct = float(introduced.mean() * 100.0)
+            outline_introduced_pct = outline_pct
+            outline_dark_pixels = int(introduced.sum())
+            outline_area_pct = round(outline_dark_pixels / frame * 100.0, 3)
             if introduced.any():
                 strength = float(np.median(np.clip(ref_r - band_r[introduced], 0.0, 30.0)))
                 orig_strength = float(np.median(np.clip(ref_o - gray_of[band][introduced], 0.0, 30.0)))
                 gain = max(0.0, strength - max(0.0, orig_strength))
+                outline_strength = round(gain, 2)
                 outline_score = outline_pct * min(1.0, gain / 10.0)
+                outline_band_grad = float(np.median(grad_r_early[band][introduced]))
+                outline_band_sat = float(np.median(sat_r[band][introduced]))
+                ys_b, xs_b = np.nonzero(band)
+                ys_i = ys_b[introduced]
+                xs_i = xs_b[introduced]
+                ys_m, xs_m = np.nonzero(mask)
+                if xs_i.size and xs_m.size:
+                    midx = 0.5 * (float(xs_m.min()) + float(xs_m.max()))
+                    midy = 0.5 * (float(ys_m.min()) + float(ys_m.max()))
+                    left = xs_i < midx
+                    top = ys_i < midy
+                    total_i = max(1, int(xs_i.size))
+                    quads = [
+                        int(np.sum((~left) & (~top))),
+                        int(np.sum((~left) & top)),
+                        int(np.sum(left & (~top))),
+                        int(np.sum(left & top)),
+                    ]
+                    outline_quadrants = sum(1 for q in quads if q / total_i >= 0.10)
 
     # Foreign objects / props still visible on the backdrop: distinct
     # high-contrast or textured components (unlike smooth birth-mark blobs).
@@ -358,6 +434,14 @@ def _analyze(orig: np.ndarray, result: np.ndarray, mask: np.ndarray) -> dict:
     prop_area_pct = 0.0
     prop_score = 0.0
     props = []
+    attached_prop_count = 0
+    attached_prop_area_pct = 0.0
+    attached_props: list[dict] = []
+    near_mask = (
+        cv2.dilate(mask, _ellipse(max(5, int(short * 0.025) | 1))) > 0
+        if mask.any()
+        else np.zeros((height, width), bool)
+    )
     if paper_like_bg:
         grad_r = cv2.Sobel(gray_r, cv2.CV_32F, 1, 0, ksize=3)
         gy_r = cv2.Sobel(gray_r, cv2.CV_32F, 0, 1, ksize=3)
@@ -387,35 +471,47 @@ def _analyze(orig: np.ndarray, result: np.ndarray, mask: np.ndarray) -> dict:
             # Object-like: sharp/textured or clearly coloured, not a soft shadow.
             if g90 < 22.0 and c_med < 12.0 and s_med < 75:
                 continue
-            contrast = abs(l_med) / 5.0 + c_med / 5.0
-            weight = (area_pct / 100.0) * (contrast + g90 / 60.0)
-            prop_count += 1
-            prop_area_pct += area_pct
-            prop_score += weight
             x, y, w, h = (
                 int(stats_p[index, cv2.CC_STAT_LEFT]),
                 int(stats_p[index, cv2.CC_STAT_TOP]),
                 int(stats_p[index, cv2.CC_STAT_WIDTH]),
                 int(stats_p[index, cv2.CC_STAT_HEIGHT]),
             )
-            props.append(
-                {
-                    "area_pct": round(area_pct, 3),
-                    "resid_L": round(l_med, 2),
-                    "chroma": round(c_med, 2),
-                    "sat": round(s_med, 1),
-                    "edge90": round(g90, 1),
-                    "box": [round(x / width, 3), round(y / height, 3),
-                            round(w / width, 3), round(h / height, 3)],
-                }
-            )
+            item = {
+                "area_pct": round(area_pct, 3),
+                "resid_L": round(l_med, 2),
+                "chroma": round(c_med, 2),
+                "sat": round(s_med, 1),
+                "edge90": round(g90, 1),
+                "box": [round(x / width, 3), round(y / height, 3),
+                        round(w / width, 3), round(h / height, 3)],
+            }
+            if (comp & near_mask).any():
+                # Region hugs or overlaps the product silhouette: usually a
+                # product part the mask missed (or an attached shadow), not an
+                # isolated foreign object left on the backdrop.
+                attached_prop_count += 1
+                attached_prop_area_pct += area_pct
+                attached_props.append(item)
+                continue
+            contrast = abs(l_med) / 5.0 + c_med / 5.0
+            weight = (area_pct / 100.0) * (contrast + g90 / 60.0)
+            prop_count += 1
+            prop_area_pct += area_pct
+            prop_score += weight
+            props.append(item)
         props.sort(key=lambda p: p["area_pct"] * (abs(p["resid_L"]) + p["chroma"]), reverse=True)
+        attached_props.sort(key=lambda p: p["area_pct"] * (abs(p["resid_L"]) + p["chroma"]), reverse=True)
         prop_score = prop_score * 100.0
 
-    # Dark thin elongated structures (hangers, hooks, rails) in the original
-    # that got lightened in the result -> partial hanger removal detector.
-    hanger_loss_pct = 0.0
+    # Hangers: detect thin elongated structures in the top zone (plastic/wood
+    # bar, metal clips, hook) OUTSIDE the product mask so garment shadows do not
+    # count. Policy accepts whole hanger kept OR fully removed; partial fails.
     hanger_pixels = 0
+    hanger_loss_pct = 0.0
+    hanger_retained_pct = 100.0
+    hanger_state = "none"
+    hanger_band_pct = 0.0
     k_h = max(9, int(short * 0.03)) | 1
     blackhat_o = cv2.morphologyEx(gray_o, cv2.MORPH_BLACKHAT, _ellipse(k_h))
     thin_raw = (
@@ -424,6 +520,7 @@ def _analyze(orig: np.ndarray, result: np.ndarray, mask: np.ndarray) -> dict:
         & (hsv_o[..., 1] < 60)
     ).astype(np.uint8) * 255
     thin_raw = cv2.morphologyEx(thin_raw, cv2.MORPH_OPEN, _ellipse(3))
+    thin_raw[int(height * 0.28):, :] = 0
     n_h, lab_h, st_h, _ = cv2.connectedComponentsWithStats(thin_raw, 8)
     thin_keep = np.zeros_like(thin_raw)
     for i in range(1, n_h):
@@ -434,13 +531,224 @@ def _analyze(orig: np.ndarray, result: np.ndarray, mask: np.ndarray) -> dict:
         h_h = int(st_h[i, cv2.CC_STAT_HEIGHT])
         span = max(w_h, h_h)
         fill = area_h / max(1, w_h * h_h)
-        if span < short * 0.12 or fill > 0.45:
+        if span < short * 0.10 or fill > 1.01:
+            continue
+        if w_h < h_h * 2.8:
             continue
         thin_keep[lab_h == i] = 255
+    if thin_keep.any() and mask.any():
+        # Only hanger parts visible outside the garment/product mask.
+        outside_mask = cv2.dilate(mask, _ellipse(max(3, int(short * 0.003) | 1))) == 0
+        thin_keep = (thin_keep > 0) & outside_mask
+        thin_keep = thin_keep.astype(np.uint8) * 255
     if thin_keep.any():
         hanger_pixels = int((thin_keep > 0).sum())
         lifted = (gray_r - gray_of) > 18.0
         hanger_loss_pct = float((lifted & (thin_keep > 0)).sum() / hanger_pixels * 100.0)
+        hanger_retained_pct = 100.0 - hanger_loss_pct
+        if hanger_loss_pct <= 15.0:
+            hanger_state = "kept"
+        elif hanger_loss_pct >= 90.0:
+            hanger_state = "removed"
+        else:
+            hanger_state = "partial"
+        ys_h, xs_h = np.nonzero(thin_keep > 0)
+        if xs_h.size:
+            hanger_band_pct = round(
+                float((ys_h.max() - ys_h.min() + 1) / height * 100.0), 1
+            )
+
+    # Attached-object erasure: product parts the mask missed (cords, tags,
+    # hanger pieces) that got washed to paper. Only coherent original
+    # object-like components outside the mask but adjacent to it count; smooth
+    # neutral cast shadows and isolated background props are excluded.
+    erased_attached_count = 0
+    erased_attached_pct = 0.0
+    erased_attached_score = 0.0
+    erased_attached: list[dict] = []
+    if mask.any():
+        lab_o = cv2.cvtColor(orig, cv2.COLOR_BGR2LAB).astype(np.float32)
+        Lo, Ao, Bo = lab_o[..., 0], lab_o[..., 1], lab_o[..., 2]
+        fo_L = _quadratic_field(Lo, eval_bg, (height, width))
+        fo_A = _quadratic_field(Ao, eval_bg, (height, width))
+        fo_B = _quadratic_field(Bo, eval_bg, (height, width))
+        ro_L = Lo - fo_L
+        ro_ab = np.sqrt((Ao - fo_A) ** 2 + (Bo - fo_B) ** 2)
+        attach_band = (
+            cv2.dilate(mask, _ellipse(max(5, int(short * 0.055) | 1))) > 0
+        ) & (cv2.dilate(mask, _ellipse(max(3, int(short * 0.006) | 1))) == 0)
+        object_like = (
+            outside_mask if "outside_mask" in locals() else mask == 0
+        ) & (
+            (hsv_o[..., 1] > 35)
+            | (ro_ab > 10.0)
+            | (grad_o > 18.0)
+            | (gray_o < 100)
+        )
+        erased_candidate = (
+            attach_band
+            & object_like
+            & (diff_gray_all > 12)
+            & (
+                (np.abs(resid_L) < 4.0)
+                | (np.abs(resid_L) < 0.35 * np.abs(ro_L))
+            )
+        ).astype(np.uint8) * 255
+        erased_candidate = cv2.morphologyEx(
+            erased_candidate, cv2.MORPH_OPEN, _ellipse(3)
+        )
+        erased_candidate = cv2.morphologyEx(
+            erased_candidate, cv2.MORPH_CLOSE, _ellipse(5)
+        )
+        n_e, lab_e, st_e, _ = cv2.connectedComponentsWithStats(erased_candidate, 8)
+        for index in range(1, n_e):
+            area_e = int(st_e[index, cv2.CC_STAT_AREA])
+            area_pct_e = area_e / frame * 100.0
+            if area_pct_e < 0.04 or area_pct_e > 25.0:
+                continue
+            comp_e = lab_e == index
+            l_med_e = float(np.median(ro_L[comp_e]))
+            c_med_e = float(np.median(ro_ab[comp_e]))
+            g90_e = float(np.percentile(grad_o[comp_e], 90)) if comp_e.any() else 0.0
+            # Exclude soft/neutral shadow folds even if they touched the band.
+            sat_max_e = float(hsv_o[..., 1][comp_e].max())
+            sat90_e = float(np.percentile(hsv_o[..., 1][comp_e], 90))
+            if g90_e < 30.0 and c_med_e < 12.0 and sat_max_e < 45.0:
+                continue
+            x, y, w, h = (
+                int(st_e[index, cv2.CC_STAT_LEFT]),
+                int(st_e[index, cv2.CC_STAT_TOP]),
+                int(st_e[index, cv2.CC_STAT_WIDTH]),
+                int(st_e[index, cv2.CC_STAT_HEIGHT]),
+            )
+            aspect_e = w / max(1, h)
+            # A wide, neutral strip along the bottom is a peeled cast shadow,
+            # not an attached product part that got erased.
+            if aspect_e >= 4.5 and (y / height) >= 0.60 and sat90_e <= 55.0 and c_med_e < 9.0:
+                continue
+            contrast_e = abs(l_med_e) / 6.0 + c_med_e / 6.0 + g90_e / 60.0
+            weight_e = (area_pct_e / 100.0) * contrast_e
+            erased_attached_count += 1
+            erased_attached_pct += area_pct_e
+            erased_attached_score += weight_e
+            erased_attached.append(
+                {
+                    "area_pct": round(area_pct_e, 3),
+                    "orig_resid_L": round(l_med_e, 2),
+                    "chroma": round(c_med_e, 2),
+                    "edge90": round(g90_e, 1),
+                    "box": [round(x / width, 3), round(y / height, 3),
+                            round(w / width, 3), round(h / height, 3)],
+                }
+            )
+        erased_attached.sort(key=lambda e: e["area_pct"], reverse=True)
+        erased_attached_score = erased_attached_score * 100.0
+
+    edge_shadow_delta = 0.0
+    edge_shadow_band_px = 0
+    if mask.any() and paper_like_bg:
+        hp_r_edge = np.abs(
+            gray_r - cv2.GaussianBlur(gray_r, (0, 0), 1.2)
+        )
+        hp_o_edge = np.abs(
+            gray_of - cv2.GaussianBlur(gray_of, (0, 0), 1.2)
+        )
+        mb = mask > 0
+        cols = mb.any(axis=0)
+        bottom_idx = np.where(
+            cols, height - 1 - np.argmax(mb[::-1, :], axis=0), -1
+        )
+        k_edge = max(4, int(short * 0.006))
+        yy = np.arange(height)[:, None]
+        tight = (
+            (yy > bottom_idx[None, :])
+            & (yy <= bottom_idx[None, :] + k_edge)
+            & (bottom_idx[None, :] >= 0)
+            & (bottom_idx[None, :] < height - 6)
+        )
+        edge_shadow_band_px = int(tight.sum())
+        if edge_shadow_band_px:
+            edge_shadow_delta = round(
+                float(hp_r_edge[tight].mean() - hp_o_edge[tight].mean()), 3
+            )
+
+    erased_border_pct = 0.0
+    erased_border_count = 0
+    erased_border: list[dict] = []
+    if mask.any():
+        paper_result = (
+            (np.abs(resid_L) < 9.0)
+            & (hsv_r_early[..., 1] < 45)
+            & (resid_ab < 12.0)
+        )
+        orig_content = (
+            (hsv_o[..., 1] > 45)
+            | (ro_ab > 12.0)
+            | (gray_of < 115)
+            | (grad_o > 22.0)
+        )
+        border_cand = (
+            (diff_gray_all > 18.0) & paper_result & orig_content
+        ).astype(np.uint8) * 255
+        border_cand = cv2.morphologyEx(
+            border_cand, cv2.MORPH_OPEN, _ellipse(3)
+        )
+        border_cand = cv2.morphologyEx(
+            border_cand, cv2.MORPH_CLOSE, _ellipse(7)
+        )
+        n_b, lab_b, st_b, _ = cv2.connectedComponentsWithStats(border_cand, 8)
+        margin_x = max(2, int(width * 0.015))
+        margin_y = max(2, int(height * 0.015))
+        for index in range(1, n_b):
+            area_b = int(st_b[index, cv2.CC_STAT_AREA])
+            area_pct_b = area_b / frame * 100.0
+            if area_pct_b < 0.05 or area_pct_b > 30.0:
+                continue
+            x, y, w, h = (
+                int(st_b[index, cv2.CC_STAT_LEFT]),
+                int(st_b[index, cv2.CC_STAT_TOP]),
+                int(st_b[index, cv2.CC_STAT_WIDTH]),
+                int(st_b[index, cv2.CC_STAT_HEIGHT]),
+            )
+            touches = (
+                x <= margin_x
+                or y <= margin_y
+                or x + w >= width - margin_x
+                or y + h >= height - margin_y
+            )
+            if not touches:
+                continue
+            comp_b = lab_b == index
+            g50_b = float(np.median(grad_o[comp_b]))
+            g90_b = float(np.percentile(grad_o[comp_b], 90))
+            sat90_b = float(np.percentile(hsv_o[..., 1][comp_b], 90))
+            chr90_b = float(np.percentile(ro_ab[comp_b], 90))
+            # Smooth colour fields (a printed zip edge etc.) are not erased
+            # text/foreground content; require sharp edges or strong high-end
+            # chroma plus some edge structure.
+            if g90_b < 120.0 or chr90_b > 12.0:
+                continue
+            aspect_b = w / max(1, h)
+            if (
+                aspect_b >= 4.5
+                and (y / height) >= 0.60
+                and sat90_b <= 55.0
+                and chr90_b < 9.0
+            ):
+                continue
+            erased_border_count += 1
+            erased_border_pct += area_pct_b
+            erased_border.append(
+                {
+                    "area_pct": round(area_pct_b, 3),
+                    "edge90": round(g90_b, 1),
+                    "sat90": round(sat90_b, 1),
+                    "chroma90": round(chr90_b, 1),
+                    "box": [round(x / width, 3), round(y / height, 3),
+                            round(w / width, 3), round(h / height, 3)],
+                }
+            )
+        erased_border.sort(key=lambda e: e["area_pct"], reverse=True)
 
     residual_p90 = (
         float(np.percentile(np.abs(resid_L[eval_bg] - centre), 90))
@@ -452,6 +760,17 @@ def _analyze(orig: np.ndarray, result: np.ndarray, mask: np.ndarray) -> dict:
         "birthmark_area_pct": round(sum(b["area_pct"] for b in new_blobs), 3),
         "birthmark_score": round(birthmark_score, 2),
         "birthmarks": new_blobs[:5],
+        "mark_count": len(mark_blobs),
+        "mark_area_pct": round(sum(b["area_pct"] for b in mark_blobs), 3),
+        "mark_score": round(mark_score, 2),
+        "mark_blobs": mark_blobs[:5],
+        "shadow_count": len(shadow_blobs),
+        "shadow_area_pct": round(sum(b["area_pct"] for b in shadow_blobs), 3),
+        "shadow_score": round(shadow_score, 2),
+        "shadow_blobs": shadow_blobs[:5],
+        "changed_pct_gt8": round(changed_pct_gt8, 3),
+        "changed_pct_gt30": round(changed_pct_gt30, 3),
+        "changed_pct_gt60": round(changed_pct_gt60, 3),
         "blob_count": len(blobs),
         "blob_area_pct": round(sum(b["area_pct"] for b in blobs), 3),
         "blob_score": round(blob_score, 2),
@@ -468,12 +787,44 @@ def _analyze(orig: np.ndarray, result: np.ndarray, mask: np.ndarray) -> dict:
         "outline_score": round(outline_score, 2),
         "outline_pct": round(outline_pct, 2),
         "outline_pixels": outline_pixels,
+        "outline_dark_pixels": outline_dark_pixels,
+        "outline_area_pct": outline_area_pct,
+        "outline_strength": outline_strength,
+        "outline_band_width_px": outline_band_width_px,
+        "outline_band_grad": round(outline_band_grad, 2),
+        "outline_band_sat": round(outline_band_sat, 1),
+        "outline_quadrants": int(outline_quadrants),
+        "outline_kind": (
+            "none"
+            if outline_score <= 0.0
+            else (
+                "halo"
+                if outline_quadrants >= 3
+                and (outline_band_grad >= 12.0 or outline_band_sat >= 45.0)
+                else "shadow_edge"
+            )
+        ),
         "prop_count": prop_count,
         "prop_area_pct": round(prop_area_pct, 3),
         "prop_score": round(prop_score, 2),
         "props": props[:5],
+        "attached_prop_count": attached_prop_count,
+        "attached_prop_area_pct": round(attached_prop_area_pct, 3),
+        "attached_props": attached_props[:5],
         "hanger_pixels": hanger_pixels,
         "hanger_loss_pct": round(hanger_loss_pct, 2),
+        "hanger_retained_pct": round(hanger_retained_pct, 2),
+        "hanger_state": hanger_state,
+        "hanger_band_pct": hanger_band_pct,
+        "erased_attached_count": erased_attached_count,
+        "erased_attached_pct": round(erased_attached_pct, 3),
+        "erased_attached_score": round(erased_attached_score, 2),
+        "erased_attached": erased_attached[:5],
+        "erased_border_count": erased_border_count,
+        "erased_border_pct": round(erased_border_pct, 3),
+        "erased_border": erased_border[:5],
+        "edge_shadow_delta": edge_shadow_delta,
+        "edge_shadow_band_px": edge_shadow_band_px,
         "bg_noise_sigma": round(mad_sigma, 2),
         "bg_residual_p90": round(residual_p90, 2),
         "bg_eval_fraction": round(float(eval_bg.mean()), 4),
@@ -570,8 +921,11 @@ def _eval_case(job: dict) -> dict:
         "bucket": job.get("bucket", ""),
         "category": job.get("category", ""),
         "expected_mode": job.get("expected_mode", ""),
+        "operator_label": job.get("operator_label", ""),
+        "operator_note": job.get("operator_note", ""),
         "glass": glass,
         "closeup_guard": closeup_guard,
+        "hanger_present": bool(job.get("hanger_present")),
         "requested_mode": requested,
         "actual_mode": actual,
         "fallback": bool(fallback),
@@ -667,6 +1021,9 @@ def _discover_dataset(
                             "category": row.get("category") or "",
                             "expected_mode": row.get("expected_mode") or "",
                             "review_state": row.get("review_state") or "",
+                            "operator_label": row.get("operator_label") or "",
+                            "operator_note": row.get("operator_note") or "",
+                            "hanger_present": (row.get("hanger_present") or "").strip().lower() in ("yes", "true", "1"),
                         }
                         out.append((row.get("id") or image_path.stem, image_path, glass, meta))
             return out
@@ -735,6 +1092,9 @@ def main() -> int:
                 "bucket": meta.get("bucket", ""),
                 "category": meta.get("category", ""),
                 "expected_mode": meta.get("expected_mode", ""),
+                "operator_label": meta.get("operator_label", ""),
+                "operator_note": meta.get("operator_note", ""),
+                "hanger_present": bool(meta.get("hanger_present")),
             }
         )
     try:
@@ -805,6 +1165,9 @@ def main() -> int:
                 "paper_birthmark_cases": sum(1 for r in papers if r["birthmark_count"] > 0),
                 "paper_birthmark_score_total": round(sum(r["birthmark_score"] for r in papers), 2),
                 "paper_birthmark_score_mean": round(sum(r["birthmark_score"] for r in papers) / n, 2),
+                "paper_mark_score_total": round(sum(float(r.get("mark_score") or 0.0) for r in papers), 2),
+                "paper_shadow_score_total": round(sum(float(r.get("shadow_score") or 0.0) for r in papers), 2),
+                "erased_attached_cases": sum(1 for r in recs if float(r.get("erased_attached_pct") or 0.0) > 0.04),
                 "paper_outline_score_total": round(sum(float(r.get("outline_score") or 0.0) for r in papers), 2),
                 "paper_prop_score_total": round(sum(float(r.get("prop_score") or 0.0) for r in papers), 2),
                 "paper_prop_cases": sum(1 for r in papers if int(r.get("prop_count") or 0) > 0),
@@ -815,6 +1178,16 @@ def main() -> int:
                 "elapsed_s": round(sum(float(r.get("elapsed_s") or 0.0) for r in recs), 1),
             }
         return out
+
+    def _phantom(rec: dict) -> bool:
+        changed = float(rec.get("changed_pct_gt8") or 0.0)
+        if changed >= 0.15:
+            return False
+        return bool(
+            float(rec.get("birthmark_score") or 0.0) > 0.5
+            or float(rec.get("outline_score") or 0.0) >= 5.0
+            or float(rec.get("prop_score") or 0.0) >= 10.0
+        )
 
     summary = {
         "dataset": args.dataset,
@@ -843,6 +1216,17 @@ def main() -> int:
         "closeup_product_lift_mean": round(sum(float(r.get("product_lift_mean") or 0.0) for r in closeup_records) / max(1, len(closeup_records)), 3),
         "closeup_product_spot_score_total": round(sum(float(r.get("product_spot_score") or 0.0) for r in closeup_records), 2),
         "hanger_loss_cases": sum(1 for r in records if float(r.get("hanger_loss_pct") or 0.0) >= 5.0),
+        "hanger_partial_cases": sum(1 for r in records if r.get("hanger_state") == "partial"),
+        "hanger_kept_cases": sum(1 for r in records if r.get("hanger_state") == "kept"),
+        "hanger_removed_cases": sum(1 for r in records if r.get("hanger_state") == "removed"),
+        "paper_mark_score_total": round(sum(float(r.get("mark_score") or 0.0) for r in paper_records), 2),
+        "paper_mark_cases": sum(1 for r in paper_records if int(r.get("mark_count") or 0) > 0),
+        "paper_shadow_score_total": round(sum(float(r.get("shadow_score") or 0.0) for r in paper_records), 2),
+        "paper_shadow_cases": sum(1 for r in paper_records if int(r.get("shadow_count") or 0) > 0),
+        "erased_attached_cases": sum(1 for r in records if float(r.get("erased_attached_pct") or 0.0) > 0.04),
+        "erased_attached_pct_mean": round(sum(float(r.get("erased_attached_pct") or 0.0) for r in records) / n, 3),
+        "erased_attached_score_total": round(sum(float(r.get("erased_attached_score") or 0.0) for r in records), 2),
+        "phantom_metric_cases": sum(1 for r in records if _phantom(r)),
         "birthmark_cases": sum(1 for r in records if r["birthmark_count"] > 0),
         "birthmark_count_mean": round(sum(r["birthmark_count"] for r in records) / n, 2),
         "birthmark_area_pct_mean": round(sum(r["birthmark_area_pct"] for r in records) / n, 3),

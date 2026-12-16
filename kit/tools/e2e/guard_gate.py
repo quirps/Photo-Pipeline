@@ -135,6 +135,26 @@ def compare_summaries(
         if "hanger_loss_pct" in b and "hanger_loss_pct" in c:
             if new_hanger > old_hanger + max(12.0, 0.25 * max(old_hanger, 1.0)):
                 add(regressions, tag, "regression", "hanger_loss_pct", old_hanger, new_hanger, c)
+        if b.get("hanger_state") != "partial" and c.get("hanger_state") == "partial":
+            add(regressions, tag, "regression", "hanger_partial", 0.0, 1.0, c, "partial hanger removal")
+
+        if "erased_attached_pct" in b and "erased_attached_pct" in c:
+            old_erased = _num(b.get("erased_attached_pct"))
+            new_erased = _num(c.get("erased_attached_pct"))
+            if new_erased > old_erased + max(0.15, 0.25 * max(old_erased, 1.0)):
+                add(regressions, tag, "regression", "erased_attached_pct", old_erased, new_erased, c)
+
+        if "mark_score" in b and "mark_score" in c and not closeup:
+            old_mark = _num(b.get("mark_score"))
+            new_mark = _num(c.get("mark_score"))
+            if new_mark > old_mark + max(2.0, 0.15 * max(old_mark, 1.0)):
+                add(regressions, tag, "regression", "mark_score", old_mark, new_mark, c)
+
+        if "shadow_score" in b and "shadow_score" in c and not closeup:
+            old_shadow = _num(b.get("shadow_score"))
+            new_shadow = _num(c.get("shadow_score"))
+            if new_shadow > old_shadow + max(5.0, 0.25 * max(old_shadow, 1.0)):
+                add(regressions, tag, "regression", "shadow_score", old_shadow, new_shadow, c)
 
     # Global gates (missing cases, fallback count, aggregate paper score).
     base_fb = int(base.get("fallback_cases") or sum(1 for c in base_cases.values() if c.get("fallback")))

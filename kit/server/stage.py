@@ -363,6 +363,15 @@ PROP_LINEAR_MIN_WIDTH_PCT = float(os.environ.get("BGR_RAIL_MIN_WIDTH_PCT", "0.03
 PROP_LINEAR_ASPECT = float(os.environ.get("BGR_RAIL_ASPECT", "3"))
 PROP_LINEAR_MARGIN_PCT = float(os.environ.get("BGR_RAIL_MARGIN_PCT", "0.08"))
 PROP_LINEAR_MAX_BAND_PCT = float(os.environ.get("BGR_RAIL_MAX_BAND_PCT", "0.10"))
+# Hanger policy: leave the whole hanger in place. Thin dark hanger hooks/clips/bar
+# edges that the rembg mask misses would otherwise be washed away, leaving the
+# hanger partially removed. Detect those thin elongated structures in the upper
+# zone outside the product mask and protect them as product pixels. Disable with
+# PIPELINE_HANGER_PROTECT=0.
+HANGER_PROTECT = os.environ.get("PIPELINE_HANGER_PROTECT", "1") != "0"
+HANGER_TOP_FRAC = float(os.environ.get("PIPELINE_HANGER_TOP_FRAC", "0.30"))
+HANGER_MIN_SPAN_PCT = float(os.environ.get("PIPELINE_HANGER_MIN_SPAN_PCT", "0.10"))
+HANGER_MAX_FILL = float(os.environ.get("PIPELINE_HANGER_MAX_FILL", "1.01"))
 
 
 class StageCancelled(Exception):
@@ -665,6 +674,56 @@ def _remove_linear_dark_props(image: np.ndarray, product: np.ndarray) -> np.ndar
     if int((out > 0).sum()) < int((product > 0).sum() * 0.5):
         return product
     return out
+
+
+def _hanger_protect_mask(image: np.ndarray, mask: np.ndarray) -> np.ndarray:
+    """Protect whole hanger structures the segmentation mask missed.
+
+    Hangers are thin elongated structures near the top of the frame. The rembg
+    mask often keeps only the garment and drops the plastic/wood bar, metal
+    clips, or hook; washing then erases those pieces and leaves a partial
+    hanger. Return a binary mask of thin elongated dark/neutral hanger-like
+    pixels in the upper zone outside the product mask, dilated slightly so the
+    anti-aliased edge is preserved too.
+    """
+    if not HANGER_PROTECT or mask is None or not mask.any():
+        return np.zeros(image.shape[:2], np.uint8)
+    height, width = image.shape[:2]
+    short = min(height, width)
+    frame = height * width
+    gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+    hsv = cv2.cvtColor(image, cv2.COLOR_BGR2HSV)
+    def _disk(size: int) -> np.ndarray:
+        return cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (size, size))
+
+    k_h = max(9, int(short * 0.03)) | 1
+    blackhat = cv2.morphologyEx(gray, cv2.MORPH_BLACKHAT, _disk(k_h))
+    raw = (
+        (blackhat > 14)
+        & (gray < 140)
+        & (hsv[..., 1] < 60)
+    ).astype(np.uint8) * 255
+    raw = cv2.morphologyEx(raw, cv2.MORPH_OPEN, _disk(3))
+    raw[int(height * HANGER_TOP_FRAC):, :] = 0
+    count, labels, stats, _ = cv2.connectedComponentsWithStats(raw, 8)
+    protect = np.zeros((height, width), np.uint8)
+    for index in range(1, count):
+        area = int(stats[index, cv2.CC_STAT_AREA])
+        if area < max(40, int(frame * 0.0004)):
+            continue
+        w = int(stats[index, cv2.CC_STAT_WIDTH])
+        h = int(stats[index, cv2.CC_STAT_HEIGHT])
+        span = max(w, h)
+        fill = area / max(1, w * h)
+        if span < short * HANGER_MIN_SPAN_PCT or fill > HANGER_MAX_FILL:
+            continue
+        # Hangers are wide horizontal bars/hooks, not bag straps or cable loops.
+        if w < h * 2.8:
+            continue
+        protect[labels == index] = 255
+    if not protect.any():
+        return protect
+    return cv2.dilate(protect, _disk(5))
 
 
 def _component_box(stats: np.ndarray, index: int) -> tuple[int, int, int, int]:
@@ -2576,6 +2635,12 @@ def wash_stage(
         protected_regions += 1
         protected_pixels += (px1 - px0) * (py1 - py0)
 
+    hanger_protected = 0
+    if HANGER_PROTECT and not glass:
+        hanger_mask = _hanger_protect_mask(image, source_mask if source_mask is not None else mask)
+        if hanger_mask.any():
+            hanger_protected = int((hanger_mask > 0).sum())
+            keep = cv2.bitwise_or(keep, hanger_mask)
     alpha = cv2.GaussianBlur(
         keep.astype(np.float32) / 255.0, (0, 0), max(1.0, feather)
     )
@@ -2645,6 +2710,7 @@ def wash_stage(
         "wash_guard_components": int(guard_info.get("components", 0)),
         "wash_protected_regions": int(protected_regions),
         "wash_protected_pixels": int(protected_pixels),
+        "hanger_protected_pixels": int(hanger_protected),
     }
     checks = [
         {"name": "dimensions", "ok": True, "detail": "Keeps the original size."},
@@ -3869,6 +3935,12 @@ def wash_heal_stage(
         mask = _rembg_mask(image, threshold=96)
     except Exception:  # noqa: BLE001 - both stages fall back cleanly
         mask = None
+    hanger_protected_wh = 0
+    if HANGER_PROTECT and not glass and mask is not None and mask.any():
+        hanger_mask = _hanger_protect_mask(image, mask)
+        if hanger_mask.any():
+            hanger_protected_wh = int((hanger_mask > 0).sum())
+            mask = cv2.bitwise_or(mask, hanger_mask)
     if glass:
         # Clear/transparent glass shows the real backdrop through it. Replacing
         # the paper around it with a brighter synthetic field while the mask
@@ -3944,6 +4016,7 @@ def wash_heal_stage(
 
     params = wash_params
     params["requestedMode"] = "wash_heal"
+    params["hanger_protected_pixels"] = int(hanger_protected_wh)
     params["heal_pass"] = heal_applied
     params["heal_paper_like"] = bool(heal_metrics.get("paper_like"))
     if heal_applied:

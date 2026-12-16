@@ -190,6 +190,8 @@ def _build_jobs(
                 "bucket": str(row.get("bucket") or ""),
                 "category": str(row.get("category") or ""),
                 "expected_mode": expected,
+                "operator_label": str(row.get("operator_label") or ""),
+                "operator_note": str(row.get("operator_note") or ""),
             }
         )
     return jobs, missing
@@ -215,6 +217,84 @@ def _classify_change(old: dict | None, new: dict) -> str:
     if new_score < old_score - 0.5 or (old_prod >= 2.0 and new_prod < old_prod * 0.5):
         return "improved"
     return "unchanged"
+
+
+# Visual-vs-metric calibration. Phantom metric noise is suppressed when the
+# staged frame barely changed; cast shadows are judged separately from marks.
+PHANTOM_CHANGED_PCT = 0.15
+SHADOW_RESIDUE_FAIL = 8.0
+OUTLINE_HALO_FAIL = 10.0
+PROP_FAIL = 10.0
+PROP_MIN_CHANGED_PCT = 2.0
+CLOSEUP_SPOT_MIN_CHANGED_PCT = 2.0
+EDGE_SHADOW_DELTA_FAIL = 1.5
+ERASED_ATTACHED_PCT_FAIL = 1.0
+ERASED_ATTACHED_SCORE_FAIL = 8.0
+ERASED_ATTACHED_STRONG_EDGE = 150.0
+ERASED_ATTACHED_STRONG_CHROMA = 5.0
+ERASED_BORDER_PCT_FAIL = 0.25
+
+
+def _erased_attached_signal(rec: dict) -> bool:
+    if rec.get("closeup_guard"):
+        return False
+    erased_pct = float(rec.get("erased_attached_pct") or 0.0)
+    erased_score = float(rec.get("erased_attached_score") or 0.0)
+    if erased_pct >= ERASED_ATTACHED_PCT_FAIL and erased_score >= ERASED_ATTACHED_SCORE_FAIL:
+        return True
+    if erased_pct >= 0.08:
+        for comp in rec.get("erased_attached") or []:
+            if not isinstance(comp, dict):
+                continue
+            try:
+                area = float(comp.get("area_pct") or 0.0)
+                edge = float(comp.get("edge90") or 0.0)
+                chroma = float(comp.get("chroma") or 0.0)
+            except (TypeError, ValueError):
+                continue
+            if (
+                area >= 0.08
+                and edge >= ERASED_ATTACHED_STRONG_EDGE
+                and chroma >= ERASED_ATTACHED_STRONG_CHROMA
+            ):
+                return True
+    return False
+
+
+def _erased_border_signal(rec: dict) -> bool:
+    if rec.get("closeup_guard"):
+        return False
+    return float(rec.get("erased_border_pct") or 0.0) >= ERASED_BORDER_PCT_FAIL
+
+
+def _hanger_partial(rec: dict, comment: str = "") -> bool:
+    if rec.get("closeup_guard"):
+        return False
+    category = str(rec.get("category") or "").lower()
+    text = (comment or "").lower()
+    is_hanger = bool(rec.get("hanger_present")) or "hanger" in category or "hanger" in text
+    state = str(rec.get("hanger_state") or "")
+    if state:
+        # The geometry detector already restricted candidates to thin top-zone
+        # structures outside the product mask; a partial edit is a failure.
+        return state == "partial"
+    # Backward-compatible fallback for legacy records without hanger_state.
+    loss = float(rec.get("hanger_loss_pct") or 0.0)
+    if is_hanger:
+        return 15.0 < loss < 90.0
+    return False
+
+
+def _is_phantom(rec: dict) -> bool:
+    if "changed_pct_gt8" not in rec:
+        return False
+    if float(rec.get("changed_pct_gt8") or 0.0) >= PHANTOM_CHANGED_PCT:
+        return False
+    return bool(
+        float(rec.get("birthmark_score") or 0.0) > 0.5
+        or float(rec.get("outline_score") or 0.0) >= OUTLINE_HALO_FAIL
+        or float(rec.get("prop_score") or 0.0) >= PROP_FAIL
+    )
 
 
 def _failure_modes(rec: dict, comment: str) -> list[str]:
@@ -243,41 +323,79 @@ def _failure_modes(rec: dict, comment: str) -> list[str]:
     # Numeric failure-mode signals from the stronger evaluator. These add to
     # comment keywords instead of only firing when no comment matched.
     score = float(rec.get("birthmark_score") or 0.0)
+    mark_score = float(rec["mark_score"]) if "mark_score" in rec else score
+    shadow_score = float(rec.get("shadow_score") or 0.0)
+    changed_pct = float(rec.get("changed_pct_gt8") or 0.0)
+    erased_pct = float(rec.get("erased_attached_pct") or 0.0)
+    erased_score = float(rec.get("erased_attached_score") or 0.0)
     prod = float(rec.get("product_delta_mean") or 0.0)
     detail_loss = float(rec.get("product_detail_loss_pct") or 0.0)
     detail_changed = float(rec.get("product_detail_changed_pct") or 0.0)
     outline = float(rec.get("outline_score") or 0.0)
     prop_score = float(rec.get("prop_score") or 0.0)
     prop_count = int(rec.get("prop_count") or 0)
+    prop_area = float(rec.get("prop_area_pct") or 0.0)
     spot_score = float(rec.get("product_spot_score") or 0.0)
     lift = float(rec.get("product_lift_mean") or 0.0)
     hanger_loss = float(rec.get("hanger_loss_pct") or 0.0)
+    edge_shadow = float(rec.get("edge_shadow_delta") or 0.0)
     category = str(rec.get("category") or "").lower()
     is_closeup = bool(rec.get("closeup_guard"))
+    phantom = _is_phantom(rec)
     if rec.get("status") == "ok":
-        if prod >= 2.0 or detail_loss >= 10.0 or detail_changed >= 10.0:
+        damage = prod >= 2.0 or detail_loss >= 10.0 or detail_changed >= 10.0
+        if not is_closeup and (
+            _erased_attached_signal(rec) or _erased_border_signal(rec)
+        ):
+            damage = True
+        if damage:
             modes.add("product_damage")
+        if _hanger_partial(rec, comment):
+            modes.add("hanger_artifact")
         if is_closeup:
             if prod >= 2.0 or lift >= 6.0:
                 modes.add("closeup_washout")
-            if spot_score >= 10.0:
+            if spot_score >= 10.0 and changed_pct >= CLOSEUP_SPOT_MIN_CHANGED_PCT:
                 modes.add("closeup_artifact")
         else:
-            if score >= 5.0:
-                modes.add("backdrop_patch")
-            elif score > 0.5:
-                modes.add("minor_backdrop_mark")
-            if outline >= 5.0:
-                modes.add("outline_halo")
-            if prop_score >= 10.0 or (prop_count >= 1 and float(rec.get("prop_area_pct") or 0.0) >= 0.5):
-                modes.add("background_objects_remaining")
-            if hanger_loss >= 15.0 and ("hanger" in category or "hanger" in text):
-                modes.add("hanger_artifact")
+            if not phantom:
+                if mark_score >= 5.0:
+                    modes.add("backdrop_patch")
+                elif mark_score > 0.5:
+                    modes.add("minor_backdrop_mark")
+                if shadow_score >= SHADOW_RESIDUE_FAIL:
+                    modes.add("shadow_residue")
+                outline_kind = str(rec.get("outline_kind") or "halo")
+                if outline >= OUTLINE_HALO_FAIL and outline_kind != "shadow_edge":
+                    modes.add("outline_halo")
+                prop_signal = changed_pct >= PROP_MIN_CHANGED_PCT and (
+                    prop_score >= PROP_FAIL or (prop_count >= 1 and prop_area >= 0.5)
+                )
+                if prop_signal:
+                    modes.add("background_objects_remaining")
+                if (
+                    edge_shadow >= EDGE_SHADOW_DELTA_FAIL
+                    and not _erased_border_signal(rec)
+                ):
+                    modes.add("edge_shadow_artifact")
     if not modes:
         if is_closeup:
             modes.add("closeup_review")
-        elif score <= 0.5 and prod <= 2.0 and outline < 5.0 and prop_score < 10.0:
+        elif phantom:
+            modes.add("metric_noise_only")
+        elif (
+            mark_score <= 0.5
+            and shadow_score < SHADOW_RESIDUE_FAIL
+            and prod <= 2.0
+            and outline < OUTLINE_HALO_FAIL
+            and prop_score < PROP_FAIL
+            and edge_shadow < EDGE_SHADOW_DELTA_FAIL
+            and not _erased_attached_signal(rec)
+            and not _erased_border_signal(rec)
+        ):
             modes.add("clean_numeric")
+        elif rec.get("status") == "ok":
+            modes.add("visual_review")
     return sorted(modes)
 
 
@@ -290,22 +408,40 @@ def _quality_pass(rec: dict, comment: str = "") -> bool:
     detail_changed = float(rec.get("product_detail_changed_pct") or 0.0)
     if detail_changed >= 10.0:
         return False
-    category = str(rec.get("category") or "").lower()
-    text = (comment or "").lower()
-    hanger_loss = float(rec.get("hanger_loss_pct") or 0.0)
-    if hanger_loss >= 15.0 and ("hanger" in category or "hanger" in text):
+    # Hanger policy: whole hanger kept or fully removed is fine; partial fails.
+    if _hanger_partial(rec, comment):
         return False
     if rec.get("closeup_guard"):
         if float(rec.get("product_lift_mean") or 0.0) >= 6.0:
             return False
-        if float(rec.get("product_spot_score") or 0.0) >= 10.0:
+        changed_pct = float(rec.get("changed_pct_gt8") or 0.0)
+        if (
+            float(rec.get("product_spot_score") or 0.0) >= 10.0
+            and changed_pct >= CLOSEUP_SPOT_MIN_CHANGED_PCT
+        ):
             return False
         return True
-    if float(rec.get("birthmark_score") or 0.0) > 0.5:
+    if _erased_attached_signal(rec) or _erased_border_signal(rec):
         return False
-    if float(rec.get("outline_score") or 0.0) >= 5.0:
+    # Phantom metric noise on a practically unchanged frame is not a failure.
+    if _is_phantom(rec):
+        return True
+    mark_score = float(rec["mark_score"]) if "mark_score" in rec else float(rec.get("birthmark_score") or 0.0)
+    shadow_score = float(rec.get("shadow_score") or 0.0)
+    if mark_score > 0.5:
         return False
-    if float(rec.get("prop_score") or 0.0) >= 10.0:
+    if shadow_score >= SHADOW_RESIDUE_FAIL:
+        return False
+    outline_score = float(rec.get("outline_score") or 0.0)
+    if outline_score >= OUTLINE_HALO_FAIL and str(rec.get("outline_kind") or "halo") != "shadow_edge":
+        return False
+    changed_pct = float(rec.get("changed_pct_gt8") or 0.0)
+    if changed_pct >= PROP_MIN_CHANGED_PCT and float(rec.get("prop_score") or 0.0) >= PROP_FAIL:
+        return False
+    if (
+        float(rec.get("edge_shadow_delta") or 0.0) >= EDGE_SHADOW_DELTA_FAIL
+        and not _erased_border_signal(rec)
+    ):
         return False
     return True
 
@@ -324,6 +460,11 @@ def _suggest_action(mode: str) -> str:
         "capture_unfixable": "Out of scope for staging; exclude from fix loop and note in review.",
         "closeup_artifact": "Check whether close-up score is a real artifact or metric noise; review image.",
         "closeup_review": "Human review of close-up result against comment.",
+        "product_erasure_mask_miss": "Product part the mask missed was washed away (attached cord/tag/hanger); recover it into the mask and protect it.",
+        "shadow_residue": "Shadow peel is partial/jagged; either remove the whole shadow cleanly or leave it consistent.",
+        "edge_shadow_artifact": "Jagged dark shadow nubs remain along the product base edge; remove the edge shadow cleanly without biting the product.",
+        "metric_noise_only": "Frame is practically unchanged; metric flags are field noise, ignore visual pass/fail.",
+        "visual_review": "No threshold failure matched; inspect image to confirm.",
         "minor_backdrop_mark": "Low-priority backdrop polish; batch with backdrop_patch fix.",
         "clean_numeric": "No numeric failure; verify against saved comment if marked.",
     }.get(mode, "Review case.")
@@ -403,6 +544,20 @@ def _write_checkpoint(
                 f"| `{mode}` | {info.get('count', 0)} | {info.get('paper_score_total', 0):.2f} | "
                 f"{info.get('product_delta_total', 0):.2f} | {info.get('action', '')} |"
             )
+        cal = summary.get("label_calibration") or {}
+        if cal.get("labeled"):
+            lines += [
+                "",
+                "### Operator label calibration",
+                "",
+                f"- Matched {cal.get('matched')} / {cal.get('labeled')} (" + str(cal.get("accuracy_pct")) + "%)",
+            ]
+            for item in cal.get("mismatches") or []:
+                lines.append(
+                    f"- `{item.get('tag')}` expected `{item.get('expected')}` got "
+                    f"passed={item.get('passed')} modes={','.join(item.get('modes') or [])} "
+                    f"[{item.get('reason')}]"
+                )
         lines += ["", "### Next focus", ""]
         for item in summary.get("next_focus") or []:
             lines.append(f"- {item}")
@@ -691,6 +846,8 @@ def main() -> int:
                 rec_out["bucket"] = job.get("bucket", "")
                 rec_out["category"] = job.get("category", "")
                 rec_out["expected_mode"] = job.get("expected_mode", "")
+                rec_out.setdefault("operator_label", job.get("operator_label", ""))
+                rec_out.setdefault("operator_note", job.get("operator_note", ""))
                 old = baseline_map.get(tag) if iteration == 1 else (done.get(tag))
                 if iteration > 1:
                     prev_path = loop_dir / f"iter-{iteration - 1:02d}" / "results.jsonl"
@@ -846,6 +1003,55 @@ def main() -> int:
             total_ok = max(1, len(ok_records))
             pass_rate = round(100.0 * quality_pass / total_ok, 1)
 
+            label_total = 0
+            label_matched = 0
+            label_mismatches = []
+            ok_review_modes = {
+                "clean_numeric", "visual_review", "closeup_review",
+                "metric_noise_only", "capture_unfixable",
+            }
+            for r in records:
+                expected = str(r.get("operator_label") or "").strip()
+                if not expected:
+                    continue
+                label_total += 1
+                tag = str(r.get("tag") or "")
+                comment = (marks.get(tag) or {}).get("comment", "")
+                modes = list(r.get("failure_modes") or _failure_modes(r, comment))
+                passed = _quality_pass(r, comment)
+                if expected == "pass":
+                    matched = passed and not any(m not in ok_review_modes for m in modes)
+                    reason = "" if matched else ("false_alarm:" + ",".join(modes or []))
+                else:
+                    if expected in modes and not passed:
+                        matched = True
+                        reason = ""
+                    elif passed:
+                        matched = False
+                        reason = "missed_failure:passed"
+                    else:
+                        matched = False
+                        reason = "mode_mismatch:" + ",".join(modes or [])
+                if matched:
+                    label_matched += 1
+                else:
+                    label_mismatches.append(
+                        {
+                            "tag": tag,
+                            "expected": expected,
+                            "modes": modes,
+                            "passed": passed,
+                            "reason": reason,
+                            "note": str(r.get("operator_note") or ""),
+                        }
+                    )
+            label_calibration = {
+                "labeled": label_total,
+                "matched": label_matched,
+                "accuracy_pct": round(100.0 * label_matched / max(1, label_total), 1),
+                "mismatches": label_mismatches,
+            }
+
             # Self-evolving strategy: track each failure mode across iterations;
             # freeze a mode after N stale iterations so the loop moves to the next
             # cluster instead of retrying the same thing.
@@ -914,6 +1120,7 @@ def main() -> int:
                 "pass_rate": pass_rate,
                 "target_pass_rate": 95.0,
                 "failure_modes": failure_modes,
+                "label_calibration": label_calibration,
                 "next_focus": next_focus[:8],
                 "by_category": by_category,
                 "failed_cases": failed_cases,

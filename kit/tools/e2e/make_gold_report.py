@@ -12,7 +12,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
 
-from PIL import Image
+from PIL import Image, ImageOps
 
 ROOT = Path(__file__).resolve().parents[3]
 
@@ -29,7 +29,7 @@ def save_preview(src: Path, dst: Path, max_size: int) -> None:
     dst.parent.mkdir(parents=True, exist_ok=True)
     with Image.open(src) as image:
         image.draft("RGB", (max_size, max_size))
-        image = image.convert("RGB")
+        image = ImageOps.exif_transpose(image).convert("RGB")
         image.thumbnail((max_size, max_size), Image.Resampling.LANCZOS)
         image.save(dst, "JPEG", quality=80)
 

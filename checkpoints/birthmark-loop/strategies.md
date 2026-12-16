@@ -188,3 +188,49 @@ plus `p20_1629_0026` and `new_2026-12-14_0100` (the two guard-gate touched cases
 - Still failing: `new_2026-12-14_0050` closeup spotting 114.3; `p20_1629_0041`
   shadow 41.6; debris 34.9; `new_2026-12-14_0074` 23.9 (shadow only, product base
   must stay); hanger cases `wg_NRR5999__0002` / `h50_NRR5999__0002` 4.5.
+
+## S7 - Hanger policy: keep the whole hanger (KEEP)
+- Decision: do not partially remove hangers. The policy accepts either the whole hanger kept or fully removed; partial removal fails. Implementation chose keep because it is non-destructive to garment/collar pixels and matches the manual label rule.
+- Change: `stage._hanger_protect_mask` detects thin dark neutral hanger structures (bar/clips/hook) in the top 30% of the frame as full-image components, then unions them into the product mask/keep so wash/heal cannot lighten them. Env toggle `PIPELINE_HANGER_PROTECT=1`.
+- Targeted result (30 hanger/jeans tags): hanger partial cases dropped to 0 in the metrics-v2 probe; e.g. `new_2026-12-14_0054` 78.3% -> 0.4% loss, `new_2026-12-14_0055` 97.8% -> 0.3%, `wg_NRR5999__0002` 34.3% -> 3.0%, `h50_NRR5999__0002` 43.0% -> 2.4%, `h50_NRR5997__0002` 70.9% -> 6.5%, `wg_NRR5997__0002` 67.5% -> 7.5%.
+- False positives removed from the hanger metric: sleeve/collar shadows and bottom hems are no longer counted (top-zone outside-mask thin components only).
+- Verdict: KEEP (whole-hanger preservation).
+
+## S8 - Evaluator v2: separate real failure modes from metric noise
+- `mark_score` vs `shadow_score`: smooth neutral darker patches (including cast-shadow remnants) are scored separately from compact/coloured/sharp marks; unchanged pixels are not counted as introduced blobs.
+- `changed_pct_gt8/30/60` + phantom rule: metric-only failures on practically unchanged frames are ignored (`metric_noise_only`).
+- `prop_score` only counts isolated leftover objects; components attached/near the product silhouette are reported as `attached_props` (fixes tan pouch false fail `new_2026-12-14_0074` prop 65.1 -> 0).
+- `erased_attached_*`: diagnostic for product parts outside the mask that were washed away (e.g. Belkin SurgeStrip cord `p20_1629_0041`); used as a candidate signal, not blindly gated.
+- `outline_kind`: halo only when introduced edge darkening surrounds the silhouette (>=3 quadrants); smooth one-sided edge darkening is `shadow_edge` (removes false halos like `h50_NMB16398__0004`).
+- `hanger_state`: kept <=15% loss, removed >=90%, partial in between; partial fails under the keep-or-fully-remove policy.
+
+## S9 - Report preview EXIF orientation (FIXED, report bug not stage)
+- Hypothesis: the "image stacked on another image" reports on EXIF-orientation photos
+  were caused by the original preview ignoring EXIF while cv2 output was auto-oriented.
+- Evidence: `corpus_NMB16350__0001`, `debris_...2439/2440`, `h50_NMB16398__0004`
+  have EXIF orientation 6; originals are landscape storage, results portrait.
+  Corrected previews align and show the real failure (e.g. table shadow on NMB16350).
+- Change: `ImageOps.exif_transpose` in `make_gold_report.py` and the review report builder.
+- Verdict: KEEP. Report-only fix; no stage change.
+
+## S10 - Eval false-positive calibration from operator review (KEEP)
+- Close-ups (204 auto/forced) now skip erasure/prop/outline scoring; spot failure needs
+  changed_pct_gt8 >= 2.0. Fixes `corpus_IMG_0064`, `corpus_IMG_0124`, `NRC25198/25199/25253`.
+- `outline_halo` threshold raised 5 -> 10. Removes low-score false positives
+  `corpus_IMG_0071` 7.84, `corpus_IMG_0107` 6.22, `corpus_NRR5995__0001` 5.96.
+- Props require changed_pct_gt8 >= 2.0. Fixes `corpus_IMG_0163` (prop 30, changed 1.4).
+- Shadow residue threshold 5 -> 8 and peeled horizontal neutral shadow strips excluded from
+  erased-attached. Fixes `debris_...2439` (clean_numeric) without losing `NRR6003`.
+- Evidence: loop `feedback-2026-12-16-calib2`, label agreement 20/21 (95.2%), all 14
+  operator pass labels now pass.
+
+## S11 - New failure modes / missed failures (KEEP, one known miss)
+- `product_damage`: strong erased attached parts (edge90>=150, chroma>=5), large erased
+  attached (>=1.0%, score>=8), and neutral border-erased text/foreground (edge90>=120,
+  chroma90<=12, total>=0.25%). Fixes `corpus_IMG_0037`, `p20_1634_0040`, `corpus_IMG_0047`
+  (product_damage included); historical `p20_1625_*` controls stay background-props only.
+- `edge_shadow_artifact`: bottom tight-band high-pass delta (result - original) >= 1.5.
+  Catches `new_2026-12-14_0002` (3.43) and `_0004` (1.77).
+- Known miss: `new_2026-12-14_0007` delta 0.10 (nubs sit inside mask rim); needs contour
+  roughness / inner-rim feature next.
+- Evidence: `verify-2026-12-16-baseline` vs `v1`, loop `feedback-2026-12-16-calib2`.
