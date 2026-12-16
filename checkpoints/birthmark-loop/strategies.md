@@ -234,3 +234,9 @@ plus `p20_1629_0026` and `new_2026-12-14_0100` (the two guard-gate touched cases
 - Known miss: `new_2026-12-14_0007` delta 0.10 (nubs sit inside mask rim); needs contour
   roughness / inner-rim feature next.
 - Evidence: `verify-2026-12-16-baseline` vs `v1`, loop `feedback-2026-12-16-calib2`.
+
+## S12 - Border-erased product damage mode suppression (KEEP)
+- If erased_border_pct indicates neutral title/cover text erased to paper, report primary product_damage only; suppress consequence ackdrop_patch/minor_backdrop_mark/shadow_residue/edge_shadow_artifact triggered by the same edit.
+- Result: corpus_IMG_0047 modes now product_damage only; loop eedback-2026-12-16-calib3 label agreement 20/21 (95.2%).
+- Remaining known miss: 
+ew_2026-12-14_0007 subtle inner-rim jagged shadow.

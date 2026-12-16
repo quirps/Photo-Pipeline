@@ -1,12 +1,12 @@
 {
-  "generated_at": "2026-12-16T16:10:30.604424+00:00",
-  "loop_id": "feedback-2026-12-16-calib2",
+  "generated_at": "2026-12-16T16:21:45.436173+00:00",
+  "loop_id": "feedback-2026-12-16-calib3",
   "status": "completed",
   "exit_reason": "completed",
   "iteration": 1,
   "completed": 37,
   "total": 37,
-  "elapsed_s": 139.4,
+  "elapsed_s": 116.1,
   "last_case": "wg_NMZ9085__0001",
   "frozen_modes": [],
   "mode_history": {
@@ -35,13 +35,13 @@
       "paper_score_total": 0.0,
       "stale_iterations": 0
     },
-    "backdrop_patch": {
-      "count": 6,
-      "paper_score_total": 17.43,
-      "stale_iterations": 0
-    },
     "hanger_artifact": {
       "count": 1,
+      "paper_score_total": 0.0,
+      "stale_iterations": 0
+    },
+    "backdrop_patch": {
+      "count": 5,
       "paper_score_total": 0.0,
       "stale_iterations": 0
     },
@@ -58,7 +58,7 @@
   "target_pass_rate": 0.95,
   "missing": [],
   "summary": {
-    "loop_id": "feedback-2026-12-16-calib2",
+    "loop_id": "feedback-2026-12-16-calib3",
     "iteration": 1,
     "stage_hash": "283817a8e97e84c0",
     "model": "birefnet-general-lite",
@@ -111,17 +111,17 @@
         "product_delta_total": 0.32,
         "action": "Jagged dark shadow nubs remain along the product base edge; remove the edge shadow cleanly without biting the product."
       },
-      "backdrop_patch": {
-        "count": 6,
-        "paper_score_total": 17.43,
-        "product_delta_total": 0.45,
-        "action": "Inspect top cases; fix wash paper field/mask margin around dark/thin objects and shadows."
-      },
       "hanger_artifact": {
         "count": 1,
         "paper_score_total": 0.0,
         "product_delta_total": 0.05,
         "action": "Whole-hanger preservation policy; never partial wire/hook removal."
+      },
+      "backdrop_patch": {
+        "count": 5,
+        "paper_score_total": 0.0,
+        "product_delta_total": 0.45,
+        "action": "Inspect top cases; fix wash paper field/mask margin around dark/thin objects and shadows."
       },
       "closeup_washout": {
         "count": 2,
@@ -148,9 +148,9 @@
       ]
     },
     "next_focus": [
-      "`backdrop_patch` (6 cases, paper score 17.43): Inspect top cases; fix wash paper field/mask margin around dark/thin objects and shadows.",
       "`product_damage` (5 cases, paper score 17.43): Inspect mask/guard; protect product or feature regions and enforce product_delta gate.",
       "`closeup_review` (7 cases, paper score 0.00): Human review of close-up result against comment.",
+      "`backdrop_patch` (5 cases, paper score 0.00): Inspect top cases; fix wash paper field/mask margin around dark/thin objects and shadows.",
       "`background_objects_remaining` (5 cases, paper score 0.00): Close-up/wash prop removal: detect and heal foreign objects while protecting product.",
       "`edge_shadow_artifact` (3 cases, paper score 0.00): Jagged dark shadow nubs remain along the product base edge; remove the edge shadow cleanly without biting the product.",
       "`closeup_washout` (2 cases, paper score 0.00): Cap or skip lightness on close-ups; preserve dark/textured fabric luminance.",
@@ -539,7 +539,6 @@
         "marked": false,
         "comment": "",
         "failure_modes": [
-          "backdrop_patch",
           "product_damage"
         ]
       },
@@ -769,9 +768,9 @@
         ]
       }
     ],
-    "timing_p50_s": 2.96,
-    "timing_p95_s": 4.11,
-    "timing_mean_s": 2.68,
+    "timing_p50_s": 2.42,
+    "timing_p95_s": 3.36,
+    "timing_mean_s": 2.2,
     "outline_score_total": 71.35,
     "prop_score_total": 191.54,
     "prop_cases": 3,
@@ -779,10 +778,10 @@
     "product_detail_loss_mean": 0.07,
     "closeup_product_spot_score_total": 1.28,
     "frozen_modes": [],
-    "elapsed_s": 139.4,
-    "results_jsonl": "C:\\Users\\Joe\\Documents\\Playground\\photo-pipeline\\.ai\\harness\\birthmark\\loop\\feedback-2026-12-16-calib2\\iter-01\\results.jsonl",
-    "images_dir": "C:\\Users\\Joe\\Documents\\Playground\\photo-pipeline\\.ai\\harness\\birthmark\\loop\\feedback-2026-12-16-calib2\\iter-01\\images"
+    "elapsed_s": 116.0,
+    "results_jsonl": "C:\\Users\\Joe\\Documents\\Playground\\photo-pipeline\\.ai\\harness\\birthmark\\loop\\feedback-2026-12-16-calib3\\iter-01\\results.jsonl",
+    "images_dir": "C:\\Users\\Joe\\Documents\\Playground\\photo-pipeline\\.ai\\harness\\birthmark\\loop\\feedback-2026-12-16-calib3\\iter-01\\images"
   },
-  "directives": "# Directives for the gold evaluation loop\n\nThe loop reads this file and includes it in each checkpoint.\n\nCurrent direction:\n\n- Iterate on marked failures until the gold quality pass rate is >= 95%.\n- Priority order: product damage / removed features -> background objects remaining -> cookware/cables backdrop patches -> close-up washout -> hanger/outline.\n- Do not enable GPU, dynamic warming, or production default changes until the full gold guard passes.\n- Keep checkpoints updated after every iteration; missing images must never stall a run.\n\nAdd new priorities, constraints, or case-specific notes below this line.\n\n- Target sets stay small: the marked feedback cases plus a few controls, never\n  more than 50 tags; use fewer (5-15) when testing one specific failure mode.\n- Keep a variety of failure modes in the set; rotate strategy hypotheses every\n  iteration and log them in `strategies.md` (kept / rejected / evidence).\n- Never count a score win that deletes a product part the rembg mask missed;\n  check `product_delta_mean` blind spots visually on changed cases.\n- Run the full 441-case gold guard only when keeping a strategy, not per probe.\n\n## 2026-12-16 operator review calibration\n\n- Review the expanded-overnight report feedback in `operator-feedback-2026-12-16.md` before any new stage change.\n- Report preview orientation must respect EXIF (`ImageOps.exif_transpose`): rotated previews made real successes look like overlaid/stacked images.\n- Calibrate metrics against the labeled feedback set first (`sets/feedback-2026-12-16`, `operator_label` column) and report label agreement in every checkpoint.\n- Primary false-positive cleanup:\n  - close-ups: never raise erasure/product-damage on close-up guards; spot failures need real visible change.\n  - outline halo threshold >= 10; low-score (<10) outlines are not failures.\n  - props fail only when the scene actually changed (changed_pct_gt8 >= 2) and prop score is meaningful.\n  - do not count peeled horizontal neutral shadow strips as erased product parts.\n- Primary missed-failure cleanup:\n  - product damage: erased attached/cover/title/garment parts must fail as `product_damage` even with small area when strong edge/chroma; large erased foreground patches too.\n  - jagged dark shadow nubs along the product base edge are `edge_shadow_artifact` (bottom tight-band high-pass delta), not normal shadow.\n- Keep `product_damage` as the single operator-facing label for erased/missing product parts (legacy `product_erasure_mask_miss` detail may stay in metrics).\n- Next big test only after the labeled feedback set matches and the targeted loop has no unexplained regressions.",
+  "directives": "# Directives for the gold evaluation loop\n\nThe loop reads this file and includes it in each checkpoint.\n\nCurrent direction:\n\n- Iterate on marked failures until the gold quality pass rate is >= 95%.\n- Priority order: product damage / removed features -> background objects remaining -> cookware/cables backdrop patches -> close-up washout -> hanger/outline.\n- Do not enable GPU, dynamic warming, or production default changes until the full gold guard passes.\n- Keep checkpoints updated after every iteration; missing images must never stall a run.\n\nAdd new priorities, constraints, or case-specific notes below this line.\n\n- Target sets stay small: the marked feedback cases plus a few controls, never\n  more than 50 tags; use fewer (5-15) when testing one specific failure mode.\n- Keep a variety of failure modes in the set; rotate strategy hypotheses every\n  iteration and log them in `strategies.md` (kept / rejected / evidence).\n- Never count a score win that deletes a product part the rembg mask missed;\n  check `product_delta_mean` blind spots visually on changed cases.\n- Run the full 441-case gold guard only when keeping a strategy, not per probe.\n\n## 2026-12-16 operator review calibration\n\n- Review the expanded-overnight report feedback in `operator-feedback-2026-12-16.md` before any new stage change.\n- Report preview orientation must respect EXIF (`ImageOps.exif_transpose`): rotated previews made real successes look like overlaid/stacked images.\n- Calibrate metrics against the labeled feedback set first (`sets/feedback-2026-12-16`, `operator_label` column) and report label agreement in every checkpoint.\n- Primary false-positive cleanup:\n  - close-ups: never raise erasure/product-damage on close-up guards; spot failures need real visible change.\n  - outline halo threshold >= 10; low-score (<10) outlines are not failures.\n  - props fail only when the scene actually changed (changed_pct_gt8 >= 2) and prop score is meaningful.\n  - do not count peeled horizontal neutral shadow strips as erased product parts.\n- Primary missed-failure cleanup:\n  - product damage: erased attached/cover/title/garment parts must fail as `product_damage` even with small area when strong edge/chroma; large erased foreground patches too.\n  - jagged dark shadow nubs along the product base edge are `edge_shadow_artifact` (bottom tight-band high-pass delta), not normal shadow.\n- Keep `product_damage` as the single operator-facing label for erased/missing product parts (legacy `product_erasure_mask_miss` detail may stay in metrics).\n- Next big test only after the labeled feedback set matches and the targeted loop has no unexplained regressions.\n\n## 2026-12-16 operator answers (autonomous loop)\n\n- `new_2026-12-14_0007` is the same jagged-shadow class as `_0002`/`_0004`; subtle inner-rim nubs should fail too. Treat as a known metric miss until contour/inner-rim detection captures it.\n- `corpus_IMG_0047`: the removed top title belongs to the product cover; `product_damage` is the correct primary mode (suppress consequence modes like `backdrop_patch` when border erasure is the cause).\n- `corpus_NMB16350__0001`: the bottom table shadow/edge is expected background removal; `background_objects_remaining` is correct and the stage should peel/remove that border band without eating the camera.",
   "checkpoint": "C:\\Users\\Joe\\Documents\\Playground\\photo-pipeline\\checkpoints\\birthmark-loop"
 }

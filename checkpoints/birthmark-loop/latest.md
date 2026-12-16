@@ -1,9 +1,9 @@
-# Gold eval loop checkpoint - feedback-2026-12-16-calib2
+# Gold eval loop checkpoint - feedback-2026-12-16-calib3
 
-- **Generated:** 2026-12-16T16:10:30.604424+00:00
+- **Generated:** 2026-12-16T16:21:45.436173+00:00
 - **Status:** completed (completed)
 - **Iteration:** 1 | **Progress:** 37/37
-- **Elapsed:** 139.4s | **Last case:** `wg_NMZ9085__0001`
+- **Elapsed:** 116.1s | **Last case:** `wg_NMZ9085__0001`
 - **Model:** birefnet-general-lite | **Stage hash:** `283817a8e97e84c0`
 - **Baseline:** `C:\Users\Joe\Documents\Playground\photo-pipeline\.ai\harness\birthmark\expanded-overnight-2026-12-15\summary.json`
 - **Target pass rate:** 95%
@@ -47,12 +47,18 @@ Add new priorities, constraints, or case-specific notes below this line.
 - Keep `product_damage` as the single operator-facing label for erased/missing product parts (legacy `product_erasure_mask_miss` detail may stay in metrics).
 - Next big test only after the labeled feedback set matches and the targeted loop has no unexplained regressions.
 
+## 2026-12-16 operator answers (autonomous loop)
+
+- `new_2026-12-14_0007` is the same jagged-shadow class as `_0002`/`_0004`; subtle inner-rim nubs should fail too. Treat as a known metric miss until contour/inner-rim detection captures it.
+- `corpus_IMG_0047`: the removed top title belongs to the product cover; `product_damage` is the correct primary mode (suppress consequence modes like `backdrop_patch` when border erasure is the cause).
+- `corpus_NMB16350__0001`: the bottom table shadow/edge is expected background removal; `background_objects_remaining` is correct and the stage should peel/remove that border band without eating the camera.
+
 ## Iteration result
 
 - Count: 37 | ok: 37 | paper score total: 24.21 | product delta total: 2.49
 - Changes: unchanged=37
 - Pass rate: 81.1% (30 / 37 ok cases)
-- Timing: p50 2.96s | p95 4.11s | mean 2.68s | elapsed 139.4s
+- Timing: p50 2.42s | p95 3.36s | mean 2.2s | elapsed 116.0s
 - Strong evals: outline 71.35 | props 191.54 (3 cases) | hanger_loss 0 cases | detail_loss 0.07 | closeup_spot 1.28
 
 ### Failure modes
@@ -61,7 +67,7 @@ Add new priorities, constraints, or case-specific notes below this line.
 |---|---:|---:|---:|---|
 | `clean_numeric` | 8 | 6.78 | 0.67 | No numeric failure; verify against saved comment if marked. |
 | `closeup_review` | 7 | 0.00 | 0.00 | Human review of close-up result against comment. |
-| `backdrop_patch` | 6 | 17.43 | 0.45 | Inspect top cases; fix wash paper field/mask margin around dark/thin objects and shadows. |
+| `backdrop_patch` | 5 | 0.00 | 0.45 | Inspect top cases; fix wash paper field/mask margin around dark/thin objects and shadows. |
 | `background_objects_remaining` | 5 | 0.00 | 0.41 | Close-up/wash prop removal: detect and heal foreign objects while protecting product. |
 | `product_damage` | 5 | 17.43 | 0.36 | Inspect mask/guard; protect product or feature regions and enforce product_delta gate. |
 | `edge_shadow_artifact` | 3 | 0.00 | 0.32 | Jagged dark shadow nubs remain along the product base edge; remove the edge shadow cleanly without biting the product. |
@@ -76,9 +82,9 @@ Add new priorities, constraints, or case-specific notes below this line.
 
 ### Next focus
 
-- `backdrop_patch` (6 cases, paper score 17.43): Inspect top cases; fix wash paper field/mask margin around dark/thin objects and shadows.
 - `product_damage` (5 cases, paper score 17.43): Inspect mask/guard; protect product or feature regions and enforce product_delta gate.
 - `closeup_review` (7 cases, paper score 0.00): Human review of close-up result against comment.
+- `backdrop_patch` (5 cases, paper score 0.00): Inspect top cases; fix wash paper field/mask margin around dark/thin objects and shadows.
 - `background_objects_remaining` (5 cases, paper score 0.00): Close-up/wash prop removal: detect and heal foreign objects while protecting product.
 - `edge_shadow_artifact` (3 cases, paper score 0.00): Jagged dark shadow nubs remain along the product base edge; remove the edge shadow cleanly without biting the product.
 - `closeup_washout` (2 cases, paper score 0.00): Cap or skip lightness on close-ups; preserve dark/textured fabric luminance.
@@ -107,7 +113,7 @@ Add new priorities, constraints, or case-specific notes below this line.
 - `new_2026-12-14_0002` [ok/unchanged] modes=edge_shadow_artifact score=0.0 prod=0.133
 - `new_2026-12-14_0007` [ok/unchanged] modes=clean_numeric score=0.0 prod=0.026
 - `p20_1634_0040` [ok/unchanged] modes=product_damage score=0.0 prod=0.063
-- `corpus_IMG_0047` [ok/unchanged] modes=backdrop_patch,product_damage score=17.43 prod=0.0
+- `corpus_IMG_0047` [ok/unchanged] modes=product_damage score=17.43 prod=0.0
 - `h50_NRR5999__0002` [ok/unchanged] modes=hanger_artifact score=0.0 prod=0.054 - removing part of hanger
 - `h50_NSI9326__0007` [ok/unchanged] modes=background_objects_remaining score=0.0 prod=0.0 - lotf of foreign objects in background
 - `new_2026-12-14_0015` [ok/unchanged] modes=backdrop_patch score=0.0 prod=0.083 - birthmark

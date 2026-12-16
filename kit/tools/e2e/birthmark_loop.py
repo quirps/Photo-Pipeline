@@ -359,12 +359,14 @@ def _failure_modes(rec: dict, comment: str) -> list[str]:
                 modes.add("closeup_artifact")
         else:
             if not phantom:
-                if mark_score >= 5.0:
-                    modes.add("backdrop_patch")
-                elif mark_score > 0.5:
-                    modes.add("minor_backdrop_mark")
-                if shadow_score >= SHADOW_RESIDUE_FAIL:
-                    modes.add("shadow_residue")
+                border_erased = _erased_border_signal(rec)
+                if not border_erased:
+                    if mark_score >= 5.0:
+                        modes.add("backdrop_patch")
+                    elif mark_score > 0.5:
+                        modes.add("minor_backdrop_mark")
+                    if shadow_score >= SHADOW_RESIDUE_FAIL:
+                        modes.add("shadow_residue")
                 outline_kind = str(rec.get("outline_kind") or "halo")
                 if outline >= OUTLINE_HALO_FAIL and outline_kind != "shadow_edge":
                     modes.add("outline_halo")
@@ -375,7 +377,7 @@ def _failure_modes(rec: dict, comment: str) -> list[str]:
                     modes.add("background_objects_remaining")
                 if (
                     edge_shadow >= EDGE_SHADOW_DELTA_FAIL
-                    and not _erased_border_signal(rec)
+                    and not border_erased
                 ):
                     modes.add("edge_shadow_artifact")
     if not modes:

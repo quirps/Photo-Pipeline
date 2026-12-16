@@ -21,3 +21,9 @@ Source: operator review of the expanded-overnight HTML report (`reports/birthmar
 `sets/feedback-2026-12-16/manifest.csv`: 21 operator-labelled cases above plus 16 historical controls from `feedback.jsonl` without labels.
 Current calibration on the 21 verified labels: **20 / 21 matched (95.2%)**.
 Known miss: `new_2026-12-14_0007` (`edge_shadow_artifact` too subtle for the tight-band high-pass delta).
+
+## Operator answers after first calibration
+
+- `new_2026-12-14_0007`: same jagged-shadow class as `_0002`/`_0004`; subtle inner-rim nubs should fail.
+- `corpus_IMG_0047`: removed top title is part of the product cover; `product_damage` confirmed as the primary mode.
+- `corpus_NMB16350__0001`: bottom table shadow/edge should be removed as background; `background_objects_remaining` confirmed.
