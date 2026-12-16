@@ -254,7 +254,7 @@ class SettingsActivity : Activity() {
             if (ok && !indeterminate) bar.progress = bar.max
             dialog.setCancelable(true)
             dialog.setCanceledOnTouchOutside(true)
-            dialog.window?.decorView?.setOnClickListener { if (dialog.isCancelable) dialog.dismiss() }
+            dialog.window?.decorView?.setOnClickListener { dialog.dismiss() }
         }
     }
 
