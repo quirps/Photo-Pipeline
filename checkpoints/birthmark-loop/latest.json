@@ -1,38 +1,28 @@
 {
-  "generated_at": "2026-12-15T20:52:54.940125+00:00",
-  "loop_id": "feedback-2026-12-15-fix1g",
+  "generated_at": "2026-12-15T23:25:37.786895+00:00",
+  "loop_id": "feedback-2026-12-15-fix1k",
   "status": "completed",
   "exit_reason": "completed",
   "iteration": 1,
   "completed": 36,
   "total": 36,
-  "elapsed_s": 116.9,
+  "elapsed_s": 118.4,
   "last_case": "new_2026-12-14_0100",
   "frozen_modes": [],
   "mode_history": {
     "backdrop_patch": {
       "count": 7,
-      "paper_score_total": 40.31,
+      "paper_score_total": 21.42,
       "stale_iterations": 0
     },
     "background_objects_remaining": {
-      "count": 6,
-      "paper_score_total": 12.45,
+      "count": 7,
+      "paper_score_total": 21.23,
       "stale_iterations": 0
     },
     "hanger_artifact": {
       "count": 2,
-      "paper_score_total": 8.94,
-      "stale_iterations": 0
-    },
-    "minor_backdrop_mark": {
-      "count": 4,
-      "paper_score_total": 10.34,
-      "stale_iterations": 0
-    },
-    "outline_halo": {
-      "count": 2,
-      "paper_score_total": 8.94,
+      "paper_score_total": 0.0,
       "stale_iterations": 0
     },
     "closeup_washout": {
@@ -45,72 +35,70 @@
       "paper_score_total": 0.0,
       "stale_iterations": 0
     },
+    "outline_halo": {
+      "count": 1,
+      "paper_score_total": 13.7,
+      "stale_iterations": 0
+    },
     "product_damage": {
       "count": 2,
       "paper_score_total": 0.0,
       "stale_iterations": 0
+    },
+    "minor_backdrop_mark": {
+      "count": 1,
+      "paper_score_total": 0.56,
+      "stale_iterations": 0
     }
   },
   "guard": {},
-  "stage_hash": "95301ec09eefaca9",
+  "stage_hash": "7eea7d1922ccb5e5",
   "model": "birefnet-general-lite",
   "baseline_summary": "C:\\Users\\Joe\\Documents\\Playground\\photo-pipeline\\.ai\\harness\\birthmark\\gold-birefnet-2026-12-14\\summary.json",
   "target_pass_rate": 0.95,
   "missing": [],
   "summary": {
-    "loop_id": "feedback-2026-12-15-fix1g",
+    "loop_id": "feedback-2026-12-15-fix1k",
     "iteration": 1,
-    "stage_hash": "95301ec09eefaca9",
+    "stage_hash": "7eea7d1922ccb5e5",
     "model": "birefnet-general-lite",
     "dataset": "C:\\Users\\Joe\\Documents\\Playground\\photo-pipeline\\gold-set",
     "count": 36,
     "ok": 36,
     "missing": [],
     "changes": {
-      "improved": 3,
-      "unchanged": 4,
-      "fixed": 29
+      "improved": 2,
+      "fixed": 32,
+      "unchanged": 2
     },
-    "paper_score_total": 51.51,
-    "paper_product_delta_total": 2.3,
-    "quality_pass": 29,
-    "pass_rate": 80.6,
+    "paper_score_total": 22.84,
+    "paper_product_delta_total": 2.25,
+    "quality_pass": 30,
+    "pass_rate": 83.3,
     "target_pass_rate": 95.0,
     "failure_modes": {
       "backdrop_patch": {
         "count": 7,
-        "paper_score_total": 40.31,
+        "paper_score_total": 21.42,
         "product_delta_total": 0.51,
         "action": "Inspect top cases; fix wash paper field/mask margin around dark/thin objects and shadows."
       },
       "background_objects_remaining": {
-        "count": 6,
-        "paper_score_total": 12.45,
-        "product_delta_total": 0.27,
+        "count": 7,
+        "paper_score_total": 21.23,
+        "product_delta_total": 0.28,
         "action": "Close-up/wash prop removal: detect and heal foreign objects while protecting product."
       },
       "hanger_artifact": {
         "count": 2,
-        "paper_score_total": 8.94,
-        "product_delta_total": 0.11,
+        "paper_score_total": 0.0,
+        "product_delta_total": 0.06,
         "action": "Whole-hanger preservation policy; never partial wire/hook removal."
       },
-      "minor_backdrop_mark": {
-        "count": 4,
-        "paper_score_total": 10.34,
-        "product_delta_total": 0.15,
-        "action": "Low-priority backdrop polish; batch with backdrop_patch fix."
-      },
-      "outline_halo": {
-        "count": 2,
-        "paper_score_total": 8.94,
-        "product_delta_total": 0.11,
-        "action": "Reduce feather/mask edge halo; add outline metric."
-      },
       "clean_numeric": {
-        "count": 14,
+        "count": 15,
         "paper_score_total": 0.67,
-        "product_delta_total": 1.12,
+        "product_delta_total": 1.16,
         "action": "No numeric failure; verify against saved comment if marked."
       },
       "closeup_washout": {
@@ -131,38 +119,50 @@
         "product_delta_total": 0.02,
         "action": "Out of scope for staging; exclude from fix loop and note in review."
       },
+      "outline_halo": {
+        "count": 1,
+        "paper_score_total": 13.7,
+        "product_delta_total": 0.01,
+        "action": "Reduce feather/mask edge halo; add outline metric."
+      },
       "product_damage": {
         "count": 2,
         "paper_score_total": 0.0,
         "product_delta_total": 0.26,
         "action": "Inspect mask/guard; protect product or feature regions and enforce product_delta gate."
+      },
+      "minor_backdrop_mark": {
+        "count": 1,
+        "paper_score_total": 0.56,
+        "product_delta_total": 0.0,
+        "action": "Low-priority backdrop polish; batch with backdrop_patch fix."
       }
     },
     "next_focus": [
-      "`backdrop_patch` (7 cases, paper score 40.31): Inspect top cases; fix wash paper field/mask margin around dark/thin objects and shadows.",
-      "`background_objects_remaining` (6 cases, paper score 12.45): Close-up/wash prop removal: detect and heal foreign objects while protecting product.",
-      "`minor_backdrop_mark` (4 cases, paper score 10.34): Low-priority backdrop polish; batch with backdrop_patch fix.",
-      "`hanger_artifact` (2 cases, paper score 8.94): Whole-hanger preservation policy; never partial wire/hook removal.",
-      "`outline_halo` (2 cases, paper score 8.94): Reduce feather/mask edge halo; add outline metric.",
+      "`backdrop_patch` (7 cases, paper score 21.42): Inspect top cases; fix wash paper field/mask margin around dark/thin objects and shadows.",
+      "`background_objects_remaining` (7 cases, paper score 21.23): Close-up/wash prop removal: detect and heal foreign objects while protecting product.",
+      "`outline_halo` (1 cases, paper score 13.70): Reduce feather/mask edge halo; add outline metric.",
       "`closeup_washout` (2 cases, paper score 0.38): Cap or skip lightness on close-ups; preserve dark/textured fabric luminance.",
       "`closeup_review` (2 cases, paper score 0.00): Human review of close-up result against comment.",
-      "`product_damage` (2 cases, paper score 0.00): Inspect mask/guard; protect product or feature regions and enforce product_delta gate."
+      "`hanger_artifact` (2 cases, paper score 0.00): Whole-hanger preservation policy; never partial wire/hook removal.",
+      "`product_damage` (2 cases, paper score 0.00): Inspect mask/guard; protect product or feature regions and enforce product_delta gate.",
+      "`minor_backdrop_mark` (1 cases, paper score 0.56): Low-priority backdrop polish; batch with backdrop_patch fix."
     ],
     "by_category": {
       "debris_clutter": {
         "count": 1,
         "closed": 1,
-        "paper_score_total": 12.08,
+        "paper_score_total": 7.16,
         "product_delta_total": 0.05,
         "outline_score_total": 0.0,
-        "prop_score_total": 61.31
+        "prop_score_total": 60.39
       },
       "paper_product": {
         "count": 5,
-        "closed": 3,
-        "paper_score_total": 8.94,
-        "product_delta_total": 0.34,
-        "outline_score_total": 21.48,
+        "closed": 5,
+        "paper_score_total": 0.0,
+        "product_delta_total": 0.28,
+        "outline_score_total": 2.53,
         "prop_score_total": 0.0
       },
       "cookware_houseware": {
@@ -194,7 +194,7 @@
         "closed": 2,
         "paper_score_total": 0.0,
         "product_delta_total": 0.12,
-        "outline_score_total": 1.02,
+        "outline_score_total": 1.0,
         "prop_score_total": 65.09
       },
       "craft_decor": {
@@ -224,10 +224,10 @@
       "electronics_cables_hardware": {
         "count": 9,
         "closed": 9,
-        "paper_score_total": 28.51,
+        "paper_score_total": 13.7,
         "product_delta_total": 0.5,
-        "outline_score_total": 11.68,
-        "prop_score_total": 0.0
+        "outline_score_total": 12.94,
+        "prop_score_total": 25.15
       },
       "glassware": {
         "count": 1,
@@ -242,7 +242,7 @@
       {
         "tag": "debris_20261206T095830_1000002439",
         "category": "debris_clutter",
-        "score": 12.08,
+        "score": 7.16,
         "product_delta": 0.049,
         "status": "ok",
         "change": "improved",
@@ -257,17 +257,15 @@
       {
         "tag": "h50_NRR5999__0002",
         "category": "paper_product",
-        "score": 4.44,
-        "product_delta": 0.056,
+        "score": 0.0,
+        "product_delta": 0.025,
         "status": "ok",
-        "change": "unchanged",
+        "change": "fixed",
         "closeup_guard": false,
         "marked": true,
         "comment": "removing part of hanger",
         "failure_modes": [
-          "hanger_artifact",
-          "minor_backdrop_mark",
-          "outline_halo"
+          "hanger_artifact"
         ]
       },
       {
@@ -372,7 +370,7 @@
         "tag": "new_2026-12-14_0099",
         "category": "bags_accessories",
         "score": 0.0,
-        "product_delta": 0.051,
+        "product_delta": 0.05,
         "status": "ok",
         "change": "fixed",
         "closeup_guard": false,
@@ -453,31 +451,19 @@
         ]
       },
       {
-        "tag": "p20_1629_0026",
-        "category": "electronics_cables_hardware",
-        "score": 0.84,
-        "product_delta": 0.04,
-        "status": "ok",
-        "change": "improved",
-        "closeup_guard": false,
-        "marked": false,
-        "comment": "",
-        "failure_modes": [
-          "minor_backdrop_mark"
-        ]
-      },
-      {
         "tag": "p20_1629_0041",
         "category": "electronics_cables_hardware",
-        "score": 27.67,
-        "product_delta": 0.007,
+        "score": 13.7,
+        "product_delta": 0.008,
         "status": "ok",
         "change": "improved",
         "closeup_guard": false,
         "marked": true,
         "comment": "",
         "failure_modes": [
-          "backdrop_patch"
+          "backdrop_patch",
+          "background_objects_remaining",
+          "outline_halo"
         ]
       },
       {
@@ -526,33 +512,31 @@
       {
         "tag": "wg_NRR5999__0002",
         "category": "paper_product",
-        "score": 4.5,
-        "product_delta": 0.052,
+        "score": 0.0,
+        "product_delta": 0.029,
         "status": "ok",
-        "change": "unchanged",
+        "change": "fixed",
         "closeup_guard": false,
         "marked": true,
         "comment": "removing part of hanger",
         "failure_modes": [
-          "hanger_artifact",
-          "minor_backdrop_mark",
-          "outline_halo"
+          "hanger_artifact"
         ]
       }
     ],
-    "timing_p50_s": 2.8,
-    "timing_p95_s": 3.78,
-    "timing_mean_s": 2.64,
-    "outline_score_total": 57.36,
-    "prop_score_total": 136.04,
-    "prop_cases": 3,
+    "timing_p50_s": 2.78,
+    "timing_p95_s": 3.79,
+    "timing_mean_s": 2.67,
+    "outline_score_total": 39.65,
+    "prop_score_total": 160.27,
+    "prop_cases": 4,
     "hanger_loss_cases": 5,
     "product_detail_loss_mean": 0.02,
     "closeup_product_spot_score_total": 0.0,
     "frozen_modes": [],
-    "elapsed_s": 116.9,
-    "results_jsonl": "C:\\Users\\Joe\\Documents\\Playground\\photo-pipeline\\.ai\\harness\\birthmark\\loop\\feedback-2026-12-15-fix1g\\iter-01\\results.jsonl",
-    "images_dir": "C:\\Users\\Joe\\Documents\\Playground\\photo-pipeline\\.ai\\harness\\birthmark\\loop\\feedback-2026-12-15-fix1g\\iter-01\\images"
+    "elapsed_s": 118.3,
+    "results_jsonl": "C:\\Users\\Joe\\Documents\\Playground\\photo-pipeline\\.ai\\harness\\birthmark\\loop\\feedback-2026-12-15-fix1k\\iter-01\\results.jsonl",
+    "images_dir": "C:\\Users\\Joe\\Documents\\Playground\\photo-pipeline\\.ai\\harness\\birthmark\\loop\\feedback-2026-12-15-fix1k\\iter-01\\images"
   },
   "directives": "# Directives for the gold evaluation loop\n\nThe loop reads this file and includes it in each checkpoint.\n\nCurrent direction:\n\n- Iterate on marked failures until the gold quality pass rate is >= 95%.\n- Priority order: product damage / removed features -> background objects remaining -> cookware/cables backdrop patches -> close-up washout -> hanger/outline.\n- Do not enable GPU, dynamic warming, or production default changes until the full gold guard passes.\n- Keep checkpoints updated after every iteration; missing images must never stall a run.\n\nAdd new priorities, constraints, or case-specific notes below this line.\n\n- Target sets stay small: the marked feedback cases plus a few controls, never\n  more than 50 tags; use fewer (5-15) when testing one specific failure mode.\n- Keep a variety of failure modes in the set; rotate strategy hypotheses every\n  iteration and log them in `strategies.md` (kept / rejected / evidence).\n- Never count a score win that deletes a product part the rembg mask missed;\n  check `product_delta_mean` blind spots visually on changed cases.\n- Run the full 441-case gold guard only when keeping a strategy, not per probe.",
   "checkpoint": "C:\\Users\\Joe\\Documents\\Playground\\photo-pipeline\\checkpoints\\birthmark-loop"

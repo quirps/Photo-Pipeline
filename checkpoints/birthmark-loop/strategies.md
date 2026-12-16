@@ -127,6 +127,42 @@ plus `p20_1629_0026` and `new_2026-12-14_0100` (the two guard-gate touched cases
   pair `NRR5999` 4.5, then <=3.9 marks (`h50_NRR5993__0001`, `NMB16398__0004`,
   `NRR6000__0002`, `NMB16337__0004`, `NRR5997__0002`).
 
+## Self-loop 2026-12-15 (after c029d8e)
+
+### L1 - Border-banded local paper-field residual correction (REJECTED)
+- Hypothesis: faint border/corner synthetic blobs on hanger/garment shots
+  (4.5, 4.44, 3.9, 2.8, 2.73) come from the quadratic field ignoring real
+  low-frequency paper tone.
+- Probe: `WASH_LOCAL_FIELD` with residual blur from clean seed (PCT 2%,
+  border ramp 25% frame): 12-tag total 58.96 -> 37.8; hanger pair/NRR5993/
+  NRR6000 -> 0; center marks preserved.
+- Full 36-set `fix1i`: pass 77.8%, paper 37.05 (outline fails rose on 0025).
+- Full gold `gold-fix1i-2026-12-15`: gate FAILED with 6 new regressions
+  (`NRC25052` pair 2.6/2.65, `NRC25180` pair 4.34/4.38, `new_0001` 2.64,
+  `new_0142` 5.5). Reverted the local-field code.
+
+### L2 - Deep-shadow abort only when core is large (KEPT)
+- `SHADOW_PEEL_DEEP_ABORT_FRAC` 0.02: 0041 deep core 0.72% frame (peel now
+  runs, 27.66 -> 13.72); 0116 deep core 8.3% (still aborts, stays 0).
+
+### L3 - `_paper_field` clamp only for confined seeds (REJECTED)
+- Gold gate `gold-fix1k-2026-12-15`: total 61.25 (best) but 3 new regressions
+  (`h50_NRR5998__0003` 6.58, `new_0054` 3.86, `new_0055` 2.41). Margin sweep
+  10/15/20/35 is non-monotonic and trades hanger fixes against those cases
+  (margin 10: hanger pair 10.7, margin 15: NRR5998 12.4). Not robust; reverted
+  to hard clamp (default `PIPELINE_PAPER_FIELD_WIDE_MARGIN=-1`).
+
+### L3 old note - `_paper_field` clamp only for confined seeds
+- Hypothesis: unconditional clamp of the quadratic to the seed 2-98 percentile
+  flattens natural border gradient into a ~6 L band read as synthetic patch.
+- Change: if seed spans >50% of width and height, allow extrapolation with a
+  +/-20 L margin instead of hard clamp.
+- Probes: +/-20 best (vs +/-35 or unbounded: unbounded caused wash fallback on
+  wg_NRR5999). 36-set `fix1k`: pass **83.3%** (30/36), paper score **22.84**;
+  hanger pair 4.5/4.44 -> 0, 0026 0.84 -> 0, debris 12.08 -> 7.16, 0041 13.7.
+  Remaining fails: 0041 13.7, debris 7.16, wg_NMZ9085 0.56.
+- Full gold running as `guard-fix1k`.
+
 ## Remaining after S5 (36-case set)
 - Score left: `p20_1629_0041` 13.7, debris 12.1 (shadow core deeper than the
   peel or inside the raw mask), plus small marks (<= 4.5): hanger pair

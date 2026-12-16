@@ -41,6 +41,9 @@ WASH_GLASS_FEATHER = float(os.environ.get("PIPELINE_WASH_GLASS_FEATHER", "6.0"))
 WASH_PROP_MIN_INK = float(os.environ.get("PIPELINE_WASH_PROP_MIN_INK", "0.02"))
 WASH_PROPS_ENABLED = os.environ.get("PIPELINE_WASH_PROPS", "1") != "0"
 WASH_PROP_MIN_AREA_PCT = float(os.environ.get("PIPELINE_WASH_PROP_MIN_AREA_PCT", "0.04"))
+PAPER_FIELD_WIDE_CLAMP = float(
+    os.environ.get("PIPELINE_PAPER_FIELD_WIDE_MARGIN", "-1")
+)
 # Fail-safe backdrop guard. The wash replaces everything outside the u2net mask
 # with paper; if u2net labels part of the product as background (a tag lying on
 # a garment, a low-contrast pale object) that product gets erased. This guard
@@ -345,6 +348,9 @@ SHADOW_PEEL_DEEP = float(os.environ.get("PIPELINE_SHADOW_PEEL_DEEP", "100"))
 SHADOW_PEEL_MAX_FRAC = float(os.environ.get("PIPELINE_SHADOW_PEEL_MAX_FRAC", "0.5"))
 SHADOW_PEEL_PASSES = int(os.environ.get("PIPELINE_SHADOW_PEEL_PASSES", "1"))
 SHADOW_PEEL_RIM_PCT = float(os.environ.get("PIPELINE_SHADOW_PEEL_RIM_PCT", "0"))
+SHADOW_PEEL_DEEP_ABORT_FRAC = float(
+    os.environ.get("PIPELINE_SHADOW_PEEL_DEEP_ABORT_FRAC", "0.02")
+)
 # Strip thin, near-black, low-chroma horizontal props (rails, bars, hangers) that
 # the segmenter merged into the product where they touch the garment. Linear
 # opening finds long horizontal dark runs; only components that are wide and
@@ -537,6 +543,13 @@ def _peel_connected_shadow(
         for d_index in range(1, d_count):
             if int(d_stats[d_index, cv2.CC_STAT_AREA]) >= min_core:
                 deep_big[d_labels == d_index] = 255
+    deep_core_fraction = float((deep_big > 0).mean())
+    info["deep_core_fraction"] = round(deep_core_fraction, 5)
+    if deep_core_fraction < SHADOW_PEEL_DEEP_ABORT_FRAC:
+        # A small dark core (e.g. the shadowed side of an object) is fine to
+        # leave next to a peeled outer shadow; only a large dark shadow band
+        # makes a partial peel read as a ragged seam.
+        deep_big = np.zeros_like(deep_big)
     deep_near = cv2.dilate(deep_big, _ellipse(3)) > 0
     passes = 0
     for passes in range(1, max(1, int(SHADOW_PEEL_PASSES)) + 1):
@@ -546,6 +559,8 @@ def _peel_connected_shadow(
             break
         if deep_near.any():
             blocked = set(np.unique(labels[deep_near & (all_u8 > 0)]).tolist())
+            blocked.discard(0)
+            info["deep_blocked"] = len(blocked)
             outside_labels -= blocked
             if not outside_labels:
                 break
@@ -1109,13 +1124,26 @@ def _paper_field(image: np.ndarray, seed: np.ndarray) -> np.ndarray:
         ],
         axis=-1,
     )
-    # Clamp to the seed's robust value range. When the paper sample is confined
-    # to one sliver of the frame (a big transparent object leaving only a corner
-    # of bare surface), the quadratic extrapolates wildly and would otherwise
-    # clip to 0 across the frame.
+    # Clamp to the seed's robust value range only when the paper sample is
+    # confined to one sliver of the frame (a big transparent object leaving only
+    # a corner of bare surface): there the quadratic extrapolates wildly. When
+    # the seed spans the frame, clamping clips the natural border gradient into
+    # a flat band that reads as a synthetic patch.
+    wide = (
+        (float(np.percentile(xs, 95)) - float(np.percentile(xs, 5))) > 0.5 * width
+        and (float(np.percentile(ys, 95)) - float(np.percentile(ys, 5))) > 0.5 * height
+    )
     channels = []
     for beta, (low, high) in zip(coeffs, ranges):
-        channels.append(np.clip(grid_design @ beta, low, high))
+        grid_values = grid_design @ beta
+        wide_margin = PAPER_FIELD_WIDE_CLAMP
+        if not wide or wide_margin < 0:
+            grid_values = np.clip(grid_values, low, high)
+        else:
+            # Allow the natural border gradient to extrapolate a little past
+            # the sampled range without letting an edge blow up.
+            grid_values = np.clip(grid_values, low - wide_margin, high + wide_margin)
+        channels.append(grid_values)
     small = np.stack(channels, axis=-1).astype(np.float32)
     return cv2.resize(small, (width, height), interpolation=cv2.INTER_CUBIC)
 
