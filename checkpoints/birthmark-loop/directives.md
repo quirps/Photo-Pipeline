@@ -40,3 +40,33 @@ Add new priorities, constraints, or case-specific notes below this line.
 - `new_2026-12-14_0007` is the same jagged-shadow class as `_0002`/`_0004`; subtle inner-rim nubs should fail too. Treat as a known metric miss until contour/inner-rim detection captures it.
 - `corpus_IMG_0047`: the removed top title belongs to the product cover; `product_damage` is the correct primary mode (suppress consequence modes like `backdrop_patch` when border erasure is the cause).
 - `corpus_NMB16350__0001`: the bottom table shadow/edge is expected background removal; `background_objects_remaining` is correct and the stage should peel/remove that border band without eating the camera.
+
+## 2026-12-16 pre-GCP validation / Docker / main-flow coupling
+
+- Before any Docker/GCP/L4 deployment or production-default change, run the pre-GCP
+  home validation in `HANDOFF-background-remover-gcp-2026-12-16.md`: full regression +
+  `run-tests.ps1 -Full` (real rembg/emulator/browser), bgremover/Linux live tests,
+  full gold guard baseline + `guard_gate.py`, `bench_burst.py` timing baseline, and a
+  frozen 150-image stratified validation set (local outputs + metrics saved locally;
+  never commit photos).
+- Keep iterating this loop on the calib5 failure modes in priority order:
+  `product_damage` -> `hanger_artifact` -> `edge_shadow_artifact` -> `backdrop_patch`
+  (then remaining clusters). Keep S10-S13 evaluator/taxonomy calibration and
+  operator-label agreement >= 20/21; log every kept/rejected strategy in
+  `strategies.md`; run full gold guard after each kept change; re-run the full
+  992/1075 expanded set after the feedback subset is stable.
+- Metadata-aware staging (S14-S18, once a raw GetItem payload is captured and persisted
+  by the extension): border-connected product rescue, prop-removal gating by item
+  type, product-integrity rollback to original, metadata-scoped whole-hanger
+  protection, rim shadow peel + inner-rim contour metric. All images belong to a part
+  number; join GetItem title/description/category/`Specifications`/pictures by part
+  number, with `sha1` + `sha256` linkage from the daily/probe manifests.
+- Deployment order: 150-image local-vs-Docker comparison on GCP L4 must show no
+  quality regressions and be documented before integrating with the work/home/phone
+  batch flow. Reuse the same `/stage`, `/daily-batch`, `/daily-batch/raw` contract;
+  keep home CPU/GTX path as fallback; keep the public repo free of photos/tokens.
+- See also `HANDOFF-daily-relay-2026-12-16.md` for the single-photo relay probe and
+  manifest/hash scheme, and `HANDOFF-background-remover-gcp-2026-12-16.md` for the full
+  phase plan and main-flow UI requirements (item cards with image counts, X+confirm
+  removal, per-image relay/stage monitoring, reports/failure modes, manual tags, and
+  GetItem metadata per part).

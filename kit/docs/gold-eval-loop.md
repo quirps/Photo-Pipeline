@@ -105,3 +105,8 @@ Steer the loop by:
 - **Guard runs:** full gold after every accepted subset improvement.
 - **Efficiency track:** enable GPU/dynamic warming only after >= 95% quality bar; start with 50-image bursts on one warm L4 GPU, measure p50/p95 latency and mask equivalence against CPU, then scale to larger models if needed.
 - **Cost guardrail:** keep batch/evals on cached masks or spot; keep a warm GPU off until the quality bar and burst plan are validated.
+- **Pre-GCP validation & Docker/local comparison:** before building the GCP L4 Docker
+  batch, run the home pre-GCP baseline + 150-image stratified validation set and
+  compare local vs container metrics/latency/cost as specified in
+  `HANDOFF-background-remover-gcp-2026-12-16.md`. Reuse the daily/probe manifest
+  (`sha1` + `sha256` + GetItem) and `HANDOFF-daily-relay-2026-12-16.md` relay contract.

@@ -41,6 +41,61 @@ Gaps / not present yet:
 - GetItem metadata capture from the main page is not landed yet; the relay probe and
   manifests already carry `sha1` + `sha256` + normalized GetItem fields.
 
+## Coupled prior decisions / eval-loop state (carry forward, do not contradict)
+
+Read these with this plan:
+- `DIRECTIVE-E2E-TESTS.md` — real-component E2E is mandatory (`run-tests.ps1 -Full`
+  runs `kit/tools/e2e/run_full.py`: real main+stage servers, real rembg, emulator +
+  APK, headless browser). Unit/pytest alone is not enough.
+- `AGENTS.md` — hard rules: work PC never runs rembg (it OOMs); home PC owns heavy
+  compute; repo is PUBLIC (never commit photos, tokens, secrets, `daily-incoming`/
+  training media); push after every commit; pull before starting; source of truth is
+  `kit/`.
+- `checkpoints/birthmark-loop/UPDATE-2026-12-16.md`, `latest.md`, `directives.md`,
+  `strategies.md`, `operator-feedback-2026-12-16.md` — latest loop state
+  (`feedback-2026-12-16-calib5`): 37-case loop 83.8% pass (31/37), operator label
+  agreement 20/21 (95.2%, only miss `new_2026-12-14_0007` subtle inner-rim jagged
+  shadow); top failure modes product_damage (5), backdrop_patch (5), closeup_review
+  (7), background_objects_remaining (4), edge_shadow_artifact (3), hanger_artifact
+  (1); kept strategies S1-S13 (guard skips, prop hull guard, shadow peel, close-up
+  keep-original, rim policy, hanger whole-protect, evaluator v2, EXIF preview fix,
+  operator-review calibration S10-S12, border-band skip S13). Open stage work:
+  jagged shadow peel (0002/0004/0007), erased cover/garment parts (0037, 0040),
+  title text protection (0047), hanger partial (`h50_NRR5999__0002`).
+- `kit/docs/gold-eval-loop.md` — quality bar >= 95% + full gold guard (441 cases,
+  expected modes) with 0 regressions before GPU/faster path or production default
+  changes; 50-image L4 burst + mask-equivalence + cost guardrails on the efficiency
+  track; `bench_burst.py` scaffold (`--require-gate` refuses until quality+guard pass).
+- `kit/docs/pipeline-full-sweep.md` — invariants I1-I11 (unique stage dir, artifacts
+  match raw, no shared/moved wrong image, barcode attribution, 5-7 relay capacity,
+  sessions sane, relay integrity, no stuck work, trace, staging honest).
+- `kit/docs/operator-flow.md`, `kit/docs/testing.md`, `kit/docs/daily-batch.md`.
+- `HANDOFF-daily-relay-2026-12-16.md` — daily relay probe + single-photo manifest
+  (sha1/sha256 + GetItem fields), `/daily-batch/raw` streaming endpoint (stage service
+  0.2.3), phone Test home server / Send test zip (0.5.3), stage_service log inspection.
+  The 150-image/validation and GetItem packaging work must reuse that manifest and
+  hash scheme (sha1+sha256, part number join, raw GetItem preserved).
+- Item-aware staging strategy discussed for the next loop (S14-S18): border-connected
+  product rescue in `_wash_backdrop_guard`; prop-removal gating by item type;
+  product-integrity rollback to original; metadata-scoped whole-hanger protection;
+  rim shadow peel + inner-rim contour metric; metadata/reference-image priors from
+  GetItem title/description/category/`Specifications`/pictures. Keep operator priority:
+  product_damage > hanger > edge_shadow > backdrop_patch.
+
+### GetItem metadata status (audited 2026-12-16)
+
+No structured GetItem payloads were persisted today. The extension only fetches
+GetItem in the page session in memory (target-card condition panel /
+`pipeline:analyze-condition`; server `CONDITION_CACHE` is in-memory only). On the work
+PC today: `data/sessions/2026-12-16-001/session.json` has 0 cards;
+`data/items.json` has 0 populated titles/stationItemIds; `data/part_meta/` empty;
+no `/api/analyze-condition` requests in `data/pipeline.log`. `data/learning/feedback.jsonl`
+has 31 events today (brighter/other/request/color/focus/background) that mention
+titles/descriptions in text, but not raw GetItem schema. Therefore the extension must
+persist the full GetItem response per part (server endpoint/local store) before
+metadata-aware staging can train/eval on it; capture one raw payload first to lock the
+`Specifications` shape.
+
 ## Phase 1 — home PC background-remover validation BEFORE Docker/GCP
 
 Run on home PC. Do not run rembg on the work PC.
@@ -85,26 +140,37 @@ Run on home PC. Do not run rembg on the work PC.
 
 Exit criteria for Phase 1:
 - All unit/contract suites pass; `test_stage_service.py` passes incl. `/daily-batch/raw`.
-- Full gold guard runs cleanly, record saved; known gaps logged (latest feedback
-  checkpoint `feedback-2026-12-16-calib5`: 37-case loop 83.8% pass, label agreement
-  20/21 (95.2%); top modes product_damage 5, backdrop_patch 5, background_objects 4,
-  closeup_review 7, edge_shadow 3, hanger 1; full expanded set not re-run with new
-  metrics; known miss `new_2026-12-14_0007` contour/inner-rim shadow).
-- 150-image baseline outputs + metrics stored for comparison.
+- Full gold guard runs cleanly with 0 gate regressions vs
+  `gold-birefnet-2026-12-14` (or record exact regressions to resolve first); known
+  gaps logged (latest feedback checkpoint `feedback-2026-12-16-calib5`: 37-case loop
+  83.8% pass, label agreement 20/21 (95.2%); top modes product_damage 5,
+  backdrop_patch 5, background_objects 4, closeup_review 7, edge_shadow 3, hanger 1;
+  full expanded set not re-run with new metrics; known miss `new_2026-12-14_0007`
+  contour/inner-rim shadow).
+- 150-image baseline outputs + metrics stored under a tracked/ignored split that
+  never commits photos (e.g. local validation set + tracked manifest/hashes only).
 
 ## Phase 2 — more eval loops / finalize quality
 
 - Continue the birthmark loop on the operator-labelled feedback set
   (`checkpoints/birthmark-loop/directives.md`; resume with same `--loop-id`) addressing
   highest-impact modes first: product_damage -> hanger -> edge_shadow -> backdrop_patch.
+- Carry forward the S10-S13 calibration/eval rules and the retained S1-S9 stage fixes
+  from `checkpoints/birthmark-loop/strategies.md`; do not regress the operator-label
+  agreement (20/21) or the current pass rate; add every new labeled case to the
+  feedback manifest and keep label calibration reported in each checkpoint.
 - Re-run full gold guard after each kept strategy; log kept/rejected hypotheses in
-  `checkpoints/birthmark-loop/strategies.md`.
-- Re-run the full 992/1075 expanded set once the feedback subset is stable; capture
-  label coverage and false positives/negatives.
+  `checkpoints/birthmark-loop/strategies.md`. Re-run the full 992/1075 expanded set
+  once the feedback subset is stable; capture label coverage and false positives/negatives.
+- Re-run `kit\tools\run-tests.ps1 -Full`, `bgremover/tests/live_linux.sh`, and the
+  150-image Docker comparison (Phase 3) after each accepted strategy before advancing
+  the quality bar or GPU path.
 - Extend with item-aware priors from GetItem (title/description/category/specs +
-  reference pictures) once a raw GetItem payload is captured; planned strategies:
-  border-connected product rescue, prop-removal gating, product-integrity rollback to
-  original, metadata-scoped whole-hanger protection, rim shadow peel + inner-rim metric.
+  reference pictures) once a raw GetItem payload is captured; planned strategies
+  S14-S18: border-connected product rescue, prop-removal gating, product-integrity
+  rollback to original, metadata-scoped whole-hanger protection, rim shadow peel +
+  inner-rim metric. Couple these with the existing feedback loop and operator marking
+  UI (tags/failure modes saved to `data/learning/feedback.jsonl` / gold labels).
 - Decide/record "training finalized" definition: dataset/manifest completeness and
   eval bar (>=95% pass, 0 guard regressions) vs model fine-tune (would need a new
   training script + GPU environment).

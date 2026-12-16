@@ -10,6 +10,11 @@ endpoint was up. This change adds a single-photo probe, item-aware manifests
 (sha1 + sha256 + GetItem info), and a streaming raw upload route to make that
 path debuggable and safer for multi-GB zips.
 
+This is the transport/manifest piece of the broader pre-GCP background-remover,
+150-image Docker comparison, and main-flow batch UI plan in
+`HANDOFF-background-remover-gcp-2026-12-16.md`; keep the `sha1` + `sha256` +
+partNumber/GetItem manifest scheme consistent with that plan.
+
 ## What is already in this commit (tested locally)
 
 - `kit/tools/daily_relay_probe.py` — single-photo daily-style zip builder +
