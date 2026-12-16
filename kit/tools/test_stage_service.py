@@ -195,6 +195,22 @@ listing = client.get("/daily-batches").json()
 check(any(item.get("name") == "daily-2026-12-14.zip" for item in listing.get("items", [])),
       "daily-batches lists the saved zip", listing)
 
+raw_name = "probe-2026-12-14.zip"
+r = client.post(
+    f"/daily-batch/raw?name={raw_name}",
+    content=payload,
+    headers={"Content-Type": "application/zip"},
+)
+check(r.status_code == 401, "daily-batch/raw requires token", r.status_code)
+r = client.post(
+    "/daily-batch/raw",
+    content=payload,
+    headers={"Content-Type": "application/zip", "X-Stage-Token": "sekret", "X-Batch-Name": raw_name},
+)
+check(r.status_code == 200 and r.json().get("ok") is True, "daily-batch/raw saves with token", r.status_code)
+raw_saved = svc.INCOMING_DIR / raw_name
+check(raw_saved.is_file() and raw_saved.read_bytes() == payload, "raw zip stored in incoming folder", str(raw_saved))
+
 print("\n" + "=" * 50)
 print(f"PASS={PASS} FAIL={len(FAILS)}")
 if FAILS:

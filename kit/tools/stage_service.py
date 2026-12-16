@@ -174,12 +174,15 @@ def _safe_batch_name(name: str, upload_name: str) -> str:
 
 @app.post("/daily-batch")
 async def daily_batch(
+    request: Request,
     file: UploadFile = File(...),
     name: str = Form(""),
     x_stage_token: str | None = Header(default=None, alias="X-Stage-Token"),
 ) -> Any:
+    started = time.perf_counter()
+    client = request.client.host if request.client else ""
     if not _require_token(x_stage_token):
-        LOG.log("daily", "denied", level="warning", reason="bad token")
+        LOG.log("daily", "denied", level="warning", reason="bad token", client=client)
         return JSONResponse({"error": "bad stage token"}, status_code=401)
     target_name = _safe_batch_name(name, file.filename or "")
     INCOMING_DIR.mkdir(parents=True, exist_ok=True)
@@ -202,9 +205,88 @@ async def daily_batch(
             tmp.unlink(missing_ok=True)
         except OSError:
             pass
-        LOG.log("daily", "failed", level="error", name=target_name, error=str(exc)[:200])
+        LOG.log(
+            "daily",
+            "failed",
+            level="error",
+            name=target_name,
+            bytes=size,
+            client=client,
+            error=str(exc)[:200],
+        )
         return JSONResponse({"ok": False, "error": f"save failed: {exc}"}, status_code=500)
-    LOG.log("daily", "saved", name=target_name, bytes=size, path=str(target))
+    elapsed_ms = round((time.perf_counter() - started) * 1000.0, 1)
+    LOG.log(
+        "daily",
+        "saved",
+        name=target_name,
+        bytes=size,
+        ms=elapsed_ms,
+        client=client,
+        path=str(target),
+    )
+    return {"ok": True, "name": target_name, "bytes": size, "path": str(target)}
+
+
+@app.post("/daily-batch/raw")
+async def daily_batch_raw(
+    request: Request,
+    name: str = "",
+    x_stage_token: str | None = Header(default=None, alias="X-Stage-Token"),
+    x_batch_name: str | None = Header(default=None, alias="X-Batch-Name"),
+) -> Any:
+    """Stream a raw zip body straight to disk (no multipart temp-file copy).
+
+    The capture app uses this for multi-GB day zips so the home service does not
+    need ~2x the zip size in temporary storage (Starlette spools a multipart
+    UploadFile, then the handler copies it again). The legacy multipart
+    /daily-batch route stays for older clients.
+    """
+    started = time.perf_counter()
+    client = request.client.host if request.client else ""
+    if not _require_token(x_stage_token):
+        LOG.log("daily", "denied", level="warning", reason="bad token", client=client)
+        return JSONResponse({"error": "bad stage token"}, status_code=401)
+    target_name = _safe_batch_name(name or (x_batch_name or ""), "")
+    INCOMING_DIR.mkdir(parents=True, exist_ok=True)
+    target = INCOMING_DIR / target_name
+    tmp = INCOMING_DIR / f".{target_name}.{os.getpid()}.part"
+    size = 0
+    try:
+        with tmp.open("wb") as out:
+            async for chunk in request.stream():
+                if not chunk:
+                    continue
+                out.write(chunk)
+                size += len(chunk)
+            out.flush()
+            os.fsync(out.fileno())
+        os.replace(tmp, target)
+    except Exception as exc:  # noqa: BLE001
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+        LOG.log(
+            "daily",
+            "raw-failed",
+            level="error",
+            name=target_name,
+            bytes=size,
+            client=client,
+            error=str(exc)[:200],
+        )
+        return JSONResponse({"ok": False, "error": f"save failed: {exc}"}, status_code=500)
+    elapsed_ms = round((time.perf_counter() - started) * 1000.0, 1)
+    LOG.log(
+        "daily",
+        "raw-saved",
+        name=target_name,
+        bytes=size,
+        ms=elapsed_ms,
+        client=client,
+        path=str(target),
+    )
     return {"ok": True, "name": target_name, "bytes": size, "path": str(target)}
 
 

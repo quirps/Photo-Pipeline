@@ -35,6 +35,7 @@ import zipfile
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from datetime import datetime
 from pathlib import Path
+from typing import Any
 
 ROOT = Path(__file__).resolve().parents[3]
 DEFAULT_INCOMING = ROOT / "daily-incoming"
@@ -63,6 +64,16 @@ def _sha256(path: Path) -> str:
         for chunk in iter(lambda: fh.read(1 << 20), b""):
             h.update(chunk)
     return h.hexdigest()
+
+
+def _file_hashes(path: Path) -> tuple[str, str]:
+    sha1 = hashlib.sha1()
+    sha256 = hashlib.sha256()
+    with path.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 20), b""):
+            sha1.update(chunk)
+            sha256.update(chunk)
+    return sha1.hexdigest(), sha256.hexdigest()
 
 
 def _load_state() -> dict:
@@ -117,11 +128,30 @@ def _read_daily_manifest(zf: zipfile.ZipFile) -> dict[str, dict[str, str]]:
     return mapping
 
 
+def _read_item_manifest(zf: zipfile.ZipFile) -> Any:
+    """Return the JSON item manifest carried inside a daily/probe zip, if any."""
+    for name in zf.namelist():
+        normalized = name.replace("\\", "/")
+        if normalized.startswith("__MACOSX/") or normalized.startswith("."):
+            continue
+        base = os.path.basename(normalized).lower()
+        if base not in ("manifest.json", "item-manifest.json"):
+            continue
+        try:
+            payload = json.loads(zf.read(name).decode("utf-8", errors="replace"))
+        except (OSError, KeyError, ValueError):
+            continue
+        if isinstance(payload, (dict, list)):
+            return payload
+    return None
+
+
 def _write_batch_manifest(batch_dir: Path, rows: dict[str, dict[str, str]]) -> None:
     manifest = batch_dir / "manifest.csv"
     fields = [
         "file",
         "sha1",
+        "sha256",
         "bytes",
         "originalName",
         "source",
@@ -192,6 +222,7 @@ def _extract_zip(zip_path: Path, daily_root: Path, state: dict) -> dict:
         return {"zip": str(zip_path), "status": "bad-zip", "error": str(exc), "added": 0}
     with zf:
         inner_manifest = _read_daily_manifest(zf)
+        item_manifest = _read_item_manifest(zf)
         for info in zf.infolist():
             if info.is_dir():
                 continue
@@ -200,6 +231,8 @@ def _extract_zip(zip_path: Path, daily_root: Path, state: dict) -> dict:
                 continue
             base = os.path.basename(name)
             if base.lower() in SKIP_NAMES or base.lower().endswith("manifest.csv"):
+                continue
+            if base.lower() in ("manifest.json", "item-manifest.json"):
                 continue
             suffix = Path(base).suffix.lower()
             if suffix not in IMAGE_SUFFIXES:
@@ -214,7 +247,7 @@ def _extract_zip(zip_path: Path, daily_root: Path, state: dict) -> dict:
             try:
                 with zf.open(info) as src, tmp.open("wb") as dst:
                     shutil.copyfileobj(src, dst, 1 << 20)
-                digest_file = _sha1(tmp)
+                digest_file, digest_sha256 = _file_hashes(tmp)
             except (OSError, KeyError):
                 tmp.unlink(missing_ok=True)
                 skipped += 1
@@ -229,6 +262,7 @@ def _extract_zip(zip_path: Path, daily_root: Path, state: dict) -> dict:
             rows[out_name] = {
                 "file": out_name,
                 "sha1": digest_file,
+                "sha256": digest_sha256,
                 "bytes": str(dest.stat().st_size),
                 "originalName": original_name,
                 "source": str(zip_path),
@@ -238,6 +272,24 @@ def _extract_zip(zip_path: Path, daily_root: Path, state: dict) -> dict:
             }
     if rows:
         _write_batch_manifest(batch_dir, rows)
+    if item_manifest is not None:
+        item_dir = batch_dir / "item-manifests"
+        item_dir.mkdir(parents=True, exist_ok=True)
+        item_target = item_dir / (Path(zipfile_basename(zip_path)).stem + ".json")
+        item_tmp = item_target.with_suffix(".json.tmp")
+        item_tmp.write_text(
+            json.dumps(
+                {
+                    "zip": zipfile_basename(zip_path),
+                    "processedAt": datetime.now().isoformat(timespec="seconds"),
+                    "manifest": item_manifest,
+                },
+                indent=2,
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
+        )
+        os.replace(item_tmp, item_target)
     state["zips"][key] = {
         "sha256": digest,
         "batch": batch_date,
@@ -290,7 +342,7 @@ def _ingest_drops(drop_paths: list[Path], daily_root: Path, state: dict) -> list
         images_dir.mkdir(parents=True, exist_ok=True)
         for src in files:
             try:
-                digest_file = _sha1(src)
+                digest_file, digest_sha256 = _file_hashes(src)
             except OSError:
                 continue
             key = str(src.resolve())
@@ -306,6 +358,7 @@ def _ingest_drops(drop_paths: list[Path], daily_root: Path, state: dict) -> list
             rows[out_name] = {
                 "file": out_name,
                 "sha1": digest_file,
+                "sha256": digest_sha256,
                 "bytes": str(dest.stat().st_size),
                 "originalName": src.name,
                 "source": str(src),

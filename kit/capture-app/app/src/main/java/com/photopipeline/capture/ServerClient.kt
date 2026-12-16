@@ -156,7 +156,7 @@ object ServerClient {
         try {
             connection.requestMethod = "GET"
             connection.connectTimeout = 10000
-            connection.readTimeout = 600000
+            connection.readTimeout = 1800000
             connection.setRequestProperty("Accept", "application/zip,*/*")
             if (token.isNotBlank()) connection.setRequestProperty("X-Pipeline-Token", token)
             val code = connection.responseCode
@@ -205,7 +205,7 @@ object ServerClient {
         try {
             connection.requestMethod = "POST"
             connection.connectTimeout = 10000
-            connection.readTimeout = 600000
+            connection.readTimeout = 1800000
             connection.doOutput = true
             connection.setFixedLengthStreamingMode(total)
             connection.setRequestProperty("Content-Type", "multipart/form-data; boundary=$boundary")
@@ -222,6 +222,46 @@ object ServerClient {
                     }
                 }
                 output.write(footer)
+            }
+            val code = connection.responseCode
+            val stream = if (code in 200..299) connection.inputStream else connection.errorStream
+            val response = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
+            if (code !in 200..299) throw IOException("HTTP $code: ${response.take(300)}")
+            return if (response.isBlank()) JSONObject() else JSONObject(response)
+        } finally {
+            connection.disconnect()
+        }
+    }
+
+    /** Stream a local file as the raw request body (no multipart temp-file copy on the server). */
+    fun uploadRawFile(
+        base: String,
+        path: String,
+        token: String,
+        file: File,
+        filename: String,
+        mime: String = "application/zip"
+    ): JSONObject {
+        val connection = URL(normalize(base) + path).openConnection() as HttpURLConnection
+        try {
+            connection.requestMethod = "POST"
+            connection.connectTimeout = 10000
+            connection.readTimeout = 1800000
+            connection.doOutput = true
+            connection.setFixedLengthStreamingMode(file.length())
+            connection.setRequestProperty("Content-Type", mime)
+            connection.setRequestProperty("Accept", "application/json")
+            connection.setRequestProperty("X-Batch-Name", filename)
+            if (token.isNotBlank()) connection.setRequestProperty("X-Stage-Token", token)
+            connection.outputStream.use { output ->
+                file.inputStream().use { input ->
+                    val buffer = ByteArray(1 shl 16)
+                    while (true) {
+                        val count = input.read(buffer)
+                        if (count <= 0) break
+                        output.write(buffer, 0, count)
+                    }
+                }
             }
             val code = connection.responseCode
             val stream = if (code in 200..299) connection.inputStream else connection.errorStream

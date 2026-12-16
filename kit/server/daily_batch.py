@@ -41,13 +41,14 @@ IMAGE_SUFFIXES = {
 }
 MANIFEST_FIELDS = [
     "name", "originalName", "source", "sourceKey", "size", "mtime",
-    "importedAt", "sha256",
+    "importedAt", "sha256", "sha1",
 ]
 SKIP_DIRS = {"System Volume Information", "$RECYCLE.BIN", "MISC", ".Trashes"}
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 NAME_RE = re.compile(r"^\d{4}-\d{2}-\d{2}_(\d+)\.", re.IGNORECASE)
 
 _LOCK = threading.RLock()
+_ZIP_LOCK = threading.Lock()
 _THREAD: threading.Thread | None = None
 _STOP = threading.Event()
 _LOG: list[str] = []
@@ -208,14 +209,15 @@ def _next_number(batch_dir: Path, date_key: str, rows: list[dict[str, str]]) -> 
     return highest + 1
 
 
-def _copy_with_hash(src: Path, dest: Path, digest) -> None:
+def _copy_with_hash(src: Path, dest: Path, *digests) -> None:
     tmp = dest.with_name(dest.name + ".part")
     with src.open("rb") as reader, tmp.open("wb") as writer:
         while True:
             chunk = reader.read(1 << 20)
             if not chunk:
                 break
-            digest.update(chunk)
+            for digest in digests:
+                digest.update(chunk)
             writer.write(chunk)
         writer.flush()
         os.fsync(writer.fileno())
@@ -309,8 +311,9 @@ def import_sources(
             next_num += 1
             dest = batch_dir / name
             copy_digest = hashlib.sha256()
+            copy_sha1 = hashlib.sha1()
             try:
-                _copy_with_hash(path, dest, copy_digest)
+                _copy_with_hash(path, dest, copy_digest, copy_sha1)
             except OSError as exc:
                 _log(f"copy failed {path}: {exc}")
                 continue
@@ -323,6 +326,7 @@ def import_sources(
                 "mtime": datetime.fromtimestamp(stat.st_mtime).isoformat(timespec="seconds"),
                 "importedAt": datetime.now().isoformat(timespec="seconds"),
                 "sha256": copy_digest.hexdigest(),
+                "sha1": copy_sha1.hexdigest(),
             }
             rows.append(row)
             added.append(row)
@@ -332,6 +336,7 @@ def import_sources(
                 "name": name,
                 "originalName": path.name,
                 "sha256": sha,
+                "sha1": copy_sha1.hexdigest(),
                 "importedAt": row["importedAt"],
                 "bytes": stat.st_size,
             }
@@ -379,22 +384,42 @@ def ensure_zip(root: Path | None = None, date_key: str | None = None) -> dict[st
         return {"ok": False, "date": date_key, "files": 0, "zip": ""}
     out = root / f"{date_key}.zip"
     newest = max(p.stat().st_mtime for p in files)
-    rebuild = True
-    if out.is_file():
+
+    def _needs_rebuild() -> bool:
+        if not out.is_file():
+            return True
         try:
             with zipfile.ZipFile(out) as zf:
                 names = set(zf.namelist())
             expected = {f"{date_key}/{p.name}" for p in files}
-            rebuild = out.stat().st_mtime < newest - 1 or names != expected
+            return out.stat().st_mtime < newest - 1 or names != expected
         except (OSError, zipfile.BadZipFile):
-            rebuild = True
+            return True
+
+    rebuild = _needs_rebuild()
     if rebuild:
-        tmp = out.with_name(f"{out.name}.part")
-        with zipfile.ZipFile(tmp, "w", compression=zipfile.ZIP_STORED, allowZip64=True) as zf:
-            for path in files:
-                zf.write(path, arcname=f"{date_key}/{path.name}")
-        os.replace(tmp, out)
-        _log(f"zipped {len(files)} file(s) -> {out.name} ({out.stat().st_size} bytes)")
+        # Serialize rebuilds: the watcher and /api/daily/finalize can race, and
+        # two writers on one .part file corrupt the day zip. Re-check inside the
+        # lock so a waiter reuses the fresh zip.
+        with _ZIP_LOCK:
+            rebuild = _needs_rebuild()
+            if rebuild:
+                tmp = out.with_name(
+                    f"{out.name}.{os.getpid()}.{threading.get_ident()}.part"
+                )
+                try:
+                    with zipfile.ZipFile(
+                        tmp, "w", compression=zipfile.ZIP_STORED, allowZip64=True
+                    ) as zf:
+                        for path in files:
+                            zf.write(path, arcname=f"{date_key}/{path.name}")
+                    os.replace(tmp, out)
+                finally:
+                    try:
+                        tmp.unlink(missing_ok=True)
+                    except OSError:
+                        pass
+                _log(f"zipped {len(files)} file(s) -> {out.name} ({out.stat().st_size} bytes)")
     image_count = sum(1 for p in files if p.suffix.lower() in IMAGE_SUFFIXES)
     return {
         "ok": True,

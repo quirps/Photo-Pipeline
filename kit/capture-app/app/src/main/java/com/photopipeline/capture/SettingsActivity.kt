@@ -135,6 +135,9 @@ class SettingsActivity : Activity() {
         val test = button("Test server") { testServer() }
         root.addView(test, matchWrap())
 
+        val testHome = button("Test home server") { testHomeServer() }
+        root.addView(testHome, matchWrap())
+
         val sendDaily = button("Send today's batch to home") { sendDailyBatch() }
         root.addView(sendDaily, matchWrap())
 
@@ -209,6 +212,8 @@ class SettingsActivity : Activity() {
         val homeToken = stageToken.text.toString().trim()
         status.text = "Checking work server for today's batch..."
         executor.execute {
+            val dest = File(filesDir, "daily-batch.zip")
+            var phase = "work server status"
             try {
                 val info = ServerClient.getJson(workBase, "/api/daily/status", workToken)
                 val date = info.optString("date").ifBlank { "today" }
@@ -217,32 +222,68 @@ class SettingsActivity : Activity() {
                     runOnUiThread { status.text = "No daily batch on work server yet ($date)" }
                     return@execute
                 }
+                phase = "download from work server"
                 runOnUiThread { status.text = "Downloading $date ($count images)..." }
-                val dest = File(filesDir, "daily-batch.zip")
                 val bytes = ServerClient.downloadFile(workBase, "/api/daily/latest.zip", workToken, dest)
                 AppLog.i("daily", "downloaded $date zip ${bytes}B from work server")
+                phase = "upload to home server $homeBase"
                 runOnUiThread {
                     status.text = "Sending ${"%.1f".format(bytes / (1024.0 * 1024.0))} MB to home server..."
                 }
                 val name = "daily-$date.zip"
-                val response = ServerClient.uploadFile(
-                    base = homeBase,
-                    path = "/daily-batch",
-                    token = homeToken,
-                    field = "file",
-                    file = dest,
-                    filename = name,
-                    mime = "application/zip"
-                )
-                dest.delete()
+                val response = try {
+                    ServerClient.uploadRawFile(
+                        base = homeBase,
+                        path = "/daily-batch/raw",
+                        token = homeToken,
+                        file = dest,
+                        filename = name,
+                        mime = "application/zip"
+                    )
+                } catch (error: Exception) {
+                    // Older home stage services only have the multipart route.
+                    if ((error.message ?: "").contains("HTTP 404")) {
+                        AppLog.i("daily", "raw endpoint unavailable; falling back to multipart")
+                        ServerClient.uploadFile(
+                            base = homeBase,
+                            path = "/daily-batch",
+                            token = homeToken,
+                            field = "file",
+                            file = dest,
+                            filename = name,
+                            mime = "application/zip"
+                        )
+                    } else {
+                        throw error
+                    }
+                }
                 val saved = response.optString("name").ifBlank { name }
                 AppLog.i("daily", "sent $saved (${response.optLong("bytes", bytes)}B) to $homeBase")
                 runOnUiThread {
                     status.text = "Sent $saved (${"%.1f".format(bytes / (1024.0 * 1024.0))} MB) to home server"
                 }
             } catch (error: Exception) {
-                AppLog.e("daily", "batch relay failed: ${error.message}")
-                runOnUiThread { status.text = "Batch relay failed: ${error.message}" }
+                AppLog.e("daily", "batch relay failed during $phase: ${error.message}")
+                runOnUiThread { status.text = "Batch relay failed ($phase): ${error.message}" }
+            } finally {
+                try { dest.delete() } catch (ignored: Exception) { }
+            }
+        }
+    }
+
+    private fun testHomeServer() {
+        val homeBase = DiagUploader.stageServer(stageServer.text.toString())
+        val homeToken = stageToken.text.toString().trim()
+        status.text = "Testing $homeBase ..."
+        executor.execute {
+            val result = runCatching {
+                val health = ServerClient.getJson(homeBase, "/health", homeToken)
+                val batches = ServerClient.getJson(homeBase, "/daily-batches", homeToken)
+                val count = batches.optJSONArray("items")?.length() ?: 0
+                "OK: stage ${health.optString("version", "?")} incoming=$count zip(s)"
+            }
+            runOnUiThread {
+                status.text = result.getOrElse { "Failed: ${it.message}" }
             }
         }
     }
