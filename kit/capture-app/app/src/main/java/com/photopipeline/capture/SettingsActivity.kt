@@ -23,7 +23,14 @@ import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import java.io.File
+import java.io.FileOutputStream
+import java.security.MessageDigest
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import java.util.concurrent.Executors
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
 
 class SettingsActivity : Activity() {
 
@@ -147,6 +154,9 @@ class SettingsActivity : Activity() {
 
         val testHome = button("Test home server") { testHomeServer() }
         root.addView(testHome, matchWrap())
+
+        val testZip = button("Send test zip to home") { sendTestZip() }
+        root.addView(testZip, matchWrap())
 
         val sendDaily = button("Send today's batch to home") { sendDailyBatch() }
         root.addView(sendDaily, matchWrap())
@@ -367,6 +377,134 @@ class SettingsActivity : Activity() {
         }
     }
 
+    private fun shaHex(algorithm: String, data: ByteArray): String =
+        MessageDigest.getInstance(algorithm).digest(data).joinToString("") {
+            "%02x".format(it.toInt() and 0xff)
+        }
+
+    private fun putZipEntry(zos: ZipOutputStream, name: String, data: ByteArray) {
+        zos.putNextEntry(ZipEntry(name))
+        zos.write(data)
+        zos.closeEntry()
+    }
+
+    private fun buildPhoneProbeZip(file: File, date: String, partNumber: String): Pair<String, String> {
+        val payload = "photo-pipeline phone upload probe $date".toByteArray(Charsets.UTF_8)
+        val sha1 = shaHex("SHA-1", payload)
+        val sha256 = shaHex("SHA-256", payload)
+        val createdAt = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date())
+        val entry = "$date/probe.txt"
+        val csv = "name,originalName,source,sourceKey,size,mtime,importedAt,sha256,sha1,partNumber\n" +
+            "probe.txt,probe.txt,phone,probe.txt,${payload.size},$createdAt,$createdAt,$sha256,$sha1,$partNumber\n"
+        val manifest = "{\n" +
+            "  \"schemaVersion\": 1,\n" +
+            "  \"kind\": \"photo-pipeline-phone-probe\",\n" +
+            "  \"createdAt\": \"$createdAt\",\n" +
+            "  \"batchDate\": \"$date\",\n" +
+            "  \"images\": [\n" +
+            "    {\n" +
+            "      \"name\": \"probe.txt\",\n" +
+            "      \"zipEntry\": \"$entry\",\n" +
+            "      \"originalName\": \"probe.txt\",\n" +
+            "      \"sha1\": \"$sha1\",\n" +
+            "      \"sha256\": \"$sha256\",\n" +
+            "      \"bytes\": ${payload.size},\n" +
+            "      \"partNumber\": \"$partNumber\",\n" +
+            "      \"item\": {\"partNumber\": \"$partNumber\", \"title\": \"\", \"specifications\": {}},\n" +
+            "      \"note\": \"phone connectivity/token upload probe (no photo)\"\n" +
+            "    }\n" +
+            "  ]\n" +
+            "}\n"
+        ZipOutputStream(FileOutputStream(file)).use { zos ->
+            putZipEntry(zos, entry, payload)
+            putZipEntry(zos, "$date/manifest.csv", csv.toByteArray(Charsets.UTF_8))
+            putZipEntry(zos, "$date/manifest.json", manifest.toByteArray(Charsets.UTF_8))
+        }
+        return Pair(sha1, sha256)
+    }
+
+    private fun sendTestZip() {
+        val homeBase = DiagUploader.stageServer(stageServer.text.toString())
+        val homeToken = stageToken.text.toString().trim()
+        val date = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+        val name = "phone-probe-$date.zip"
+        val (dialog, message, bar) = showTransferDialog("Send test zip to home")
+        executor.execute {
+            val dest = File(filesDir, name)
+            var lastPercent = -1
+            val uploadProgress: (Long, Long) -> Unit = { sent, total ->
+                val pct = if (total > 0) ((sent * 1000L) / total).toInt().coerceIn(0, 1000) else -1
+                if (pct != lastPercent) {
+                    lastPercent = pct
+                    runOnUiThread {
+                        if (pct >= 0) {
+                            bar.isIndeterminate = false
+                            bar.max = 1000
+                            bar.progress = pct
+                            val pctText = "%.0f".format(pct / 10.0)
+                            message.text = "Uploading test zip ${formatMb(sent)} / ${formatMb(total)} MB ($pctText%)"
+                        } else {
+                            bar.isIndeterminate = true
+                            message.text = "Uploading test zip ${formatMb(sent)} MB"
+                        }
+                        status.text = message.text
+                    }
+                }
+            }
+            try {
+                runOnUiThread { message.text = "Building test zip..." }
+                val partNumber = (prefs.getString("barcode", "") ?: "").trim().replace("\"", "")
+                val hashes = buildPhoneProbeZip(dest, date, partNumber)
+                AppLog.i("daily", "built test zip $name ${dest.length()}B sha1=${hashes.first} sha256=${hashes.second}")
+                runOnUiThread {
+                    message.text = "Uploading test zip $name (${dest.length()}B)..."
+                    status.text = message.text
+                    bar.isIndeterminate = true
+                }
+                val response = try {
+                    ServerClient.uploadRawFile(
+                        base = homeBase,
+                        path = "/daily-batch/raw",
+                        token = homeToken,
+                        file = dest,
+                        filename = name,
+                        mime = "application/zip",
+                        onProgress = uploadProgress
+                    )
+                } catch (error: Exception) {
+                    if ((error.message ?: "").contains("HTTP 404")) {
+                        AppLog.i("daily", "raw endpoint unavailable; falling back to multipart (test)")
+                        lastPercent = -1
+                        ServerClient.uploadFile(
+                            base = homeBase,
+                            path = "/daily-batch",
+                            token = homeToken,
+                            field = "file",
+                            file = dest,
+                            filename = name,
+                            mime = "application/zip",
+                            onProgress = uploadProgress
+                        )
+                    } else {
+                        throw error
+                    }
+                }
+                val saved = response.optString("name").ifBlank { name }
+                val done = "Test zip sent: $saved (${response.optLong("bytes", dest.length())}B)"
+                AppLog.i("daily", "sent test zip $saved to $homeBase")
+                runOnUiThread { status.text = done }
+                finishTransfer(dialog, message, bar, done, ok = true)
+            } catch (error: Exception) {
+                AppLog.e("daily", "test zip failed: ${error.message}")
+                val failed = "Test zip failed: ${error.message}"
+                runOnUiThread { status.text = failed }
+                finishTransfer(dialog, message, bar, failed, ok = false, indeterminate = true)
+            } finally {
+                try { dest.delete() } catch (ignored: Exception) { }
+            }
+        }
+    }
+
     private fun testHomeServer() {
         val homeBase = DiagUploader.stageServer(stageServer.text.toString())
         val homeToken = stageToken.text.toString().trim()
@@ -375,10 +513,19 @@ class SettingsActivity : Activity() {
             val result = runCatching {
                 val health = ServerClient.getJson(homeBase, "/health", homeToken)
                 val batches = ServerClient.getJson(homeBase, "/daily-batches", homeToken)
-                val count = batches.optJSONArray("items")?.length() ?: 0
-                "OK: stage ${health.optString("version", "?")} incoming=$count zip(s)"
+                val items = batches.optJSONArray("items")
+                val count = items?.length() ?: 0
+                val folder = batches.optString("folder")
+                val latest = if (items != null && items.length() > 0) {
+                    items.optJSONObject(items.length() - 1)?.optString("name").orEmpty()
+                } else ""
+                var text = "OK: stage ${health.optString("version", "?")} incoming=$count zip(s)"
+                if (folder.isNotBlank()) text += "\n$folder"
+                if (latest.isNotBlank()) text += "\nlatest: $latest"
+                text
             }
             val text = result.getOrElse { "Failed: ${it.message}" }
+            AppLog.i("home", "test home: $text")
             runOnUiThread {
                 status.text = text
                 Toast.makeText(this, text, Toast.LENGTH_LONG).show()

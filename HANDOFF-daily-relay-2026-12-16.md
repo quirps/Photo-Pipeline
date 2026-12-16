@@ -26,11 +26,13 @@ path debuggable and safer for multi-GB zips.
 - `kit/tools/e2e/training_pipeline.py` — per-batch manifest keeps
   `sha1`+`sha256`; zip `manifest.json` is preserved under
   `training/daily/<batch>/item-manifests/<zip>.json`.
-- `kit/capture-app` source — `Test home server` button, visible status at the
-  top, modal transfer dialog with download/upload progress bar, phase-aware
-  daily relay errors, raw upload (`/daily-batch/raw`) with multipart fallback on
-  HTTP 404, 30-minute timeouts, temp zip cleanup in `finally`; version bumped
-  to `0.5.1` (versionCode 24) for the update checker.
+- `kit/capture-app` source — `Test home server` button (shows stage version,
+  incoming folder + latest zip name), `Send test zip to home` button (builds a
+  tiny `phone-probe-<date>.zip` with manifest + sha1/sha256 and posts it to
+  `/daily-batch/raw`, no full-day download), visible status at the top, modal
+  transfer dialog with download/upload progress bar, phase-aware daily relay
+  errors, raw upload with multipart fallback on HTTP 404, 30-minute timeouts,
+  temp zip cleanup in `finally`; version `0.5.3` (versionCode 26).
 - `kit/docs/daily-batch.md` — probe usage + manual troubleshooting.
 - Tests: `kit/tests/test_daily_relay_probe.py` + `test_daily_batch.py` (9
   passed), `py_compile` clean, CLI dry-run verified against a real daily photo.
@@ -70,8 +72,8 @@ not compiled (no JDK/Android SDK here). Work/runtime copies were not redeployed.
    lands in `training/daily/2026-12-16/item-manifests/daily-probe-2026-12-16.json`
    (delete the probe zip from `daily-incoming/` afterward if you don't want it
    in training).
-4. Rebuild the capture APK (source is already bumped to `0.5.1` /
-   versionCode 24):
+4. Rebuild the capture APK (source is already bumped to `0.5.3` /
+   versionCode 26):
    ```powershell
    cd kit\capture-app
    .\gradlew.bat assembleDebug
