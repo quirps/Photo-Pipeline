@@ -55,7 +55,7 @@ import pipelog  # noqa: E402
 from fastapi import FastAPI, File, Form, Header, Request, Response, UploadFile  # noqa: E402
 from fastapi.responses import FileResponse, JSONResponse  # noqa: E402
 
-VERSION = "0.2.2"
+VERSION = "0.2.3"
 TOKEN = ""
 MODES = ("wash_heal", "wash", "heal", "light", "glass", "clean")
 # Vision check: decide whether the background should be replaced at all, and
