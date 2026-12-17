@@ -214,8 +214,10 @@ def _extract_zip(zip_path: Path, daily_root: Path, state: dict) -> dict:
     added = 0
     dupes = 0
     skipped = 0
+    extracted_meta = 0
     rows: dict[str, dict[str, str]] = {}
     existing = _existing_daily_hashes(daily_root)
+    item_meta_dir = batch_dir / "item_meta"
     try:
         zf = zipfile.ZipFile(zip_path)
     except (OSError, zipfile.BadZipFile) as exc:
@@ -235,6 +237,17 @@ def _extract_zip(zip_path: Path, daily_root: Path, state: dict) -> dict:
             if base.lower() in ("manifest.json", "item-manifest.json"):
                 continue
             suffix = Path(base).suffix.lower()
+            if "/item_meta/" in name and suffix == ".json":
+                # Preserve raw GetItem metadata bundled by batch-staging zips.
+                try:
+                    payload = zf.read(info)
+                    item_meta_dir.mkdir(parents=True, exist_ok=True)
+                    meta_target = item_meta_dir / _safe_name(base)
+                    meta_target.write_bytes(payload)
+                    extracted_meta += 1
+                except (OSError, KeyError):
+                    skipped += 1
+                continue
             if suffix not in IMAGE_SUFFIXES:
                 skipped += 1
                 continue
@@ -295,11 +308,13 @@ def _extract_zip(zip_path: Path, daily_root: Path, state: dict) -> dict:
         "batch": batch_date,
         "added": added,
         "duplicates": dupes,
+        "itemMeta": extracted_meta,
         "processedAt": datetime.now().isoformat(timespec="seconds"),
     }
     state["batches"][batch_date] = {
         "updated": datetime.now().isoformat(timespec="seconds"),
         "images": len(list(images_dir.glob("*"))) if images_dir.is_dir() else 0,
+        "itemMeta": len(list(item_meta_dir.glob("*.json"))) if item_meta_dir.is_dir() else 0,
     }
     return {
         "zip": str(zip_path),
@@ -308,6 +323,7 @@ def _extract_zip(zip_path: Path, daily_root: Path, state: dict) -> dict:
         "added": added,
         "duplicates": dupes,
         "skipped": skipped,
+        "itemMeta": extracted_meta,
     }
 
 

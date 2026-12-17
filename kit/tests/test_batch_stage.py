@@ -181,6 +181,21 @@ def test_batch_overview_exclude_and_package(client, appmod, tmp_path, monkeypatc
         csv_name = next(name for name in names if name.endswith("/manifest.csv"))
         assert "BATCH1" in zf.read(csv_name).decode("utf-8")
 
+    import training_pipeline
+
+    batch_root = tmp_path / "training-daily"
+    state = {"zips": {}, "loose": {}, "batches": {}, "last_run": ""}
+    extracted = training_pipeline._extract_zip(zip_path, batch_root, state)
+    assert extracted["status"] == "ok" and extracted["added"] == 1
+    assert extracted["itemMeta"] == 1
+    batch_dir = batch_root / "2026-12-16"
+    assert (batch_dir / "images" / "2026-12-16_0001_BATCH1.jpg").is_file()
+    meta_file = batch_dir / "item_meta" / "BATCH1.json"
+    assert meta_file.is_file()
+    meta_saved = json.loads(meta_file.read_text(encoding="utf-8"))
+    assert meta_saved["raw"]["Data"]["Partnum"] == "BATCH1"
+    assert meta_saved["item"]["specifications"]["Brand"] == ["Nikko"]
+
     excluded = client.post("/api/batch/exclude", json={"partNumber": "BATCH1", "excluded": True})
     assert excluded.status_code == 200
     overview2 = client.get(f"/api/batch/overview?session={sid}").json()

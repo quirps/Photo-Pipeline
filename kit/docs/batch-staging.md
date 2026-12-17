@@ -83,9 +83,15 @@ the same raw fallback (the app logs `stage FAILED ... -> RAW fallback`).
   stage service as `batch-staging-<date>.zip` via `/daily-batch/raw` (multipart
   fallback on 404) with the progress dialog.
 - Home side: file appears under `daily-incoming/batch-staging-<date>.zip`;
-  `training_pipeline.py run` extracts images into `training/daily/<date>/images`
-  and preserves the item manifest under
+  `training_pipeline.py run` extracts images into `training/daily/<date>/images`,
+  raw GetItem records into `training/daily/<date>/item_meta/<part>.json`, and
+  preserves the item manifest under
   `training/daily/<date>/item-manifests/batch-staging-<date>.json`.
+- **Do not confuse with "Send today's batch to home"**: that button downloads
+  `/api/daily/latest.zip` (the USB/daily corpus zip built from `daily/<date>/`,
+  images + daily `manifest.csv` only, no GetItem/part linkage). The
+  metadata-rich staging package is `batch-staging-<date>.zip` via
+  **Send batch staging to home**.
 
 ## Test notes
 
