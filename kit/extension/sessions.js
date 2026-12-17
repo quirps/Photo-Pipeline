@@ -1,5 +1,5 @@
 (() => {
-  const PP_SESSIONS_VERSION = "0.7.11";
+  const PP_SESSIONS_VERSION = "0.7.12";
   console.log("[PP-sess] sessions.js injected", PP_SESSIONS_VERSION, location.href);
 
   function ppContextAlive() {
@@ -333,33 +333,18 @@
     }
   }
 
-  // When a tab has no binding and the page is blank (fresh tab / reloaded), pull
-  // back the most recently updated session for TODAY. Never adopt a previous
-  // day's session: saving into it fails ("previous day") and the panel would sit
-  // on "Save now" with no way to start today's work. If nothing exists for today
-  // yet, the caller starts a fresh session instead.
-  async function autoRestoreToday() {
-    try {
-      const listing = await send({ type: "pipeline:session-list" });
-      if (!listing || !listing.ok) return false;
-      const today = localDay();
-      const candidates = (listing.sessions || []).filter((s) => s.day === today);
-      if (!candidates.length) return false;
-      // Prefer the session with the most cards (the real main page); a stray
-      // 1-card session from a fresh tab must not be "the latest".
-      candidates.sort((a, b) => {
-        const byCards = (b.cardCount || 0) - (a.cardCount || 0);
-        if (byCards) return byCards;
-        return String(b.updatedAt || "").localeCompare(String(a.updatedAt || ""));
-      });
-      const newest = candidates[0];
-      if (!newest || !newest.id) return false;
-      console.log("[PP-sess] auto-restoring today's session", newest.id);
-      return await restoreSession(newest.id, true);
-    } catch (error) {
-      console.warn("[PP-sess] auto-restore today failed", error.message || error);
-      return false;
-    }
+  // A tab with no binding always starts a new session; an existing session is
+  // only adopted when the operator explicitly restores it from the panel or
+  // reloads a tab that already holds its own sessionStorage binding.
+  async function startNewSession() {
+    sessionStorage.removeItem(SESSION_KEY);
+    sessionId = "";
+    sentImages.clear();
+    const id = await ensureSession();
+    setButtonState();
+    setBadge("new session", "ok");
+    refreshList();
+    return id;
   }
 
   // UI: discrete top icon + sessions panel (shadow DOM)
@@ -463,6 +448,7 @@
       <div class="phead"><strong>Saved sessions</strong><span class="guard" id="guard">checking…</span></div>
       <div class="list" id="list"><div class="empty">Loading…</div></div>
       <div class="pfoot">
+        <button id="new" type="button">New session</button>
         <button id="save" class="primary" type="button">Save now</button>
         <button id="capture" type="button">Capture batch</button>
         <button id="batch" type="button">Batch page</button>
@@ -689,6 +675,14 @@
     }
     toast(id ? "Opened staging for " + id + "." : "Opened staging (all parts).");
   });
+  $("new").addEventListener("click", async () => {
+    try {
+      const id = await startNewSession();
+      toast("Started a new session " + id + ".");
+    } catch (error) {
+      toast("Could not start a new session: " + (error.message || error));
+    }
+  });
   $("save").addEventListener("click", async () => {
     const cards = readCards();
     if (!cards.length) {
@@ -871,18 +865,15 @@
       if (bound) {
         await autoRestoreIfNeeded();
       } else {
-        const restored = await autoRestoreToday();
-        if (!restored) {
-          // Fresh tab with no session yet today: start one immediately so the
-          // panel reads "Save now" and the operator can scan into it.
-          try {
-            await ensureSession();
-            setButtonState();
-            setBadge("new session", "ok");
-          } catch (error) {
-            setBadge("offline", "bad");
-            console.warn("[PP-sess] could not start a session", error.message || error);
-          }
+        // Fresh tab (no sessionStorage binding): always start a new session.
+        // Existing sessions are only restored explicitly from the panel.
+        try {
+          await ensureSession();
+          setButtonState();
+          setBadge("new session", "ok");
+        } catch (error) {
+          setBadge("offline", "bad");
+          console.warn("[PP-sess] could not start a session", error.message || error);
         }
       }
     } else {
