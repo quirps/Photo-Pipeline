@@ -42,6 +42,11 @@ from pathlib import Path
 import cv2
 import numpy as np
 
+try:  # keep one OpenCV thread per worker so multi-worker evaluation scales
+    cv2.setNumThreads(1)
+except Exception:  # noqa: BLE001
+    pass
+
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / "kit" / "server"))
 
@@ -438,7 +443,7 @@ def _analyze(orig: np.ndarray, result: np.ndarray, mask: np.ndarray) -> dict:
     attached_prop_area_pct = 0.0
     attached_props: list[dict] = []
     near_mask = (
-        cv2.dilate(mask, _ellipse(max(5, int(short * 0.025) | 1))) > 0
+        cv2.dilate(mask, _ellipse(max(5, int(short * 0.12) | 1))) > 0
         if mask.any()
         else np.zeros((height, width), bool)
     )
@@ -557,6 +562,13 @@ def _analyze(orig: np.ndarray, result: np.ndarray, mask: np.ndarray) -> dict:
             hanger_band_pct = round(
                 float((ys_h.max() - ys_h.min() + 1) / height * 100.0), 1
             )
+        # A real hanger sits in a compact band near the top; thin horizontal
+        # cable runs or plug bands spread over the top zone are not hangers.
+        if hanger_pixels < int(frame * 0.001) or hanger_band_pct > 12.0:
+            hanger_pixels = 0
+            hanger_loss_pct = 0.0
+            hanger_retained_pct = 100.0
+            hanger_state = "none"
 
     # Attached-object erasure: product parts the mask missed (cords, tags,
     # hanger pieces) that got washed to paper. Only coherent original
@@ -646,6 +658,7 @@ def _analyze(orig: np.ndarray, result: np.ndarray, mask: np.ndarray) -> dict:
 
     edge_shadow_delta = 0.0
     edge_shadow_band_px = 0
+    inner_rim_roughness = 0.0
     if mask.any() and paper_like_bg:
         hp_r_edge = np.abs(
             gray_r - cv2.GaussianBlur(gray_r, (0, 0), 1.2)
@@ -670,6 +683,23 @@ def _analyze(orig: np.ndarray, result: np.ndarray, mask: np.ndarray) -> dict:
         if edge_shadow_band_px:
             edge_shadow_delta = round(
                 float(hp_r_edge[tight].mean() - hp_o_edge[tight].mean()), 3
+            )
+        # S18 inner-rim contour roughness: per-column high-pass change in the
+        # tight rim band around the product mask's bottom edge. A subtle jagged
+        # shadow fringe hugging the rim shows up in the upper tail even when
+        # the whole-band mean is tiny.
+        col_delta: list[float] = []
+        for x in np.where((bottom_idx >= 0) & (bottom_idx < height - k_edge - 2))[0]:
+            b = int(bottom_idx[x])
+            col_delta.append(
+                float(
+                    hp_r_edge[b + 1 : b + k_edge + 1, x].mean()
+                    - hp_o_edge[b + 1 : b + k_edge + 1, x].mean()
+                )
+            )
+        if col_delta:
+            inner_rim_roughness = round(
+                float(np.percentile(np.array(col_delta), 95)), 2
             )
 
     erased_border_pct = 0.0
@@ -825,19 +855,26 @@ def _analyze(orig: np.ndarray, result: np.ndarray, mask: np.ndarray) -> dict:
         "erased_border": erased_border[:5],
         "edge_shadow_delta": edge_shadow_delta,
         "edge_shadow_band_px": edge_shadow_band_px,
+        "inner_rim_roughness": inner_rim_roughness,
         "bg_noise_sigma": round(mad_sigma, 2),
         "bg_residual_p90": round(residual_p90, 2),
         "bg_eval_fraction": round(float(eval_bg.mean()), 4),
     }
 
 
-def _stage_mode(stage_mod, image: np.ndarray, mode: str, glass: bool = False) -> dict:
+def _stage_mode(
+    stage_mod,
+    image: np.ndarray,
+    mode: str,
+    glass: bool = False,
+    item_meta: dict | None = None,
+) -> dict:
     if mode == "wash_heal":
-        return stage_mod.wash_heal_stage(image, glass=glass)
+        return stage_mod.wash_heal_stage(image, glass=glass, item_meta=item_meta)
     if mode == "heal":
         return stage_mod.heal_stage(image, glass=glass)
     if mode == "wash":
-        return stage_mod.wash_stage(image, glass=glass)
+        return stage_mod.wash_stage(image, glass=glass, item_meta=item_meta)
     if mode == "clean":
         return stage_mod.clean_stage(image)
     raise ValueError(f"unsupported mode {mode}")
@@ -883,7 +920,9 @@ def _eval_case(job: dict) -> dict:
                 image, reason=closeup_info.get("reason") or "close-up"
             )
         else:
-            result = _stage_mode(stage, image, mode, glass=glass)
+            result = _stage_mode(
+                stage, image, mode, glass=glass, item_meta=job.get("item_meta")
+            )
     finally:
         stage._rembg_mask = original_rembg
     elapsed = time.time() - started

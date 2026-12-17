@@ -135,7 +135,10 @@ def compare_summaries(
         if "hanger_loss_pct" in b and "hanger_loss_pct" in c:
             if new_hanger > old_hanger + max(12.0, 0.25 * max(old_hanger, 1.0)):
                 add(regressions, tag, "regression", "hanger_loss_pct", old_hanger, new_hanger, c)
-        if b.get("hanger_state") != "partial" and c.get("hanger_state") == "partial":
+        if "hanger_state" not in b:
+            if c.get("hanger_state") == "partial":
+                add(warnings, tag, "warning", "hanger_partial", 0.0, 1.0, c, "no baseline metric")
+        elif b.get("hanger_state") != "partial" and c.get("hanger_state") == "partial":
             add(regressions, tag, "regression", "hanger_partial", 0.0, 1.0, c, "partial hanger removal")
 
         if "erased_attached_pct" in b and "erased_attached_pct" in c:

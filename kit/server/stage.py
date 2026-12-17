@@ -56,6 +56,125 @@ WASH_GUARD_TONE = float(os.environ.get("PIPELINE_WASH_GUARD_TONE", "18"))
 WASH_GUARD_CHROMA = float(os.environ.get("PIPELINE_WASH_GUARD_CHROMA", "12"))
 WASH_GUARD_TEXTURE = float(os.environ.get("PIPELINE_WASH_GUARD_TEXTURE", "6"))
 WASH_GUARD_MIN_AREA = float(os.environ.get("PIPELINE_WASH_GUARD_MIN_AREA", "0.004"))
+# S14 border-connected product rescue. A product part that reaches the frame
+# border (book cover, garment edge, printed title) was previously skipped as
+# "background" and washed away. Rescue border-touching components that carry
+# strong edges/colour or form a thick coloured region, but never a long thin
+# neutral dark band (table edge, cast shadow strip).
+WASH_GUARD_BORDER_RESCUE = os.environ.get("PIPELINE_WASH_GUARD_BORDER_RESCUE", "1") != "0"
+WASH_GUARD_BORDER_MIN_AREA = float(
+    os.environ.get("PIPELINE_WASH_GUARD_BORDER_MIN_AREA", "0.0004")
+)
+WASH_GUARD_BORDER_BULK_AREA = float(
+    os.environ.get("PIPELINE_WASH_GUARD_BORDER_BULK_AREA", "0.02")
+)
+WASH_GUARD_BORDER_EDGE = float(os.environ.get("PIPELINE_WASH_GUARD_BORDER_EDGE", "150"))
+WASH_GUARD_BORDER_SAT = float(os.environ.get("PIPELINE_WASH_GUARD_BORDER_SAT", "15"))
+WASH_GUARD_BORDER_BULK_SAT = float(
+    os.environ.get("PIPELINE_WASH_GUARD_BORDER_BULK_SAT", "20")
+)
+# Small strong-edge product features (printed text, logos, clips) attached to
+# the mask that the u2net mask under-covers.
+WASH_GUARD_SMALL_MIN_AREA = float(
+    os.environ.get("PIPELINE_WASH_GUARD_SMALL_MIN_AREA", "0.0004")
+)
+WASH_GUARD_SMALL_EDGE = float(os.environ.get("PIPELINE_WASH_GUARD_SMALL_EDGE", "200"))
+WASH_GUARD_SMALL_TEXTURE = float(
+    os.environ.get("PIPELINE_WASH_GUARD_SMALL_TEXTURE", "20")
+)
+# Deep dark product parts (e.g. a black inner lining) look like shadow to the
+# guard but are much darker than a cast shadow's smooth core.
+WASH_GUARD_DARK_RESCUE = os.environ.get("PIPELINE_WASH_GUARD_DARK_RESCUE", "0") != "0"
+WASH_GUARD_DARK_LEVEL = float(os.environ.get("PIPELINE_WASH_GUARD_DARK_LEVEL", "90"))
+WASH_GUARD_DARK_MIN_AREA = float(
+    os.environ.get("PIPELINE_WASH_GUARD_DARK_MIN_AREA", "0.004")
+)
+# S16 product-integrity rollback: if a coherent original content region was
+# replaced by flat paper and it is product-like (strong edge/colour) and either
+# attached or strongly content-bearing near the product, restore the original
+# pixels. Bounded by metadata when it says the item is a fragile text/print or
+# apparel product.
+WASH_PRODUCT_RESTORE = os.environ.get("PIPELINE_WASH_PRODUCT_RESTORE", "1") != "0"
+WASH_PRODUCT_RESTORE_MIN_AREA = float(
+    os.environ.get("PIPELINE_WASH_PRODUCT_RESTORE_MIN_AREA", "0.0004")
+)
+WASH_PRODUCT_RESTORE_MAX_AREA = float(
+    os.environ.get("PIPELINE_WASH_PRODUCT_RESTORE_MAX_AREA", "0.30")
+)
+WASH_PRODUCT_RESTORE_EDGE = float(
+    os.environ.get("PIPELINE_WASH_PRODUCT_RESTORE_EDGE", "150")
+)
+WASH_PRODUCT_RESTORE_NEAR_PCT = float(
+    os.environ.get("PIPELINE_WASH_PRODUCT_RESTORE_NEAR_PCT", "0.02")
+)
+# S15 prop-removal gating by item type: for text-heavy products (books, cards,
+# prints, posters) a bright printed-paper component is the product itself, not
+# a loose instruction sheet prop.
+TEXT_PRODUCT_KEYWORDS = (
+    "book",
+    "card",
+    "paper",
+    "poster",
+    "print",
+    "magazine",
+    "comic",
+    "stamp",
+    "sticker",
+    "label",
+    "ephemera",
+    "artwork",
+    "media",
+    "dvd",
+    "cd ",
+    "vinyl",
+    "record",
+    "puzzle",
+    "photo",
+)
+HOSIERY_HANGER_KEYWORDS = (
+    "hanger",
+    "apparel",
+    "clothing",
+    "garment",
+    "shirt",
+    "jacket",
+    "jeans",
+    "pants",
+    "dress",
+    "coat",
+    "hoodie",
+    "sweater",
+)
+
+
+def _item_meta_text(item_meta: Any) -> str:
+    """Flatten item metadata/GetItem fields into a lowercase keyword string."""
+    if not item_meta:
+        return ""
+    if isinstance(item_meta, str):
+        return item_meta.lower()
+    parts: list[str] = []
+    if isinstance(item_meta, dict):
+        stack: list[Any] = [item_meta]
+        while stack:
+            value = stack.pop()
+            if isinstance(value, dict):
+                stack.extend(value.values())
+            elif isinstance(value, (list, tuple)):
+                stack.extend(value)
+            elif isinstance(value, (str, int, float)):
+                parts.append(str(value))
+    return " ".join(parts).lower()
+
+
+def _meta_is_text_product(item_meta: Any) -> bool:
+    text = _item_meta_text(item_meta)
+    return bool(text) and any(key in text for key in TEXT_PRODUCT_KEYWORDS)
+
+
+def _meta_has_hanger(item_meta: Any) -> bool:
+    text = _item_meta_text(item_meta)
+    return bool(text) and any(key in text for key in HOSIERY_HANGER_KEYWORDS)
 # Only rebuild the background when the shot is really a neutral, uniform paper
 # backdrop. On anything else (a tag lying on a garment, a wall, a table) washing
 # would erase product, so fall back to a gentle lightness pass that keeps the
@@ -353,6 +472,13 @@ EDGE_SHADOW_CHROMA = float(os.environ.get("BGR_SHADOW_CHROMA", "14"))
 EDGE_SHADOW_TEXTURE = float(os.environ.get("BGR_SHADOW_TEXTURE", "8"))
 EDGE_SHADOW_BAND_PCT = float(os.environ.get("BGR_SHADOW_BAND_PCT", "0.4"))
 EDGE_SHADOW_MAX_FRAC = float(os.environ.get("BGR_SHADOW_MAX_FRAC", "0.35"))
+# S18 rim shadow peel: after releasing neutral shadow pixels from the mask
+# edge, drop thin residual shadow protrusions (jagged nubs) left on the rim
+# with a small morphological opening limited to shadow-like pixels. Product
+# body and coloured/thin product features are not touched.
+EDGE_SHADOW_CONTOUR_OPEN = (
+    os.environ.get("PIPELINE_EDGE_SHADOW_CONTOUR_OPEN", "1") != "0"
+)
 # Soft cast shadow that the mask or the wash guard kept around the product is
 # neutral, darker than paper (but not black), smooth, and connects to the
 # washed backdrop. Peel only that connected shadow; a dark neutral product has
@@ -492,6 +618,17 @@ def _release_edge_shadow(
         return product
     out = product.copy()
     out[shadow_u8 > 0] = 0
+    if EDGE_SHADOW_CONTOUR_OPEN and out.any():
+        open_px = max(3, int(round(min(height, width) * 0.003)) | 1)
+        opened = cv2.morphologyEx(out, cv2.MORPH_OPEN, _ellipse(open_px))
+        thin = (out > 0) & (opened == 0)
+        if thin.any():
+            shadow_like = (
+                (signed <= -EDGE_SHADOW_TONE)
+                & (chroma < EDGE_SHADOW_CHROMA)
+                & (texture < EDGE_SHADOW_TEXTURE)
+            )
+            out[thin & shadow_like] = 0
     return out
 
 
@@ -691,7 +828,9 @@ def _remove_linear_dark_props(image: np.ndarray, product: np.ndarray) -> np.ndar
     return out
 
 
-def _hanger_protect_mask(image: np.ndarray, mask: np.ndarray) -> np.ndarray:
+def _hanger_protect_mask(
+    image: np.ndarray, mask: np.ndarray, item_meta: Any = None
+) -> np.ndarray:
     """Protect whole hanger structures the segmentation mask missed.
 
     Hangers are thin elongated structures near the top of the frame. The rembg
@@ -699,13 +838,19 @@ def _hanger_protect_mask(image: np.ndarray, mask: np.ndarray) -> np.ndarray:
     clips, or hook; washing then erases those pieces and leaves a partial
     hanger. Return a binary mask of thin elongated dark/neutral hanger-like
     pixels in the upper zone outside the product mask, dilated slightly so the
-    anti-aliased edge is preserved too.
+    anti-aliased edge is preserved too. When item metadata identifies an
+    apparel/hanger product (S17), widen the search zone and relax the geometry
+    so every piece of the whole hanger is protected.
     """
     if not HANGER_PROTECT or mask is None or not mask.any():
         return np.zeros(image.shape[:2], np.uint8)
     height, width = image.shape[:2]
     short = min(height, width)
     frame = height * width
+    meta_hanger = _meta_has_hanger(item_meta)
+    top_frac = min(0.45, HANGER_TOP_FRAC * 1.35) if meta_hanger else HANGER_TOP_FRAC
+    min_span = HANGER_MIN_SPAN_PCT * (0.65 if meta_hanger else 1.0)
+    aspect_min = 2.0 if meta_hanger else 2.8
     gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
     hsv = cv2.cvtColor(image, cv2.COLOR_BGR2HSV)
     def _disk(size: int) -> np.ndarray:
@@ -719,7 +864,7 @@ def _hanger_protect_mask(image: np.ndarray, mask: np.ndarray) -> np.ndarray:
         & (hsv[..., 1] < 60)
     ).astype(np.uint8) * 255
     raw = cv2.morphologyEx(raw, cv2.MORPH_OPEN, _disk(3))
-    raw[int(height * HANGER_TOP_FRAC):, :] = 0
+    raw[int(height * top_frac):, :] = 0
     count, labels, stats, _ = cv2.connectedComponentsWithStats(raw, 8)
     protect = np.zeros((height, width), np.uint8)
     for index in range(1, count):
@@ -730,10 +875,10 @@ def _hanger_protect_mask(image: np.ndarray, mask: np.ndarray) -> np.ndarray:
         h = int(stats[index, cv2.CC_STAT_HEIGHT])
         span = max(w, h)
         fill = area / max(1, w * h)
-        if span < short * HANGER_MIN_SPAN_PCT or fill > HANGER_MAX_FILL:
+        if span < short * min_span or fill > HANGER_MAX_FILL:
             continue
         # Hangers are wide horizontal bars/hooks, not bag straps or cable loops.
-        if w < h * 2.8:
+        if w < h * aspect_min:
             continue
         protect[labels == index] = 255
     if not protect.any():
@@ -2315,7 +2460,10 @@ def _wash_paper_seed(
 
 
 def _wash_prop_region(
-    image: np.ndarray, product: np.ndarray, field_l: np.ndarray
+    image: np.ndarray,
+    product: np.ndarray,
+    field_l: np.ndarray,
+    item_meta: Any = None,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Drop bright printed-paper props (instruction sheets, flyers) from the mask.
 
@@ -2324,7 +2472,12 @@ def _wash_prop_region(
     that touches the background and carries printed ink. The component is
     filled (hull + small margin) so the whole sheet, edge included, becomes
     background and is washed with paper. Coloured product parts are untouched.
+    S15: when item metadata identifies a text/print product (book, card,
+    poster, print), printed paper is the product itself so prop removal is
+    skipped.
     """
+    if WASH_PROPS_ENABLED and _meta_is_text_product(item_meta):
+        return product, np.zeros_like(product)
     height, width = image.shape[:2]
     hsv = cv2.cvtColor(image, cv2.COLOR_BGR2HSV)
     lab = cv2.cvtColor(image, cv2.COLOR_BGR2LAB)
@@ -2392,6 +2545,7 @@ def _wash_backdrop_guard(
     keep: np.ndarray,
     field: np.ndarray,
     remove: np.ndarray,
+    item_meta: Any = None,
 ) -> tuple[np.ndarray, dict[str, Any]]:
     """Rescue product-like pixels just outside the mask before the wash.
 
@@ -2400,9 +2554,12 @@ def _wash_backdrop_guard(
     coherent, non-paper regions that are attached to the mask and keeps them:
 
     * tone, chroma and texture are compared against the estimated paper field;
-    * only connected regions above a minimum area that touch the mask survive,
-      so a far table edge or backdrop band is not protected;
-    * border-connected regions are background and are left to the wash;
+    * connected regions above a minimum area that touch the mask survive;
+    * S14: border-connected product-like regions (strong edge/colour, or a
+      thick coloured bulk) also survive, unless they are long thin neutral dark
+      border bands (table edge / cast shadow strip);
+    * S14: small strong-edge features attached to the mask (printed text,
+      logos, clips) and deep dark product parts are rescued too;
     * a neutral region darker than paper is treated as cast shadow and washed;
       product that is coloured, textured, or brighter than paper is kept;
     * thin strips (hairs, creases, the soft shadow ring) stay washable;
@@ -2413,8 +2570,17 @@ def _wash_backdrop_guard(
     """
     height, width = image.shape[:2]
     frame = height * width
+    short = float(min(height, width))
     empty = np.zeros_like(keep)
-    info: dict[str, Any] = {"rescued_pixels": 0, "rescued_fraction": 0.0, "components": 0}
+    stable = np.zeros_like(keep)
+    info: dict[str, Any] = {
+        "rescued_pixels": 0,
+        "rescued_fraction": 0.0,
+        "components": 0,
+        "border_components": 0,
+        "small_components": 0,
+        "dark_components": 0,
+    }
 
     lab_image = cv2.cvtColor(image, cv2.COLOR_BGR2LAB)
     lab_field = cv2.cvtColor(
@@ -2432,6 +2598,17 @@ def _wash_backdrop_guard(
     saturation = cv2.cvtColor(image, cv2.COLOR_BGR2HSV)[:, :, 1].astype(np.float32)
 
     gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY).astype(np.float32)
+    gx = cv2.Sobel(gray, cv2.CV_32F, 1, 0, ksize=3)
+    gy = cv2.Sobel(gray, cv2.CV_32F, 0, 1, ksize=3)
+    edge = cv2.magnitude(gx, gy)
+    gray_u8 = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+    border_gray = float(
+        np.median(
+            np.concatenate(
+                [gray_u8[0, :], gray_u8[-1, :], gray_u8[:, 0], gray_u8[:, -1]]
+            )
+        )
+    )
     k = max(5, (min(height, width) // 180) | 1)
     mean = cv2.blur(gray, (k, k))
     square = cv2.blur(gray * gray, (k, k))
@@ -2444,7 +2621,7 @@ def _wash_backdrop_guard(
     )
     candidate = (deviates & (keep == 0) & (remove == 0)).astype(np.uint8)
     if not candidate.any():
-        return empty, info
+        return empty, info, stable
     candidate = cv2.morphologyEx(candidate, cv2.MORPH_CLOSE, _ellipse(2))
 
     # Only rescue a deviant region that is attached to the product mask. A
@@ -2457,48 +2634,271 @@ def _wash_backdrop_guard(
 
     count, labels, stats, _ = cv2.connectedComponentsWithStats(candidate, 8)
     min_area = max(64, int(frame * WASH_GUARD_MIN_AREA))
+    small_area = max(64, int(frame * WASH_GUARD_SMALL_MIN_AREA))
+    dark_area = max(64, int(frame * WASH_GUARD_DARK_MIN_AREA))
+    border_area = max(64, int(frame * WASH_GUARD_BORDER_MIN_AREA))
+    border_bulk_area = max(64, int(frame * WASH_GUARD_BORDER_BULK_AREA))
     # Tone alone can describe a soft cast shadow. Require a thick core before
     # trusting brightness/texture, so a thin shadow strip (blemish) still gets
     # washed while a solid product part is kept.
     core_radius = max(3, int(min(height, width) * 0.008))
     rescue = np.zeros_like(keep)
     rescued_components = 0
+    meta_text = _meta_is_text_product(item_meta)
+    area_floor = min(min_area, small_area, dark_area, border_area)
     for index in range(1, count):
-        if stats[index, cv2.CC_STAT_AREA] < min_area:
-            continue
-        component = labels == index
-        if not component.any() or not (component & (ring > 0)).any():
+        area = int(stats[index, cv2.CC_STAT_AREA])
+        if area < area_floor:
             continue
         x, y, box_w, box_h = _component_box(stats, index)
-        if x <= 1 or y <= 1 or x + box_w >= width - 1 or y + box_h >= height - 1:
-            # Border-connected: background surface or backdrop, not a missed
-            # product part. Leave it to the wash.
+        touches = x <= 1 or y <= 1 or x + box_w >= width - 1 or y + box_h >= height - 1
+        sub_labels = labels[y : y + box_h, x : x + box_w]
+        roi = sub_labels == index
+        attached = bool((roi & (ring[y : y + box_h, x : x + box_w] > 0)).any())
+        if not attached and not (touches and meta_text):
             continue
-        texture_median = float(np.median(texture[component]))
-        saturation_median = float(np.median(saturation[component]))
-        signed_median = float(np.median(signed_tone[component]))
-        chroma_median = float(np.median(chroma[component]))
+        roi_tex = texture[y : y + box_h, x : x + box_w][roi]
+        roi_sat = saturation[y : y + box_h, x : x + box_w][roi]
+        roi_signed = signed_tone[y : y + box_h, x : x + box_w][roi]
+        roi_chroma = chroma[y : y + box_h, x : x + box_w][roi]
+        roi_edge = edge[y : y + box_h, x : x + box_w][roi]
+        texture_median = float(np.median(roi_tex))
+        saturation_median = float(np.median(roi_sat))
+        signed_median = float(np.median(roi_signed))
+        chroma_median = float(np.median(roi_chroma))
+        edge90 = float(np.percentile(roi_edge, 90))
         strong_colour = saturation_median >= 40.0 or chroma_median >= 18.0
         textured = texture_median >= WASH_GUARD_TEXTURE
-        # Texture and brightness only rescue a thick region; thin strips (hairs,
-        # creases, soft shadow) stay washable. A thin coloured part can still be
-        # rescued on colour alone.
-        core = cv2.erode(component.astype(np.uint8) * 255, _ellipse(core_radius))
+        core = cv2.erode(roi.astype(np.uint8) * 255, _ellipse(core_radius))
         thick = bool(core.any())
-        if strong_colour or (thick and (textured or signed_median >= WASH_GUARD_TONE)):
-            rescue[component] = 255
+        is_border_band = False
+        if touches:
+            span = float(max(box_w, box_h))
+            thick_px = float(min(box_w, box_h))
+            gray_med = float(np.median(gray[y : y + box_h, x : x + box_w][roi]))
+            if (
+                span >= 0.75 * max(width, height)
+                and thick_px <= 0.25 * short
+                and saturation_median <= 55.0
+                and gray_med <= border_gray - 18.0
+            ):
+                is_border_band = True
+        border_product = False
+        dark_neutral = signed_median <= -80.0 and chroma_median < 8.0
+        if touches and WASH_GUARD_BORDER_RESCUE and not is_border_band:
+            if meta_text and dark_neutral and edge90 >= WASH_GUARD_BORDER_EDGE:
+                # Metadata says this is a text/print product: its printed title
+                # or border text is product content, not background.
+                border_product = True
+            elif not attached or dark_neutral:
+                pass
+            elif (
+                area >= border_area
+                and edge90 >= WASH_GUARD_BORDER_EDGE
+                and saturation_median >= WASH_GUARD_BORDER_SAT
+            ):
+                border_product = True
+            elif (
+                thick
+                and area >= border_bulk_area
+                and saturation_median >= WASH_GUARD_BORDER_BULK_SAT
+            ):
+                border_product = True
+        small_strong = (
+            attached
+            and area >= small_area
+            and edge90 >= WASH_GUARD_SMALL_EDGE
+            and texture_median >= WASH_GUARD_SMALL_TEXTURE
+        )
+        dark_thick = (
+            attached
+            and WASH_GUARD_DARK_RESCUE
+            and thick
+            and area >= dark_area
+            and signed_median <= -WASH_GUARD_DARK_LEVEL
+        )
+        normal_rescue = strong_colour or (
+            thick and (textured or signed_median >= WASH_GUARD_TONE)
+        )
+        if not (attached or border_product):
+            continue
+        if touches and not border_product:
+            # Preserve the original rule: border-connected regions are
+            # background unless S14 explicitly classified them as product.
+            continue
+        if area < min_area and not (small_strong or border_product or dark_thick):
+            continue
+        if border_product or small_strong or dark_thick or normal_rescue:
+            rescue[y : y + box_h, x : x + box_w][roi] = 255
             rescued_components += 1
+            if border_product:
+                info["border_components"] += 1
+                stable[y : y + box_h, x : x + box_w][roi] = 255
+            if small_strong:
+                info["small_components"] += 1
+                stable[y : y + box_h, x : x + box_w][roi] = 255
+            if dark_thick:
+                info["dark_components"] += 1
+                stable[y : y + box_h, x : x + box_w][roi] = 255
 
     rescued = int((rescue > 0).sum())
     if rescued > int(frame * 0.7):
         # A blob this large means the whole scene deviates (not a missed part).
+        return empty, info, np.zeros_like(keep)
+    info.update(
+        {
+            "rescued_pixels": rescued,
+            "rescued_fraction": round(rescued / frame, 6),
+            "components": rescued_components,
+        }
+    )
+    return rescue, info, stable
+
+
+def _product_integrity_restore(
+    image: np.ndarray,
+    final: np.ndarray,
+    keep: np.ndarray,
+    remove: np.ndarray,
+    field: np.ndarray,
+) -> tuple[np.ndarray, dict[str, Any]]:
+    """S16: roll back erased product-like original content to the original.
+
+    After the wash, compare the result with the original: pixels that turned
+    into flat paper but were strong original content (dark, coloured, sharp
+    edge) near the protected product are candidate product parts the mask
+    missed (printed text, covers, garment linings, clips). Coherent components
+    that are product-like (strong edge/colour or deep dark, not a long thin
+    neutral border band and not a smooth neutral cast shadow) are restored from
+    the original. Restricted to a bounded fraction of the frame so a bad mask
+    cannot roll the whole scene back.
+    """
+    height, width = image.shape[:2]
+    frame = height * width
+    short = float(min(height, width))
+    empty = np.zeros_like(keep)
+    info: dict[str, Any] = {"pixels": 0, "fraction": 0.0, "components": 0}
+    if not WASH_PRODUCT_RESTORE or keep is None or not (keep > 0).any():
         return empty, info
-    info = {
-        "rescued_pixels": rescued,
-        "rescued_fraction": round(rescued / frame, 6),
-        "components": rescued_components,
-    }
-    return rescue, info
+    lab_final = cv2.cvtColor(final, cv2.COLOR_BGR2LAB).astype(np.float32)
+    lab_field = cv2.cvtColor(
+        np.clip(field, 0, 255).astype(np.uint8), cv2.COLOR_BGR2LAB
+    ).astype(np.float32)
+    lab_orig = cv2.cvtColor(image, cv2.COLOR_BGR2LAB).astype(np.float32)
+    gray_o = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY).astype(np.float32)
+    hsv_o = cv2.cvtColor(image, cv2.COLOR_BGR2HSV)
+    hsv_f = cv2.cvtColor(final, cv2.COLOR_BGR2HSV)
+    gx = cv2.Sobel(gray_o, cv2.CV_32F, 1, 0, ksize=3)
+    gy = cv2.Sobel(gray_o, cv2.CV_32F, 0, 1, ksize=3)
+    edge = cv2.magnitude(gx, gy)
+    k = max(5, (min(height, width) // 180) | 1)
+    mean = cv2.blur(gray_o, (k, k))
+    square = cv2.blur(gray_o * gray_o, (k, k))
+    texture = np.sqrt(np.clip(square - mean * mean, 0, None))
+    dif = cv2.cvtColor(cv2.absdiff(image, final), cv2.COLOR_BGR2GRAY)
+    paper_final = (
+        (np.abs(lab_final[:, :, 0] - lab_field[:, :, 0]) < 9.0)
+        & (hsv_f[:, :, 1] < 45)
+        & (
+            np.sqrt(
+                (lab_final[:, :, 1] - lab_field[:, :, 1]) ** 2
+                + (lab_final[:, :, 2] - lab_field[:, :, 2]) ** 2
+            )
+            < 12.0
+        )
+    )
+    chroma_o = np.sqrt(
+        (lab_orig[:, :, 1] - lab_field[:, :, 1]) ** 2
+        + (lab_orig[:, :, 2] - lab_field[:, :, 2]) ** 2
+    )
+    signed_o = lab_orig[:, :, 0] - lab_field[:, :, 0]
+    orig_content = (
+        (hsv_o[:, :, 1] > 35)
+        | (chroma_o > 12.0)
+        | (gray_o < 115)
+        | (edge > 22.0)
+    )
+    erased = (
+        (dif > 18) & paper_final & orig_content & (keep == 0) & (remove == 0)
+    ).astype(np.uint8) * 255
+    if not erased.any():
+        return empty, info
+    erased = cv2.morphologyEx(erased, cv2.MORPH_OPEN, _ellipse(3))
+    erased = cv2.morphologyEx(erased, cv2.MORPH_CLOSE, _ellipse(7))
+    near = cv2.dilate(
+        keep, _ellipse(max(5, int(short * WASH_PRODUCT_RESTORE_NEAR_PCT)))
+    ) > 0
+    gray_border = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+    border_gray = float(
+        np.median(
+            np.concatenate(
+                [
+                    gray_border[0, :],
+                    gray_border[-1, :],
+                    gray_border[:, 0],
+                    gray_border[:, -1],
+                ]
+            )
+        )
+    )
+    count, labels, stats, _ = cv2.connectedComponentsWithStats(erased, 8)
+    min_area = max(64, int(frame * WASH_PRODUCT_RESTORE_MIN_AREA))
+    max_area = int(frame * WASH_PRODUCT_RESTORE_MAX_AREA)
+    restored = np.zeros_like(keep)
+    comps = 0
+    cap = int(frame * 0.15)
+    for index in range(1, count):
+        area = int(stats[index, cv2.CC_STAT_AREA])
+        if area < min_area or area > max_area:
+            continue
+        x, y, bw, bh = _component_box(stats, index)
+        roi = labels[y : y + bh, x : x + bw] == index
+        if not (roi & near[y : y + bh, x : x + bw]).any():
+            continue
+        touches = x <= 1 or y <= 1 or x + bw >= width - 1 or y + bh >= height - 1
+        sat_med = float(np.median(hsv_o[y : y + bh, x : x + bw, 1][roi]))
+        chroma_med = float(np.median(chroma_o[y : y + bh, x : x + bw][roi]))
+        signed_med = float(np.median(signed_o[y : y + bh, x : x + bw][roi]))
+        tex_med = float(np.median(texture[y : y + bh, x : x + bw][roi]))
+        edge90 = float(np.percentile(edge[y : y + bh, x : x + bw][roi], 90))
+        gray_med = float(np.median(gray_o[y : y + bh, x : x + bw][roi]))
+        if touches:
+            span = float(max(bw, bh))
+            thick = float(min(bw, bh))
+            if (
+                span >= 0.75 * max(width, height)
+                and thick <= 0.25 * short
+                and sat_med <= 55.0
+                and gray_med <= border_gray - 18.0
+            ):
+                continue
+        # Smooth dark neutral patches are cast shadows / backdrop structures,
+        # not product; only sharp product content or strongly coloured content
+        # is rolled back.
+        if tex_med < 6.0 and edge90 < WASH_PRODUCT_RESTORE_EDGE:
+            continue
+        product_like = edge90 >= WASH_PRODUCT_RESTORE_EDGE or (
+            sat_med >= 35.0 and chroma_med >= 14.0 and edge90 >= 80.0
+        )
+        if not product_like:
+            continue
+        if int((restored > 0).sum()) + area > cap:
+            break
+        restored[y : y + bh, x : x + bw][roi] = 255
+        comps += 1
+    pixels = int((restored > 0).sum())
+    if not pixels:
+        return empty, info
+    out = final.copy()
+    out[restored > 0] = image[restored > 0]
+    info.update(
+        {
+            "pixels": pixels,
+            "fraction": round(pixels / frame, 6),
+            "components": comps,
+        }
+    )
+    return restored, info
 
 
 def wash_stage(
@@ -2509,6 +2909,8 @@ def wash_stage(
     glass: bool = False,
     protect_boxes: list[list[float]] | None = None,
     mask: np.ndarray | None = None,
+    item_meta: Any = None,
+    original: np.ndarray | None = None,
 ) -> dict[str, Any]:
     """Default flow: wash blemishes away with the *same* paper background.
 
@@ -2566,7 +2968,7 @@ def wash_stage(
 
     remove = np.zeros((height, width), np.uint8)
     if not glass and WASH_PROPS_ENABLED:
-        mask, remove = _wash_prop_region(image, mask, field_l)
+        mask, remove = _wash_prop_region(image, mask, field_l, item_meta=item_meta)
         coverage = float((mask > 0).mean())
     mask, _subject_info = _subject_keep_guard(image, mask)
     coverage = float((mask > 0).mean())
@@ -2613,13 +3015,20 @@ def wash_stage(
         "background_uniform": paper_uniform,
     }
     if WASH_GUARD and not glass and paper_uniform:
-        rescued, guard_info = _wash_backdrop_guard(image, keep, field, remove)
+        rescued, guard_info, stable_rescue = _wash_backdrop_guard(
+            image, keep, field, remove, item_meta=item_meta
+        )
         guard_info["enabled"] = True
         guard_info["background_uniform"] = True
+        peel_protected = source_mask if source_mask is not None else mask
         if rescued.any():
             keep = cv2.bitwise_or(keep, rescued)
+            # S14/S16: a border/bulk/strong-feature product part rescued from
+            # the backdrop must not be peeled right back off as cast shadow.
+            if stable_rescue.any():
+                peel_protected = cv2.bitwise_or(peel_protected, stable_rescue)
         keep, peel_info = _peel_connected_shadow(
-            image, keep, field, source_mask if source_mask is not None else mask
+            image, keep, field, peel_protected
         )
         guard_info["shadow_peeled_pixels"] = int(peel_info.get("peeled_pixels", 0))
         guard_info["shadow_peeled_fraction"] = round(
@@ -2652,17 +3061,34 @@ def wash_stage(
         protected_pixels += (px1 - px0) * (py1 - py0)
 
     hanger_protected = 0
+    hanger_mask = None
     if HANGER_PROTECT and not glass:
-        hanger_mask = _hanger_protect_mask(image, source_mask if source_mask is not None else mask)
+        hanger_mask = _hanger_protect_mask(
+            image,
+            source_mask if source_mask is not None else mask,
+            item_meta=item_meta,
+        )
         if hanger_mask.any():
             hanger_protected = int((hanger_mask > 0).sum())
             keep = cv2.bitwise_or(keep, hanger_mask)
     alpha = cv2.GaussianBlur(
         keep.astype(np.float32) / 255.0, (0, 0), max(1.0, feather)
     )
-    alpha = np.clip(alpha, 0.0, 1.0)[:, :, None]
+    alpha = np.clip(alpha, 0.0, 1.0)
+    if hanger_mask is not None and hanger_mask.any():
+        # Whole-hanger policy (S7/S17): a thin protected hanger part must not
+        # be blended back toward paper by the feather blur, which lightens it
+        # and reads as a partial hanger removal.
+        alpha[hanger_mask > 0] = 1.0
+    alpha = alpha[:, :, None]
     final = field * (1.0 - alpha) + image.astype(np.float32) * alpha
     final = np.clip(final, 0, 255).astype(np.uint8)
+    restore_source = original if original is not None else image
+    restored_mask, restore_info = _product_integrity_restore(
+        restore_source, final, keep, remove, field
+    )
+    if restored_mask.any():
+        final[restored_mask > 0] = restore_source[restored_mask > 0]
 
     diff_gray = cv2.cvtColor(cv2.absdiff(image, final), cv2.COLOR_BGR2GRAY)
     eroded = cv2.erode(keep, _ellipse(2))
@@ -2727,6 +3153,8 @@ def wash_stage(
         "wash_protected_regions": int(protected_regions),
         "wash_protected_pixels": int(protected_pixels),
         "hanger_protected_pixels": int(hanger_protected),
+        "product_restored_pixels": int(restore_info.get("pixels", 0)),
+        "product_restored_fraction": float(restore_info.get("fraction", 0.0)),
     }
     checks = [
         {"name": "dimensions", "ok": True, "detail": "Keeps the original size."},
@@ -2781,8 +3209,9 @@ def wash_stage(
             "feather": round(feather, 2),
             "mask_threshold": int(mask_threshold),
             "paper_level": round(paper, 2),
-            "prop_pixels": prop_pixels,
-            "guard": guard_info,
+        "prop_pixels": prop_pixels,
+        "guard": guard_info,
+        "product_restore": restore_info,
         },
         "metrics": metrics,
         "rule": {"ok": True, "verdict": "pass", "checks": checks},
@@ -3955,6 +4384,7 @@ def wash_heal_stage(
     glass: bool = False,
     protect_boxes: list[list[float]] | None = None,
     hints: dict[str, Any] | None = None,
+    item_meta: Any = None,
 ) -> dict[str, Any]:
     """Combined default: heal/clone anomalies, then wash with blended paper.
 
@@ -3972,7 +4402,7 @@ def wash_heal_stage(
         mask = None
     hanger_protected_wh = 0
     if HANGER_PROTECT and not glass and mask is not None and mask.any():
-        hanger_mask = _hanger_protect_mask(image, mask)
+        hanger_mask = _hanger_protect_mask(image, mask, item_meta=item_meta)
         if hanger_mask.any():
             hanger_protected_wh = int((hanger_mask > 0).sum())
             mask = cv2.bitwise_or(mask, hanger_mask)
@@ -3997,7 +4427,14 @@ def wash_heal_stage(
         and not heal_params.get("heal_error")
     )
     base = healed["cleaned"] if heal_applied else image
-    washed = wash_stage(base, glass=glass, protect_boxes=protect_boxes, mask=mask)
+    washed = wash_stage(
+        base,
+        glass=glass,
+        protect_boxes=protect_boxes,
+        mask=mask,
+        item_meta=item_meta,
+        original=image,
+    )
     wash_info = dict(washed.get("lasso_info") or {})
     wash_params = dict(washed.get("params") or {})
     wash_ran = str(wash_info.get("mode") or "") == "wash"
@@ -4006,7 +4443,14 @@ def wash_heal_stage(
         # fallback on top of healed paper keeps softened shadows as blotches.
         # Re-run the wash on the original so the fallback is the normal honest
         # lightness pass over the untouched capture.
-        washed = wash_stage(image, glass=glass, protect_boxes=protect_boxes, mask=mask)
+        washed = wash_stage(
+            image,
+            glass=glass,
+            protect_boxes=protect_boxes,
+            mask=mask,
+            item_meta=item_meta,
+            original=image,
+        )
         wash_info = dict(washed.get("lasso_info") or {})
         wash_params = dict(washed.get("params") or {})
         wash_ran = str(wash_info.get("mode") or "") == "wash"

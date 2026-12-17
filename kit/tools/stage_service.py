@@ -95,6 +95,7 @@ def _run_stage(
     protect_boxes: list[list[float]] | None = None,
     transparent: bool = False,
     hints: dict[str, Any] | None = None,
+    item_meta: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     from stage import (
         clean_stage,
@@ -113,10 +114,19 @@ def _run_stage(
         return heal_stage(image, glass=glass or transparent, hints=hints)
     if requested == "wash_heal":
         return wash_heal_stage(
-            image, glass=glass, protect_boxes=protect_boxes, hints=hints
+            image,
+            glass=glass,
+            protect_boxes=protect_boxes,
+            hints=hints,
+            item_meta=item_meta,
         )
     if requested == "wash":
-        return wash_stage(image, glass=glass, protect_boxes=protect_boxes)
+        return wash_stage(
+            image,
+            glass=glass,
+            protect_boxes=protect_boxes,
+            item_meta=item_meta,
+        )
     if requested == "glass":
         return glass_stage(image)
     if requested == "clean":
@@ -443,6 +453,13 @@ async def stage(
     ):
         requested = "clean"
 
+    item_meta = {
+        "part": part or "",
+        "title": title or "",
+        "condition": condition or "",
+        "description": description or "",
+        "message": message or "",
+    }
     try:
         result = _run_stage(
             image,
@@ -452,6 +469,7 @@ async def stage(
             protect_boxes=protect_boxes,
             transparent=transparent_mode,
             hints=hint_data or None,
+            item_meta=item_meta,
         )
     except Exception as exc:  # noqa: BLE001 - report cause to caller
         LOG.log(

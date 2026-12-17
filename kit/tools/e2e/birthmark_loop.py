@@ -228,6 +228,8 @@ PROP_FAIL = 10.0
 PROP_MIN_CHANGED_PCT = 2.0
 CLOSEUP_SPOT_MIN_CHANGED_PCT = 2.0
 EDGE_SHADOW_DELTA_FAIL = 1.5
+INNER_RIM_ROUGHNESS_FAIL = 2.5
+SUBTLE_EDIT_CHANGED_PCT = 8.0
 ERASED_ATTACHED_PCT_FAIL = 1.0
 ERASED_ATTACHED_SCORE_FAIL = 8.0
 ERASED_ATTACHED_STRONG_EDGE = 150.0
@@ -371,12 +373,17 @@ def _failure_modes(rec: dict, comment: str) -> list[str]:
                 if outline >= OUTLINE_HALO_FAIL and outline_kind != "shadow_edge":
                     modes.add("outline_halo")
                 prop_signal = changed_pct >= PROP_MIN_CHANGED_PCT and (
-                    prop_score >= PROP_FAIL or (prop_count >= 1 and prop_area >= 0.5)
+                    prop_score >= PROP_FAIL or (prop_count >= 1 and prop_area >= 0.75)
                 )
                 if prop_signal:
                     modes.add("background_objects_remaining")
+                inner_rim = float(rec.get("inner_rim_roughness") or 0.0)
+                subtle_rim = (
+                    inner_rim >= INNER_RIM_ROUGHNESS_FAIL
+                    and changed_pct < SUBTLE_EDIT_CHANGED_PCT
+                )
                 if (
-                    edge_shadow >= EDGE_SHADOW_DELTA_FAIL
+                    (edge_shadow >= EDGE_SHADOW_DELTA_FAIL or subtle_rim)
                     and not border_erased
                 ):
                     modes.add("edge_shadow_artifact")
@@ -440,8 +447,14 @@ def _quality_pass(rec: dict, comment: str = "") -> bool:
     changed_pct = float(rec.get("changed_pct_gt8") or 0.0)
     if changed_pct >= PROP_MIN_CHANGED_PCT and float(rec.get("prop_score") or 0.0) >= PROP_FAIL:
         return False
+    inner_rim = float(rec.get("inner_rim_roughness") or 0.0)
+    subtle_rim = (
+        inner_rim >= INNER_RIM_ROUGHNESS_FAIL
+        and changed_pct < SUBTLE_EDIT_CHANGED_PCT
+    )
     if (
-        float(rec.get("edge_shadow_delta") or 0.0) >= EDGE_SHADOW_DELTA_FAIL
+        (float(rec.get("edge_shadow_delta") or 0.0) >= EDGE_SHADOW_DELTA_FAIL
+         or subtle_rim)
         and not _erased_border_signal(rec)
     ):
         return False

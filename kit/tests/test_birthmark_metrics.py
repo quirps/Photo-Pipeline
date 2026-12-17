@@ -188,3 +188,96 @@ def test_loop_closeup_and_prop_change_gates_and_new_failure_modes():
     border_erased = dict(base, erased_border_pct=0.5)
     assert bl._quality_pass(border_erased) is False
     assert "product_damage" in bl._failure_modes(border_erased, "")
+
+
+def test_metadata_gates_text_product_prop_removal_and_hanger_scope():
+    assert stage._meta_is_text_product({"title": "Vintage paperback book"})
+    assert not stage._meta_is_text_product({"title": "Stainless steel saucepan"})
+    assert stage._meta_has_hanger({"title": "Levi jeans on hanger"})
+    assert not stage._meta_has_hanger({"title": "Ceramic mug"})
+
+    product = np.full((50, 50), 255, np.uint8)
+    product[10:40, 10:40] = 0
+    image = np.full((50, 50, 3), 240, np.uint8)
+    field_l = np.full((50, 50), 230.0, np.float32)
+    same, removed = stage._wash_prop_region(
+        image, product, field_l, item_meta={"title": "Rare comic book"}
+    )
+    assert np.array_equal(same, product)
+    assert not removed.any()
+
+
+def test_product_integrity_restores_sharp_content_but_not_smooth_shadow():
+    image = np.full((300, 300, 3), 230, np.uint8)
+    keep = np.zeros((300, 300), np.uint8)
+    keep[120:260, 80:200] = 255
+    image[keep > 0] = (70, 70, 70)
+    # sharp printed text/logo patch just outside the protected product
+    image[108:120, 100:140] = 20
+    final = image.copy()
+    final[98:128, 90:150] = (230, 230, 230)
+    restored, info = stage._product_integrity_restore(
+        image, final, keep, np.zeros_like(keep), np.full((300, 300, 3), 230, np.uint8)
+    )
+    assert info["pixels"] > 0
+    assert restored[108:120, 100:140].any()
+
+    # smooth neutral shadow patch should not be rolled back
+    shadow_img = np.full((300, 300, 3), 230, np.uint8)
+    shadow_img[keep > 0] = (70, 70, 70)
+    cv2.ellipse(shadow_img, (150, 90), (35, 16), 0, 0, 360, (170, 170, 170), -1)
+    shadow_img = cv2.GaussianBlur(shadow_img, (0, 0), 5)
+    shadow_final = shadow_img.copy()
+    shadow_final[55:130, 95:205] = (230, 230, 230)
+    restored_s, info_s = stage._product_integrity_restore(
+        shadow_img,
+        shadow_final,
+        keep,
+        np.zeros_like(keep),
+        np.full((300, 300, 3), 230, np.uint8),
+    )
+    assert info_s["pixels"] == 0
+
+
+def test_hanger_protection_keeps_thin_bar_crisp_in_wash(monkeypatch):
+    image = np.full((300, 300, 3), 238, np.uint8)
+    mask = np.zeros((300, 300), np.uint8)
+    mask[120:280, 80:220] = 255
+    image[mask > 0] = (70, 80, 110)
+    image[25:31, 40:260] = 25
+    monkeypatch.setattr(stage, "_rembg_mask", lambda img, threshold=96: mask)
+    res = stage.wash_stage(image, glass=False)
+    cleaned = res["cleaned"]
+    # protected hanger bar is copied crisply, not feathered toward paper
+    assert float(cleaned[26:30, 80:220].mean()) < 80.0
+
+
+def test_inner_rim_roughness_flags_subtle_subtle_shadow_artifact():
+    base = {
+        "tag": "x",
+        "status": "ok",
+        "category": "cookware_houseware",
+        "hanger_present": False,
+        "hanger_state": "none",
+        "changed_pct_gt8": 4.0,
+        "mark_score": 0.0,
+        "shadow_score": 0.0,
+        "outline_score": 0.0,
+        "outline_kind": "none",
+        "prop_score": 0.0,
+        "prop_count": 0,
+        "prop_area_pct": 0.0,
+        "product_delta_mean": 0.0,
+        "product_detail_changed_pct": 0.0,
+        "closeup_guard": False,
+        "erased_attached_pct": 0.0,
+        "erased_attached_score": 0.0,
+        "erased_border_pct": 0.0,
+        "edge_shadow_delta": 0.05,
+        "inner_rim_roughness": 3.0,
+    }
+    assert bl._quality_pass(base) is False
+    assert "edge_shadow_artifact" in bl._failure_modes(base, "")
+    big_edit = dict(base, changed_pct_gt8=20.0)
+    assert bl._quality_pass(big_edit) is True
+    assert "edge_shadow_artifact" not in bl._failure_modes(big_edit, "")

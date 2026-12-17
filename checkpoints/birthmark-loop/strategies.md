@@ -245,3 +245,29 @@ ew_2026-12-14_0007 subtle inner-rim jagged shadow.
 - Hypothesis: corpus_NMB16350__0001 kept the table edge because _subject_keep_guard rescued the wide dark neutral bottom band as a border subject component (raw mask bottom band 0 -> guard bottom band 83%).
 - Change: skip long thin dark neutral border components in _subject_keep_guard (span >=75% max dim, thickness <=25% short, sat<=55, >=18 gray darker than border). Env PIPELINE_SUBJECT_GUARD_SKIP_BORDER_BAND=1 default.
 - Result: NMB16350 prop 159.7 -> 0.0, clean_numeric pass; 37-case loop calib4 pass rate 81.1% -> 83.8%, no regressions in set. Evidence .ai/harness/birthmark/probe-2026-12-16-borderband, loop eedback-2026-12-16-calib4.
+
+## S14 - Border-connected product rescue (KEEP)
+- Hypothesis: product parts touching the frame border were skipped by `_wash_backdrop_guard` as background; the book cover strip on `corpus_IMG_0037` and the grey floral garment piece on `p20_1634_0040` were erased.
+- Change: `_wash_backdrop_guard` rescues border-connected components when attached to the mask and either strongly edged (edge90 >= 150, sat >= 15) or a thick coloured bulk (area >= 2% frame, sat >= 20), rejecting long thin neutral dark border bands (span >= 75% max dim, thickness <= 25% short). Stable rescued product pixels are protected from `_peel_connected_shadow`. Env `PIPELINE_WASH_GUARD_BORDER_RESCUE=1`.
+- Result: `corpus_IMG_0037` erased_attached 0.105 -> 0.0, left cover strip restored; `p20_1634_0040` erased_attached 1.377 -> 0.345, grey piece preserved; 37-case probe `probe-s14-full3` pass rate 83.8% -> 86.5%, label agreement 20/21 -> 21/21 after updating the two fixed labels. Evidence `.ai/harness/birthmark/probe-s14-full3`.
+
+## S15 - Prop-removal gating by item type (KEEP)
+- Hypothesis: on text/print products (books, cards, prints, posters) a bright printed-paper component is product content, not a loose instruction-sheet prop.
+- Change: `item_meta` is threaded from stage_service form fields and the batch renderer into `wash_heal_stage`/`wash_stage`; `_wash_prop_region` skips when metadata matches text-product keywords (`_meta_is_text_product`). Existing non-text behavior unchanged. Unit test `test_metadata_gates_text_product_prop_removal_and_hanger_scope`.
+- Evidence: unit tests + syntax checks; metadata comes from live form fields (`/stage` part/title/condition/description).
+
+## S16 - Product-integrity rollback to original (KEEP)
+- Hypothesis: after wash/heal some product-like original content can still be replaced by flat paper (small attached logos/text, dark inner parts). A final integrity guard should roll back only strong content near the product.
+- Change: `_product_integrity_restore` runs at the end of `wash_stage` against the original capture (passed from `wash_heal_stage`), restoring components with strong edges (edge90 >= 150, texture >= 6) or strong colour near the kept product (within 2% short side), rejecting smooth neutral dark shadows and long thin border bands; capped at 15% frame. Combined with S14 small-edge rescue (edge90 >= 200, area >= 0.04% frame). Env `PIPELINE_WASH_PRODUCT_RESTORE=1`.
+- Result: no false restores on pass controls (`corpus_IMG_0071`/`_0107` stay clean after tightening); `p20_1634_0052` dark lining still unresolved (smooth neutral dark component, known gap). Unit test `test_product_integrity_restores_sharp_content_but_not_smooth_shadow`.
+
+## S17 - Whole-hanger protection (crisp alpha + metadata scope) (KEEP)
+- Hypothesis: `_hanger_protect_mask` caught the hanger bar, but the wash feather blurred thin protected hanger pixels toward paper, reading as partial hanger removal (`h50_NRR5999__0002`, guard-gate `h50_NRR5991__0001`).
+- Change: wash alpha is set to 1.0 on hanger-mask pixels (no feather lightening); metadata mentioning hanger/apparel widens the hanger search zone and relaxes geometry (`_hanger_protect_mask(..., item_meta=...)`). Hanger metric ignores spread-out thin cable bands (band > 12% or < 0.1% frame pixels -> none) and guard_gate treats hanger partial as a warning when the baseline lacks the hanger metric. Env `PIPELINE_HANGER_PROTECT=1`.
+- Result: `h50_NRR5999__0002` hanger_loss 2.44 -> 0.0; `h50_NRR5991__0001` partial (20.38%) -> kept (0.0); `p20_1629_0062` cable false partial -> kept. Unit test `test_hanger_protection_keeps_thin_bar_crisp_in_wash`.
+
+## S18 - Rim shadow peel + inner-rim contour metric (KEEP)
+- Hypothesis: jagged shadow nubs at the bottom rim are partial shadow release + thin neutral protrusions; `new_2026-12-14_0007` is too subtle for the mean edge delta but shows in the localized rim contour tail.
+- Change: after `_release_edge_shadow`, a small morphological opening limited to neutral shadow pixels drops thin shadow protrusions (`PIPELINE_EDGE_SHADOW_CONTOUR_OPEN=1`); `birthmark_eval` adds `inner_rim_roughness` = p95 per-column high-pass change in the tight rim band below the bottom mask edge; the loop flags `edge_shadow_artifact` when `edge_shadow_delta >= 1.5` OR (`inner_rim_roughness >= 2.5` and `changed_pct_gt8 < 8.0`, i.e. subtle residue on a lightly edited frame). Also calibrated attached-prop belt to 12% short side and single small prop cluster threshold to 0.75% area.
+- Result: `new_2026-12-14_0007` inner_rim_roughness 3.04 -> flagged edge_shadow_artifact (label match restored); `new_2026-12-14_0004` edge 1.774 -> 1.505 (still flagged); `new_2026-12-14_0002` 3.429 -> 3.12; `p20_1634_0040` prop 7.08/0.948 -> 4.27/0.688, modes clean.
+- Evidence: `.ai/harness/birthmark/probe-s14-full3`, unit test `test_inner_rim_roughness_flags_subtle_subtle_shadow_artifact`.

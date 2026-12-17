@@ -551,6 +551,7 @@ def render_to_dir(
     started_iso: str | None = None,
     hints: dict[str, Any] | None = None,
     original_source: Path | None = None,
+    item_meta: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Stage ``source`` and write artifacts + result.json into ``item_dir``.
 
@@ -619,11 +620,13 @@ def render_to_dir(
         _li["border_paper_fraction"] = closeup_info.get("border_paper_fraction")
         result["lasso_info"] = _li
     elif wash_heal_mode:
-        result = wash_heal_stage(image, glass=glass, hints=hints)
+        result = wash_heal_stage(
+            image, glass=glass, hints=hints, item_meta=item_meta
+        )
     elif heal_mode:
         result = heal_stage(image, glass=glass, hints=hints)
     elif wash_mode:
-        result = wash_stage(image, glass=glass)
+        result = wash_stage(image, glass=glass, item_meta=item_meta)
     elif glass:
         result = glass_stage(image)
     elif clean_mode:
