@@ -21,7 +21,7 @@ def test_stronger_eval_failure_modes_and_pass_gate():
         "category": "paper_product",
         "birthmark_score": 0.0,
         "product_delta_mean": 0.0,
-        "outline_score": 6.0,
+        "outline_score": 12.0,
         "prop_score": 0.0,
         "hanger_loss_pct": 0.0,
         "closeup_guard": False,
@@ -30,9 +30,19 @@ def test_stronger_eval_failure_modes_and_pass_gate():
     assert "outline_halo" in modes
     assert bl._quality_pass(paper, "") is False
 
-    paper_outline_clean = dict(paper, outline_score=0.0, prop_score=12.0)
+    # Calibration: low-score (<10) outlines are not failures.
+    low_outline = dict(paper, outline_score=6.0)
+    assert "outline_halo" not in bl._failure_modes(low_outline, "")
+    assert bl._quality_pass(low_outline, "") is True
+
+    paper_outline_clean = dict(paper, outline_score=0.0, prop_score=12.0, changed_pct_gt8=3.0)
     assert "background_objects_remaining" in bl._failure_modes(paper_outline_clean, "")
     assert bl._quality_pass(paper_outline_clean, "") is False
+
+    # Calibration: a high prop score alone on an unchanged frame is not a prop failure.
+    prop_no_change = dict(paper, outline_score=0.0, prop_score=12.0, changed_pct_gt8=0.0)
+    assert "background_objects_remaining" not in bl._failure_modes(prop_no_change, "")
+    assert bl._quality_pass(prop_no_change, "") is True
 
     damaged = dict(paper, outline_score=0.0, product_delta_mean=1.0, product_detail_changed_pct=12.0)
     assert "product_damage" in bl._failure_modes(damaged, "")
@@ -46,6 +56,7 @@ def test_stronger_eval_failure_modes_and_pass_gate():
         "product_delta_mean": 0.0,
         "product_spot_score": 12.0,
         "product_lift_mean": 0.0,
+        "changed_pct_gt8": 3.0,
         "closeup_guard": True,
     }
     assert "closeup_artifact" in bl._failure_modes(closeup, "")

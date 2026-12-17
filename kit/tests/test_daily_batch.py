@@ -113,7 +113,7 @@ def test_daily_routes(client, appmod, tmp_path, monkeypatch):
     monkeypatch.setattr(appmod, "DAILY_ROOT", root)
     monkeypatch.setenv("PIPELINE_DAILY_SOURCES", str(source))
     status = client.get("/api/daily/status").json()
-    assert status["ok"] and status["root"] == str(root)
+    assert status["ok"] and Path(status["root"]).resolve() == root.resolve()
     imported = client.post("/api/daily/import").json()
     assert imported["ok"] and imported["imported"] == 1
     finalized = client.post("/api/daily/finalize", json={}).json()

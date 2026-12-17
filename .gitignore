@@ -88,6 +88,11 @@ bgremover/photos-removed/
 # Training dataset exports (copied images)
 training/
 
+# Local validation set images/outputs (manifest/hashes stay tracked)
+/validation/gcp-150/images/
+/validation/gcp-150/out/
+/validation/gcp-150/out-*/
+
 # Daily USB batches relayed from the work PC (ignored media)
 /daily/
 /daily-incoming/

@@ -2111,6 +2111,7 @@ def closeup_guard_stage(image: np.ndarray, reason: str = "") -> dict[str, Any]:
             "cleaned": image.copy(),
             "original": image,
             "params": params,
+            "mask_source": "closeup-kept",
             "lasso_info": info,
             "metrics": metrics,
             "rule": {"ok": True, "verdict": "pass", "checks": checks},
