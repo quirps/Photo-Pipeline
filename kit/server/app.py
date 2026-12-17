@@ -37,6 +37,7 @@ from curation import CurationStore
 from partmeta import PartMetaQueue
 from sessions import SessionStore
 from iteminfo import ItemInfoStore, safe_part
+from part_images import PartImageStore
 from batch_stage import BatchStageStore
 
 import daily_batch
@@ -207,6 +208,7 @@ META_QUEUE = PartMetaQueue(
 ) if PART_META_ENABLED else None
 SESSIONS = SessionStore(SESSIONS_ROOT, max_sessions=MAX_SESSIONS)
 ITEM_INFO = ItemInfoStore(DATA_ROOT / "item_meta")
+PART_IMAGES = PartImageStore(DATA_ROOT / "part_images")
 BATCH_STAGE = BatchStageStore(DATA_ROOT / "batch_stage.json")
 BATCH_EXPORT_ROOT = DATA_ROOT / "batch_exports"
 CURATION = CurationStore(DATA_ROOT / "curation.json")
@@ -3146,6 +3148,31 @@ def _batch_overview(session: str = "") -> dict[str, Any]:
                         "status": "captured",
                     }
                 )
+        for stored in PART_IMAGES.images(today, part):
+            image_hash = str(stored.get("hash") or "")
+            path = PART_IMAGES.file_path(str(stored.get("file") or ""))
+            if path is None:
+                continue
+            sha1, sha256 = _batch_file_hashes(path)
+            if not sha256:
+                continue
+            _add_image(
+                {
+                    "id": f"tracked:{image_hash[:12]}",
+                    "source": "tracked",
+                    "kind": "tracked",
+                    "slot": len(images) + 1,
+                    "hash": image_hash or sha256,
+                    "sha1": sha1,
+                    "sha256": sha256,
+                    "bytes": path.stat().st_size,
+                    "width": stored.get("width"),
+                    "height": stored.get("height"),
+                    "file": str(stored.get("file") or ""),
+                    "url": "",
+                    "status": "captured",
+                }
+            )
         frames: list[dict[str, Any]] = []
         if item:
             for frame in item.get("frames") or []:
@@ -3273,6 +3300,11 @@ def _batch_overview(session: str = "") -> dict[str, Any]:
                 continue
             seen.add(part.lower())
             entries.append(_entry(part, None, None, items_by_key.get(part.lower())))
+        for part in PART_IMAGES.parts(today):
+            if part.lower() in seen:
+                continue
+            seen.add(part.lower())
+            entries.append(_entry(part, None, None, items_by_key.get(part.lower())))
     active = str(store_data.get("active") or "")
     included_entries = [entry for entry in entries if not entry["excluded"]]
     summary = {
@@ -3321,6 +3353,8 @@ def _batch_resolve_image_file(session_id: str, image: dict[str, Any]) -> Path | 
     if kind == "frame_cleaned":
         stage_id = str(image.get("stageId") or "")
         return (CLEANUP_ROOT / stage_id / "cleaned.png") if stage_id else None
+    if kind == "tracked":
+        return PART_IMAGES.file_path(str(image.get("file") or ""))
     return None
 
 
@@ -3720,6 +3754,8 @@ def sessions_get(session_id: str):
 @app.put("/api/sessions/{session_id}")
 def sessions_snapshot(session_id: str, payload: dict[str, Any] | None = Body(default=None)):
     body = payload or {}
+    detail = SESSIONS.get(session_id)
+    day = str((detail or {}).get("day") or "")
     try:
         result = SESSIONS.snapshot(
             session_id,
@@ -3730,6 +3766,25 @@ def sessions_snapshot(session_id: str, payload: dict[str, Any] | None = Body(def
         return JSONResponse({"error": "session not found"}, status_code=404)
     except ValueError as exc:
         return JSONResponse({"error": str(exc)}, status_code=409)
+    try:
+        saved = SESSIONS.get(session_id) or {}
+        for card in saved.get("cards") or []:
+            part = str(card.get("partNumber") or "").strip()
+            for image in card.get("images") or []:
+                image_hash = str(image.get("hash") or "")
+                path = SESSIONS.image_path(session_id, image_hash)
+                if path is not None and path.is_file():
+                    PART_IMAGES.record(
+                        day,
+                        part,
+                        image_hash,
+                        path,
+                        width=image.get("width"),
+                        height=image.get("height"),
+                        session_id=session_id,
+                    )
+    except Exception:  # noqa: BLE001 - tracking must never break snapshots
+        pass
     return result
 
 

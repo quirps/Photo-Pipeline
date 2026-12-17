@@ -373,6 +373,14 @@ class SessionStore:
             if not isinstance(cards, list):
                 raise ValueError("cards must be a list")
 
+            existing_cards = data.get("cards") or []
+            existing_by_part: dict[str, dict[str, Any]] = {}
+            for existing_card in existing_cards:
+                if not isinstance(existing_card, dict):
+                    continue
+                key = str(existing_card.get("partNumber") or "").strip().lower()
+                if key:
+                    existing_by_part[key] = existing_card
             clean_cards = []
             referenced: set[str] = set()
             for card in cards[:MAX_CARDS]:
@@ -415,9 +423,31 @@ class SessionStore:
                         "width": image.get("width"),
                         "height": image.get("height"),
                     })
+                # Never drop already-captured images for a card just because a
+                # later snapshot saw the card before its images loaded (or
+                # after the page moved on). Merge the prior image set in.
+                prior = existing_by_part.get(part.lower())
+                if prior:
+                    seen_hashes = {str(image.get("hash") or "") for image in clean_images}
+                    for old_image in prior.get("images") or []:
+                        if not isinstance(old_image, dict):
+                            continue
+                        old_hash = str(old_image.get("hash") or "")
+                        if not old_hash or old_hash in seen_hashes:
+                            continue
+                        old_file = directory / str(old_image.get("file") or "")
+                        if not old_file.is_file():
+                            continue
+                        seen_hashes.add(old_hash)
+                        referenced.add(old_file.name)
+                        clean_images.append({
+                            "hash": old_hash,
+                            "file": old_file.name,
+                            "contentType": old_image.get("contentType") or CONTENT_TYPES.get(old_file.suffix.lower()) or "image/jpeg",
+                            "width": old_image.get("width"),
+                            "height": old_image.get("height"),
+                        })
                 clean_cards.append({"partNumber": part, "title": title, "images": clean_images})
-
-            existing_cards = data.get("cards") or []
             # Idempotent writes: an identical snapshot is a no-op. This is what
             # keeps a well-behaved client from generating hundreds of rewrites.
             if self._cards_key(clean_cards) == self._cards_key(existing_cards):
