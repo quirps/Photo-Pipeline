@@ -3052,9 +3052,40 @@ def _batch_frame_entry(frame: dict[str, Any]) -> dict[str, Any]:
 
 def _batch_overview(session: str = "") -> dict[str, Any]:
     today = datetime.now().astimezone().date().isoformat()
-    chosen = _batch_choose_session(session)
-    session_id = str(chosen.get("id") or "") if chosen else ""
-    cards = chosen.get("cards") or [] if chosen else []
+    combined = (not session) or session.strip().lower() in ("all", "*")
+    session_id = "all" if combined else ""
+    cards: list[tuple[dict[str, Any], str, int]] = []
+    if combined:
+        # Default/batch-relay view covers every card set captured today, one
+        # entry per part (preferring the copy whose card has images), plus any
+        # GetItem metadata captured today that has no card set. Several Bulk
+        # Imaging pages run through 15-card sets during a day; a single-session
+        # package used to drop all but one set.
+        best_by_part: dict[str, int] = {}
+        for summary in SESSIONS.list().get("sessions") or []:
+            if str(summary.get("day") or "") != today:
+                continue
+            detail = SESSIONS.get(str(summary.get("id") or ""))
+            if not detail or not detail.get("cards"):
+                continue
+            sid = str(detail.get("id") or "")
+            for slot, card in enumerate(detail.get("cards") or [], 1):
+                part = str(card.get("partNumber") or "").strip()
+                if not part:
+                    continue
+                key = part.lower()
+                image_count = len(card.get("images") or [])
+                existing = best_by_part.get(key)
+                if existing is None:
+                    best_by_part[key] = len(cards)
+                    cards.append((card, sid, slot))
+                elif image_count and not len(cards[existing][0].get("images") or []):
+                    cards[existing] = (card, sid, slot)
+    else:
+        chosen = _batch_choose_session(session)
+        session_id = str(chosen.get("id") or "") if chosen else ""
+        for slot, card in enumerate((chosen or {}).get("cards") or [], 1):
+            cards.append((card, session_id, slot))
     store_data = STORE.list_items()
     items_by_key: dict[str, dict[str, Any]] = {}
     for item in store_data.get("items") or []:
@@ -3071,6 +3102,7 @@ def _batch_overview(session: str = "") -> dict[str, Any]:
         card: dict[str, Any] | None,
         slot: int | None,
         item: dict[str, Any] | None,
+        card_session_id: str = "",
     ) -> dict[str, Any]:
         info_rec = ITEM_INFO.get(part)
         item_info = (info_rec or {}).get("item") or {}
@@ -3086,9 +3118,10 @@ def _batch_overview(session: str = "") -> dict[str, Any]:
             images.append(entry)
 
         if card:
+            image_session_id = card_session_id or session_id
             for idx, image in enumerate(card.get("images") or [], 1):
                 hash_value = str(image.get("hash") or "")
-                path = SESSIONS.image_path(session_id, hash_value) if session_id and hash_value else None
+                path = SESSIONS.image_path(image_session_id, hash_value) if image_session_id and hash_value else None
                 sha1 = sha256 = ""
                 size = None
                 if path and path.is_file():
@@ -3108,7 +3141,8 @@ def _batch_overview(session: str = "") -> dict[str, Any]:
                         "bytes": size,
                         "width": image.get("width"),
                         "height": image.get("height"),
-                        "url": f"/api/sessions/{quote(session_id)}/image/{quote(hash_value)}",
+                        "sessionId": image_session_id,
+                        "url": f"/api/sessions/{quote(image_session_id)}/image/{quote(hash_value)}",
                         "status": "captured",
                     }
                 )
@@ -3208,7 +3242,7 @@ def _batch_overview(session: str = "") -> dict[str, Any]:
             "updatedAt": (item.get("updated") if item else None) or (info_rec or {}).get("fetchedAt") or "",
         }
 
-    for slot, card in enumerate(cards, 1):
+    for card, card_session_id, slot in cards:
         part = str(card.get("partNumber") or "").strip()
         if not part:
             continue
@@ -3217,7 +3251,7 @@ def _batch_overview(session: str = "") -> dict[str, Any]:
             continue
         seen.add(key)
         item = items_by_key.get(key)
-        entries.append(_entry(part, card, slot, item))
+        entries.append(_entry(part, card, slot, item, card_session_id))
     for item in store_data.get("items") or []:
         part = str(item.get("partNumber") or item.get("barcode") or "").strip()
         if not part or part.lower() in seen:
@@ -3228,6 +3262,17 @@ def _batch_overview(session: str = "") -> dict[str, Any]:
             continue
         seen.add(part.lower())
         entries.append(_entry(part, None, None, item))
+    if combined:
+        for rec in ITEM_INFO.list():
+            if not isinstance(rec, dict):
+                continue
+            part = str(rec.get("partNumber") or (rec.get("item") or {}).get("partNumber") or "").strip()
+            if not part or part.lower() in seen:
+                continue
+            if _local_date(rec.get("fetchedAt")) != today:
+                continue
+            seen.add(part.lower())
+            entries.append(_entry(part, None, None, items_by_key.get(part.lower())))
     active = str(store_data.get("active") or "")
     included_entries = [entry for entry in entries if not entry["excluded"]]
     summary = {
@@ -3269,7 +3314,7 @@ def _batch_resolve_image_file(session_id: str, image: dict[str, Any]) -> Path | 
         hash_value = str(image.get("hash") or "")
         if not hash_value:
             return None
-        return SESSIONS.image_path(session_id, hash_value)
+        return SESSIONS.image_path(str(image.get("sessionId") or session_id), hash_value)
     if kind == "frame_raw":
         name = str(image.get("name") or "")
         return (STORAGE / name) if name else None
