@@ -1,5 +1,5 @@
 (() => {
-  const PP_SESSIONS_VERSION = "0.7.12";
+  const PP_SESSIONS_VERSION = "0.7.13";
   console.log("[PP-sess] sessions.js injected", PP_SESSIONS_VERSION, location.href);
 
   function ppContextAlive() {
@@ -179,8 +179,21 @@
     }
   }
 
+  // Only the focused, visible tab may create/restore/snapshot a session. Several
+  // Bulk Imaging tabs are often open at once; without this every background tab
+  // created its own session and snapshotted the same cards, flooding the panel
+  // with duplicate sessions.
+  function tabActive() {
+    try {
+      return document.visibilityState === "visible" && document.hasFocus();
+    } catch (error) {
+      return !document.hidden;
+    }
+  }
+
   async function autoCaptureCurrentPage(force) {
     if (restoring || snapshotRunning) return;
+    if (!tabActive()) return;
     const cards = readCards();
     if (!cards.length) return;
     const sig = cardSignature(cards);
@@ -201,6 +214,7 @@
 
   async function snapshot() {
     if (restoring) return;
+    if (!tabActive()) return;
     const cards = readCards();
     // Never auto-write an empty card list. A blank or not-yet-rendered page used
     // to create empty sessions (and could wipe a real one); a reload mid-paint
@@ -773,6 +787,11 @@
   // Observing the page
   // ---------------------------------------------------------------------
   function observe() {
+    const resume = () => {
+      if (tabActive()) scheduleAutoCapture(500);
+    };
+    document.addEventListener("visibilitychange", resume);
+    window.addEventListener("focus", resume);
     const grid = document.getElementById("itemsContainer");
     if (grid && "MutationObserver" in window) {
       let queued = false;
@@ -819,19 +838,39 @@
     // Sessions icon always re-mounts fresh (no duplicate, no dead button).
     document.querySelectorAll("[data-pp-sessions]").forEach((node) => node.remove());
     (document.body || document.documentElement).appendChild(host);
-    window.__ppSessionsLoaded = true;
-    console.log("[PP-sess] sessions button mounted");
-    setTimeout(() => {
-      try {
-        const rect = $("icon").getBoundingClientRect();
-        if (!rect.width || !rect.height) {
-          console.warn("[PP-sess] icon has no size; check page CSS");
-        } else {
-          console.log("[PP-sess] icon rect", Math.round(rect.left), Math.round(rect.top), Math.round(rect.width), Math.round(rect.height));
-        }
-      } catch (error) { /* ignore */ }
-    }, 700);
-    setButtonState();
+    const mountUi = () => {
+      window.__ppSessionsLoaded = true;
+      console.log("[PP-sess] sessions button mounted");
+      setTimeout(() => {
+        try {
+          const rect = $("icon").getBoundingClientRect();
+          if (!rect.width || !rect.height) {
+            console.warn("[PP-sess] icon has no size; check page CSS");
+          } else {
+            console.log("[PP-sess] icon rect", Math.round(rect.left), Math.round(rect.top), Math.round(rect.width), Math.round(rect.height));
+          }
+        } catch (error) { /* ignore */ }
+      }, 700);
+      setButtonState();
+    };
+    if (!tabActive()) {
+      // Background tab: do nothing until the operator actually switches to it.
+      const wake = () => {
+        if (!tabActive()) return;
+        document.removeEventListener("visibilitychange", wake);
+        window.removeEventListener("focus", wake);
+        mountUi();
+        continueInit().catch((error) => console.warn("[PP-sess] init failed", error.message || error));
+      };
+      document.addEventListener("visibilitychange", wake);
+      window.addEventListener("focus", wake);
+      return;
+    }
+    mountUi();
+    await continueInit();
+  }
+
+  async function continueInit() {
     const grid = await waitFor(() => document.getElementById("itemsContainer"), 15000);
     if (!grid) {
       // Not a Bulk Imaging page (or it renders late): the Sessions panel should
@@ -899,10 +938,6 @@
     return sessionStorage.getItem(SESSION_KEY) || sessionId || "";
   };
 
-  // Safety net removed: the page is no longer snapshotted on a timer. Sessions
-  // are written only by an explicit Save/Publish action so the company page and
-  // our store can never race each other.
-
   // Heartbeat + orphan detection. A live instance refreshes the beat; one whose
   // extension context died (after a reload) clears itself so a fresh injection
   // can re-mount the Sessions button instead of inheriting a dead copy.
@@ -924,7 +959,7 @@
   // still capture the open session to batch staging (debounced, no-op when the
   // card signature and GetItem captures are already current).
   setInterval(() => {
-    if (!document.hidden && !restoring && readCards().length) scheduleAutoCapture(300);
+    if (tabActive() && !restoring && readCards().length) scheduleAutoCapture(300);
   }, 15000);
 
   if (document.readyState === "loading") {
