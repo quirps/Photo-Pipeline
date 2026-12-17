@@ -1,0 +1,8 @@
+fastapi>=0.110
+uvicorn[standard]>=0.29
+python-multipart>=0.0.9
+opencv-python-headless>=4.9
+numpy>=1.24
+pillow>=10.0
+rembg>=2.0.50
+onnxruntime-gpu>=1.20

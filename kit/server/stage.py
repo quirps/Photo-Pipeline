@@ -107,6 +107,8 @@ WASH_PRODUCT_RESTORE_EDGE = float(
 WASH_PRODUCT_RESTORE_NEAR_PCT = float(
     os.environ.get("PIPELINE_WASH_PRODUCT_RESTORE_NEAR_PCT", "0.02")
 )
+WASH_GUARD_TITLE_ROW = os.environ.get("PIPELINE_WASH_GUARD_TITLE_ROW", "1") != "0"
+WASH_GUARD_COVER_RESCUE = os.environ.get("PIPELINE_WASH_GUARD_COVER_RESCUE", "1") != "0"
 # S15 prop-removal gating by item type: for text-heavy products (books, cards,
 # prints, posters) a bright printed-paper component is the product itself, not
 # a loose instruction sheet prop.
@@ -479,6 +481,13 @@ EDGE_SHADOW_MAX_FRAC = float(os.environ.get("BGR_SHADOW_MAX_FRAC", "0.35"))
 EDGE_SHADOW_CONTOUR_OPEN = (
     os.environ.get("PIPELINE_EDGE_SHADOW_CONTOUR_OPEN", "1") != "0"
 )
+EDGE_SHADOW_OPEN_PX = int(os.environ.get("PIPELINE_EDGE_SHADOW_OPEN_PX", "3"))
+# S18 bottom-contour smoothing: trim neutral shadow protrusions that stick
+# below the smooth bottom contour of the mask (jagged shadow nubs along a
+# straight tray / curved pot base). 0 disables.
+EDGE_SHADOW_CONTOUR_MEDIAN_PCT = float(
+    os.environ.get("PIPELINE_EDGE_SHADOW_CONTOUR_MEDIAN_PCT", "0.0")
+)
 # Soft cast shadow that the mask or the wash guard kept around the product is
 # neutral, darker than paper (but not black), smooth, and connects to the
 # washed backdrop. Peel only that connected shadow; a dark neutral product has
@@ -619,7 +628,13 @@ def _release_edge_shadow(
     out = product.copy()
     out[shadow_u8 > 0] = 0
     if EDGE_SHADOW_CONTOUR_OPEN and out.any():
-        open_px = max(3, int(round(min(height, width) * 0.003)) | 1)
+        open_px = max(
+            3,
+            int(EDGE_SHADOW_OPEN_PX) if int(EDGE_SHADOW_OPEN_PX) > 3
+            else int(round(min(height, width) * 0.003)),
+        )
+        if open_px % 2 == 0:
+            open_px += 1
         opened = cv2.morphologyEx(out, cv2.MORPH_OPEN, _ellipse(open_px))
         thin = (out > 0) & (opened == 0)
         if thin.any():
@@ -629,6 +644,39 @@ def _release_edge_shadow(
                 & (texture < EDGE_SHADOW_TEXTURE)
             )
             out[thin & shadow_like] = 0
+    if EDGE_SHADOW_CONTOUR_MEDIAN_PCT > 0 and out.any():
+        height, width = out.shape[:2]
+        mb = out > 0
+        cols = mb.any(axis=0)
+        bottom = np.where(cols, height - 1 - np.argmax(mb[::-1, :], axis=0), -1)
+        xs = np.where(bottom >= 0)[0]
+        if xs.size >= 20:
+            bvals = bottom[xs].astype(np.float32)
+            win = max(15, int(round(min(height, width) * EDGE_SHADOW_CONTOUR_MEDIAN_PCT)) | 1)
+            half = win // 2
+            smooth_vals = np.array(
+                [
+                    float(np.median(bvals[max(0, i - half) : i + half + 1]))
+                    for i in range(bvals.size)
+                ],
+                dtype=np.float32,
+            )
+            shadow_like = (
+                (signed <= -EDGE_SHADOW_TONE)
+                & (signed >= -60.0)
+                & (chroma < EDGE_SHADOW_CHROMA)
+                & (texture < EDGE_SHADOW_TEXTURE)
+            )
+            for xi, x in enumerate(xs):
+                cut = int(round(float(smooth_vals[xi])))
+                b0 = int(bottom[x])
+                if b0 > cut + 1:
+                    rows = np.arange(cut + 1, b0 + 1)
+                    rows = rows[rows >= 0]
+                    if rows.size:
+                        drop = rows[shadow_like[rows, x]]
+                        if drop.size:
+                            out[drop, x] = 0
     return out
 
 
@@ -2638,6 +2686,46 @@ def _wash_backdrop_guard(
     dark_area = max(64, int(frame * WASH_GUARD_DARK_MIN_AREA))
     border_area = max(64, int(frame * WASH_GUARD_BORDER_MIN_AREA))
     border_bulk_area = max(64, int(frame * WASH_GUARD_BORDER_BULK_AREA))
+    # Detect a printed title row touching the top border above the product:
+    # several dark neutral high-edge components aligned along the top edge.
+    # This is product cover text (card/book) rather than a background prop.
+    title_row = False
+    title_bottom = 0
+    try:
+        if not WASH_GUARD_TITLE_ROW:
+            raise RuntimeError("title row disabled")
+        keep_rows = np.where((keep > 0).any(axis=1))[0]
+        product_top = int(keep_rows[0]) if keep_rows.size else height
+        spans: list[tuple[int, int, int]] = []
+        for ti in range(1, count):
+            tx, ty, tw, th = _component_box(stats, ti)
+            if ty > 1 or th > int(height * 0.10) or tw > int(width * 0.6):
+                continue
+            tarea = int(stats[ti, cv2.CC_STAT_AREA])
+            if tarea < border_area:
+                continue
+            troi = labels[ty : ty + th, tx : tx + tw] == ti
+            t_edge = float(
+                np.percentile(edge[ty : ty + th, tx : tx + tw][troi], 90)
+            )
+            t_signed = float(np.median(signed_tone[ty : ty + th, tx : tx + tw][troi]))
+            t_chroma = float(np.median(chroma[ty : ty + th, tx : tx + tw][troi]))
+            t_sat = float(np.median(saturation[ty : ty + th, tx : tx + tw][troi]))
+            if (
+                t_edge >= WASH_GUARD_SMALL_EDGE
+                and t_signed <= -80.0
+                and t_chroma < 8.0
+                and t_sat < 35.0
+                and ty + th <= product_top + int(height * 0.05)
+            ):
+                spans.append((tx, tx + tw, ty + th))
+        if len(spans) >= 2:
+            x_min = min(s[0] for s in spans)
+            x_max = max(s[1] for s in spans)
+            title_row = (x_max - x_min) >= int(width * 0.5)
+            title_bottom = max(s[2] for s in spans)
+    except Exception:  # noqa: BLE001 - heuristic only
+        title_row = False
     # Tone alone can describe a soft cast shadow. Require a thick core before
     # trusting brightness/texture, so a thin shadow strip (blemish) still gets
     # washed while a solid product part is kept.
@@ -2686,9 +2774,14 @@ def _wash_backdrop_guard(
         border_product = False
         dark_neutral = signed_median <= -80.0 and chroma_median < 8.0
         if touches and WASH_GUARD_BORDER_RESCUE and not is_border_band:
-            if meta_text and dark_neutral and edge90 >= WASH_GUARD_BORDER_EDGE:
-                # Metadata says this is a text/print product: its printed title
-                # or border text is product content, not background.
+            if (
+                (meta_text or title_row)
+                and dark_neutral
+                and edge90 >= WASH_GUARD_BORDER_EDGE
+            ):
+                # Metadata says this is a text/print product, or a detected
+                # printed title row sits above the product: its border text is
+                # product content, not background.
                 border_product = True
             elif not attached or dark_neutral:
                 pass
@@ -2741,8 +2834,40 @@ def _wash_backdrop_guard(
                 info["dark_components"] += 1
                 stable[y : y + box_h, x : x + box_w][roi] = 255
 
+    if title_row and WASH_GUARD_COVER_RESCUE:
+        # A printed title marks a card/book cover product: keep the entire
+        # cover region below the title so its printed picture/border is not
+        # partially washed.
+        try:
+            gray_border = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+            border_px = np.concatenate(
+                [
+                    gray_border[0, :],
+                    gray_border[-1, :],
+                    gray_border[:, 0],
+                    gray_border[:, -1],
+                ]
+            )
+            bg_gray = float(np.median(border_px))
+            cover_cand = ((np.abs(gray - bg_gray) > 18.0)).astype(np.uint8) * 255
+            cover_cand = cv2.morphologyEx(cover_cand, cv2.MORPH_CLOSE, _ellipse(9))
+            cover_cand[: min(height - 1, title_bottom + 4), :] = 0
+            cc, clab, cst, _ = cv2.connectedComponentsWithStats(cover_cand, 8)
+            if cc > 1:
+                ci = 1 + int(np.argmax(cst[1:, cv2.CC_STAT_AREA]))
+                if int(cst[ci, cv2.CC_STAT_AREA]) >= int(frame * 0.10):
+                    cover = (clab == ci).astype(np.uint8) * 255
+                    cover = cv2.morphologyEx(cover, cv2.MORPH_CLOSE, _ellipse(11))
+                    cover = cv2.dilate(cover, _ellipse(5))
+                    rescue = np.maximum(rescue, cover)
+                    stable = np.maximum(stable, cover)
+                    info["cover_pixels"] = int((cover > 0).sum())
+        except Exception:  # noqa: BLE001
+            pass
+
     rescued = int((rescue > 0).sum())
-    if rescued > int(frame * 0.7):
+    cap_frac = 0.88 if title_row else 0.7
+    if rescued > int(frame * cap_frac):
         # A blob this large means the whole scene deviates (not a missed part).
         return empty, info, np.zeros_like(keep)
     info.update(
@@ -2847,14 +2972,44 @@ def _product_integrity_restore(
     restored = np.zeros_like(keep)
     comps = 0
     cap = int(frame * 0.15)
+    # Detect a printed title row above the product that was erased; allow it
+    # to be rolled back from the original even when it is not within the near
+    # belt (a title sits above the card/product outline).
+    title_row = False
+    try:
+        keep_rows = np.where((keep > 0).any(axis=1))[0]
+        product_top = int(keep_rows[0]) if keep_rows.size else height
+        spans: list[tuple[int, int]] = []
+        for ti in range(1, count):
+            ta = int(stats[ti, cv2.CC_STAT_AREA])
+            if ta < min_area or ta > max_area:
+                continue
+            tx, ty, tw, th = _component_box(stats, ti)
+            if ty > 1 or th > int(height * 0.12) or tw > int(width * 0.6):
+                continue
+            troi = labels[ty : ty + th, tx : tx + tw] == ti
+            te = float(np.percentile(edge[ty : ty + th, tx : tx + tw][troi], 90))
+            ts = float(np.median(signed_o[ty : ty + th, tx : tx + tw][troi]))
+            tc = float(np.median(chroma_o[ty : ty + th, tx : tx + tw][troi]))
+            tsat = float(np.median(hsv_o[ty : ty + th, tx : tx + tw, 1][troi]))
+            if (
+                te >= WASH_GUARD_SMALL_EDGE
+                and ts <= -80.0
+                and tc < 8.0
+                and tsat < 35.0
+                and ty + th <= product_top + int(height * 0.05)
+            ):
+                spans.append((tx, tx + tw))
+        if len(spans) >= 2:
+            title_row = (max(s[1] for s in spans) - min(s[0] for s in spans)) >= int(width * 0.5)
+    except Exception:  # noqa: BLE001 - heuristic only
+        title_row = False
     for index in range(1, count):
         area = int(stats[index, cv2.CC_STAT_AREA])
         if area < min_area or area > max_area:
             continue
         x, y, bw, bh = _component_box(stats, index)
         roi = labels[y : y + bh, x : x + bw] == index
-        if not (roi & near[y : y + bh, x : x + bw]).any():
-            continue
         touches = x <= 1 or y <= 1 or x + bw >= width - 1 or y + bh >= height - 1
         sat_med = float(np.median(hsv_o[y : y + bh, x : x + bw, 1][roi]))
         chroma_med = float(np.median(chroma_o[y : y + bh, x : x + bw][roi]))
@@ -2862,6 +3017,18 @@ def _product_integrity_restore(
         tex_med = float(np.median(texture[y : y + bh, x : x + bw][roi]))
         edge90 = float(np.percentile(edge[y : y + bh, x : x + bw][roi], 90))
         gray_med = float(np.median(gray_o[y : y + bh, x : x + bw][roi]))
+        near_ok = bool((roi & near[y : y + bh, x : x + bw]).any())
+        title_like = (
+            title_row
+            and y <= 1
+            and bh <= int(height * 0.12)
+            and edge90 >= WASH_GUARD_SMALL_EDGE
+            and signed_med <= -80.0
+            and chroma_med < 8.0
+            and sat_med < 35.0
+        )
+        if not near_ok and not title_like:
+            continue
         if touches:
             span = float(max(bw, bh))
             thick = float(min(bw, bh))
@@ -2873,12 +3040,19 @@ def _product_integrity_restore(
             ):
                 continue
         # Smooth dark neutral patches are cast shadows / backdrop structures,
-        # not product; only sharp product content or strongly coloured content
-        # is rolled back.
-        if tex_med < 6.0 and edge90 < WASH_PRODUCT_RESTORE_EDGE:
+        # not product; only sharp product content, strongly coloured content,
+        # or a deep textured dark product part is rolled back.
+        deep_dark = (
+            signed_med <= -115.0
+            and tex_med >= 2.5
+            and area <= int(frame * 0.012)
+        )
+        if tex_med < 6.0 and edge90 < WASH_PRODUCT_RESTORE_EDGE and not deep_dark:
             continue
-        product_like = edge90 >= WASH_PRODUCT_RESTORE_EDGE or (
-            sat_med >= 35.0 and chroma_med >= 14.0 and edge90 >= 80.0
+        product_like = (
+            edge90 >= WASH_PRODUCT_RESTORE_EDGE
+            or (sat_med >= 35.0 and chroma_med >= 14.0 and edge90 >= 80.0)
+            or (deep_dark and area >= int(frame * 0.002))
         )
         if not product_like:
             continue
@@ -3014,6 +3188,7 @@ def wash_stage(
         "components": 0,
         "background_uniform": paper_uniform,
     }
+    stable_rescue = np.zeros_like(keep)
     if WASH_GUARD and not glass and paper_uniform:
         rescued, guard_info, stable_rescue = _wash_backdrop_guard(
             image, keep, field, remove, item_meta=item_meta
@@ -3089,6 +3264,8 @@ def wash_stage(
     )
     if restored_mask.any():
         final[restored_mask > 0] = restore_source[restored_mask > 0]
+    if original is not None and stable_rescue is not None and stable_rescue.any():
+        final[stable_rescue > 0] = original[stable_rescue > 0]
 
     diff_gray = cv2.cvtColor(cv2.absdiff(image, final), cv2.COLOR_BGR2GRAY)
     eroded = cv2.erode(keep, _ellipse(2))

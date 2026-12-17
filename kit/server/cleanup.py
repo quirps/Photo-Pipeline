@@ -93,7 +93,33 @@ def _grow_soft(mask: np.ndarray, size: tuple[int, int] | None) -> np.ndarray:
     return cv2.resize(mask, size, interpolation=cv2.INTER_LINEAR)
 
 
+MASK_CACHE_DIR = os.environ.get("PIPELINE_MASK_CACHE", "")
+
+
+def _mask_cache_path(image: np.ndarray, threshold: int) -> Path | None:
+    if not MASK_CACHE_DIR:
+        return None
+    import hashlib
+
+    h = hashlib.sha1()
+    h.update(f"{REMBG_MODEL}|{REMBG_MAX_DIM}".encode())
+    h.update(str(threshold).encode())
+    h.update(str(image.shape).encode())
+    h.update(image.tobytes())
+    return Path(MASK_CACHE_DIR) / f"{h.hexdigest()}.npy"
+
+
 def _rembg_mask(image: np.ndarray, threshold: int = 127) -> np.ndarray:
+    global SOFT_ALPHA
+    cache_path = _mask_cache_path(image, threshold)
+    if cache_path is not None and cache_path.is_file():
+        try:
+            cached = np.load(str(cache_path))
+            if cached.shape[:2] == image.shape[:2]:
+                SOFT_ALPHA = cached.astype(np.uint8)
+                return cached.astype(np.uint8)
+        except Exception:  # noqa: BLE001 - corrupt cache falls back to the model
+            pass
     # Cap OpenMP/onnxruntime threads so a large model doesn't allocate one
     # arena buffer set per core (a common BFCArena OOM on low-RAM hosts).
     os.environ.setdefault(
@@ -122,10 +148,16 @@ def _rembg_mask(image: np.ndarray, threshold: int = 127) -> np.ndarray:
     mask = np.array(result)
     if mask.dtype != np.uint8:
         mask = np.clip(mask, 0, 255).astype(np.uint8)
-    global SOFT_ALPHA
     SOFT_ALPHA = _grow_soft(mask, restore)
     out = np.where(mask > int(threshold), 255, 0).astype(np.uint8)
-    return _grow_mask(out, restore)
+    out = _grow_mask(out, restore)
+    if cache_path is not None:
+        try:
+            cache_path.parent.mkdir(parents=True, exist_ok=True)
+            np.save(str(cache_path), out)
+        except Exception:  # noqa: BLE001 - cache is best effort
+            pass
+    return out
 
 
 def _grabcut_mask(image: np.ndarray) -> np.ndarray:

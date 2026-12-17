@@ -127,8 +127,103 @@ def _quadratic_field(
     return (gd @ beta).astype(np.float32)
 
 
+def _augment_title_mask(
+    orig: np.ndarray, result: np.ndarray, mask: np.ndarray
+) -> np.ndarray:
+    """Treat a preserved dark printed title row above the product as product.
+
+    Some products (cards, book covers) carry a dark printed title touching the
+    top border, above the main product silhouette the segmenter found. If the
+    staged result keeps that title text, it is product content, not leftover
+    backdrop clutter or a synthetic mark. Union the title row into the analysis
+    mask; if the title was erased in the result, leave the mask unchanged so
+    border-erasure metrics still catch the damage.
+    """
+    if mask is None or not mask.any():
+        return mask
+    height, width = orig.shape[:2]
+    frame = height * width
+    gray_o = cv2.cvtColor(orig, cv2.COLOR_BGR2GRAY)
+    gray_r = cv2.cvtColor(result, cv2.COLOR_BGR2GRAY)
+    hsv_o = cv2.cvtColor(orig, cv2.COLOR_BGR2HSV)
+    gx = cv2.Sobel(gray_o, cv2.CV_32F, 1, 0, ksize=3)
+    gy = cv2.Sobel(gray_o, cv2.CV_32F, 0, 1, ksize=3)
+    edge = cv2.magnitude(gx, gy)
+    dark = (
+        (gray_o < 120)
+        & (hsv_o[:, :, 1] < 45)
+    ).astype(np.uint8) * 255
+    dark[int(height * 0.15) :, :] = 0
+    dark = cv2.morphologyEx(dark, cv2.MORPH_CLOSE, _ellipse(3))
+    n, labels, stats, _ = cv2.connectedComponentsWithStats(dark, 8)
+    mask_rows = np.where((mask > 0).any(axis=1))[0]
+    product_top = int(mask_rows[0]) if mask_rows.size else height
+    chosen: list[int] = []
+    spans: list[tuple[int, int]] = []
+    for i in range(1, n):
+        area = int(stats[i, cv2.CC_STAT_AREA])
+        if area < max(40, int(frame * 0.0003)):
+            continue
+        x, y, w, h = (int(v) for v in stats[i, :4])
+        if y > 1 or h > int(height * 0.12) or w > int(width * 0.6):
+            continue
+        if y + h > product_top + int(height * 0.06):
+            continue
+        comp = labels[y : y + h, x : x + w] == i
+        e90 = float(np.percentile(edge[y : y + h, x : x + w][comp], 90))
+        if e90 < 120.0:
+            continue
+        # Title must still be present (dark) in the result.
+        if float(np.median(gray_r[y : y + h, x : x + w][comp])) > 140.0:
+            continue
+        chosen.append(i)
+        spans.append((x, x + w))
+    if len(spans) < 2:
+        return mask
+    if (max(s[1] for s in spans) - min(s[0] for s in spans)) < int(width * 0.5):
+        return mask
+    out = mask.copy()
+    for i in chosen:
+        x, y, w, h = (int(v) for v in stats[i, :4])
+        comp = (labels[y : y + h, x : x + w] == i).astype(np.uint8) * 255
+        comp = cv2.dilate(comp, _ellipse(2))
+        sub = out[y : y + h, x : x + w]
+        sub[comp > 0] = 255
+    # A card/book cover with a printed title is the whole cover, not just the
+    # picture the segmenter found inside it. Union the largest cover-like region
+    # (deviating from the border paper) below the title into the mask as well.
+    try:
+        lab = cv2.cvtColor(orig, cv2.COLOR_BGR2LAB).astype(np.float32)
+        border = np.concatenate(
+            [
+                lab[0:5].reshape(-1, 3),
+                lab[-5:].reshape(-1, 3),
+                lab[:, 0:5].reshape(-1, 3),
+                lab[:, -5:].reshape(-1, 3),
+            ]
+        )
+        bg = np.median(border, axis=0)
+        dev = np.linalg.norm(lab - bg, axis=2)
+        fg = (dev > 18.0).astype(np.uint8) * 255
+        fg = cv2.morphologyEx(fg, cv2.MORPH_CLOSE, _ellipse(7))
+        title_bottom = max(int(stats[i, cv2.CC_STAT_TOP] + stats[i, cv2.CC_STAT_HEIGHT]) for i in chosen)
+        fg[: min(height - 1, title_bottom + 4), :] = 0
+        n2, lab2, st2, _ = cv2.connectedComponentsWithStats(fg, 8)
+        if n2 > 1:
+            idx = 1 + int(np.argmax(st2[1:, cv2.CC_STAT_AREA]))
+            if int(st2[idx, cv2.CC_STAT_AREA]) >= int(frame * 0.10):
+                cover = (lab2 == idx).astype(np.uint8) * 255
+                cover = cv2.morphologyEx(cover, cv2.MORPH_CLOSE, _ellipse(11))
+                cover = cv2.dilate(cover, _ellipse(5))
+                out = np.maximum(out, cover)
+    except Exception:  # noqa: BLE001
+        pass
+    return out
+
+
 def _analyze(orig: np.ndarray, result: np.ndarray, mask: np.ndarray) -> dict:
     """Measure birth marks, specks and product damage on a staged result."""
+    mask = _augment_title_mask(orig, result, mask)
     height, width = result.shape[:2]
     short = min(height, width)
     frame = float(height * width)

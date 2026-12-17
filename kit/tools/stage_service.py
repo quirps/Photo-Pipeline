@@ -327,6 +327,7 @@ async def stage(
     glass: int = Form(0),
     fast: int = Form(1),
     transparent: int = Form(0),
+    include_mask: int = Form(0),
     part: str = Form(""),
     title: str = Form(""),
     condition: str = Form(""),
@@ -461,6 +462,12 @@ async def stage(
         "message": message or "",
     }
     try:
+        import cleanup as _cleanup
+
+        _cleanup.SOFT_ALPHA = None
+    except Exception:  # noqa: BLE001 - optional diagnostic state
+        pass
+    try:
         result = _run_stage(
             image,
             requested,
@@ -550,7 +557,7 @@ async def stage(
         ms=elapsed_ms,
         bytes=len(encoded.tobytes()),
     )
-    return {
+    payload = {
         "mode": mode_name,
         "mask_source": result.get("mask_source", ""),
         "metrics": metrics,
@@ -565,6 +572,18 @@ async def stage(
         "reqId": pipelog.get_req_id(),
         "image": base64.b64encode(encoded.tobytes()).decode("ascii"),
     }
+    if include_mask:
+        try:
+            import cleanup
+
+            soft = getattr(cleanup, "SOFT_ALPHA", None)
+            if soft is not None:
+                ok_mask, enc_mask = cv2.imencode(".png", soft)
+                if ok_mask:
+                    payload["mask"] = base64.b64encode(enc_mask.tobytes()).decode("ascii")
+        except Exception:  # noqa: BLE001 - optional diagnostic field
+            pass
+    return payload
 
 
 def main(argv: list[str] | None = None) -> int:

@@ -4,8 +4,14 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import sys
 import zipfile
 from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+E2E = ROOT / "kit" / "tools" / "e2e"
+if str(E2E) not in sys.path:
+    sys.path.insert(0, str(E2E))
 
 import batch_stage
 import iteminfo
@@ -188,8 +194,11 @@ def test_batch_overview_exclude_and_package(client, appmod, tmp_path, monkeypatc
     extracted = training_pipeline._extract_zip(zip_path, batch_root, state)
     assert extracted["status"] == "ok" and extracted["added"] == 1
     assert extracted["itemMeta"] == 1
-    batch_dir = batch_root / "2026-12-16"
-    assert (batch_dir / "images" / "2026-12-16_0001_BATCH1.jpg").is_file()
+    batch_dirs = [p for p in batch_root.iterdir() if p.is_dir()]
+    assert len(batch_dirs) == 1
+    batch_dir = batch_dirs[0]
+    batch_images = list((batch_dir / "images").glob("*_BATCH1.jpg"))
+    assert len(batch_images) == 1
     meta_file = batch_dir / "item_meta" / "BATCH1.json"
     assert meta_file.is_file()
     meta_saved = json.loads(meta_file.read_text(encoding="utf-8"))
