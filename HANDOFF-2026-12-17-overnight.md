@@ -7,7 +7,7 @@
 - Full 441 gold final3: 441/441, 0 fallbacks, paper birthmark total 9.03; **guard gate passed=True, 0 regressions** vs old baseline and vs final1.
 - Docker images: **CPU image built and validated** in WSL (`photo-pipeline-stage:cpu`), **GPU image built** (`photo-pipeline-stage:gpu`, CPU-fallback tested).
 - 150-image validation: local 150/150 vs Docker CPU 150/150; **compare passed=True** (max case mean abs diff 0.001, pct>8 0.0%, SSIM min 0.99999, mask IoU 1.0, eval 116/150 both, 0 mode differences).
-- GCP: project/billing/compute/regional L4 quota look ready, **but global quota `GPUS_ALL_REGIONS` is 0.0**, blocking VM creation in every tried zone. No GCP resources created. Request quota increase, then run the ready scripts.
+- GCP: `GPUS_ALL_REGIONS` quota increase approved (limit 1.0), **but every GPU create attempt is now blocked by capacity stockout** (`ZONE_RESOURCE_POOL_EXHAUSTED`): L4 g2-standard-4/8/12 across 15+ zones and T4 n1-standard-8 across 7 US zones. No GCP VM/disk created; only unrelated `crate-fit-hub` exists. Retry later or try spot; planned validation can be limited to 50 images with `gcp_validate_run.py --limit 50`.
 
 ## Stage/eval changes (all tests green)
 

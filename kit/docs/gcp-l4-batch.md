@@ -18,21 +18,24 @@ relay.
 - Deep Learning VM image family confirmed:
   `common-cu129-ubuntu-2204-nvidia-580` in project
   `deeplearning-platform-release` (CUDA 12.9 + NVIDIA driver 580, Ubuntu 22.04).
-- **Blocking finding (2026-12-17):** the project-level global GPU quota
-  `GPUS_ALL_REGIONS` is **limit 0.0**, so GPU VM creation is rejected even
-  though regional `NVIDIA_L4_GPUS` shows limit 1 in us-central1/us-west1.
-  - Attempt `us-central1-a`: `ZONE_RESOURCE_POOL_EXHAUSTED` (g2-standard-4 L4
-    capacity unavailable at that moment).
-  - Attempts `us-central1-c`, `us-west1-a/b/c`: `Quota 'GPUS_ALL_REGIONS'
-    exceeded. Limit: 0.0 globally`.
-  - Action needed before provisioning: request a quota increase for
-    `GPUS_ALL_REGIONS` (global, compute.googleapis.com) to at least 1 in
-    Google Cloud Console -> IAM & Admin -> Quotas & System Limits (filter
-    `GPUS_ALL_REGIONS`), and confirm `NVIDIA_L4_GPUS` >= 1 in the chosen region.
-    Once approved, re-run `kit/deploy/gcp/provision-vm.sh create` (try
-    `ZONE=us-central1-b` / `us-west1-a` if one zone has no L4 capacity).
-  - No VM or disk was created by the failed attempts; only the existing
-    unrelated `crate-fit-hub` VM/disk remain in the project.
+- **Quota resolved (2026-12-17 later):** `GPUS_ALL_REGIONS` is now **limit 1.0**
+  (usage 0); regional `NVIDIA_L4_GPUS` = 1 and `NVIDIA_T4_GPUS` = 1 everywhere.
+  The quota block is gone.
+- **New blocker: GPU capacity stockout.** Every create attempt returns
+  `ZONE_RESOURCE_POOL_EXHAUSTED`:
+  - L4 `g2-standard-4`: us-central1-a/b/c, us-west1-a/b/c, us-east1-b/c/d,
+    us-east4-a/c, us-west4-a/c, europe-west1-b/c, europe-west4-a/b/c,
+    northamerica-northeast1-b.
+  - L4 `g2-standard-8`/`g2-standard-12`: us-central1-a/b, us-east1-b,
+    us-west1-a, europe-west4-a.
+  - T4 `n1-standard-8`: us-central1-a/b/c/f, us-east1-b, us-west1-a, us-east4-a,
+    us-west2-a.
+  - No VM or disk was created; only the unrelated `crate-fit-hub` remains.
+  - Options: retry later (capacity fluctuates), try spot (`--provisioning-model=SPOT`),
+    request GPU capacity/reservation from Google, or run the 50-image validation on
+    the local GPU/CPU path in the meantime. For a 50-image run pass `--limit 50` to
+    `gcp_validate_run.py` and compare against the 50-case subset (full 150 baseline
+    is in `validation/gcp-150/out-local`).
 
 ## Files
 
