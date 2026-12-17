@@ -54,6 +54,7 @@ class PartImageStore:
         width: Any = None,
         height: Any = None,
         session_id: str = "",
+        source: str = "session",
     ) -> None:
         part = str(part or "").strip()
         image_hash = str(image_hash or "").strip()
@@ -68,15 +69,21 @@ class PartImageStore:
             target = self.files / target_name
             if not target.is_file():
                 try:
-                    shutil.copyfile(path, target)
+                    # Prefer a hardlink so large daily source files are not
+                    # duplicated on disk; fall back to a copy across volumes.
+                    os.link(path, target)
                 except OSError:
-                    return
+                    try:
+                        shutil.copyfile(path, target)
+                    except OSError:
+                        return
             data = self._read()
             day_bucket = data["days"].setdefault(day, {})
-            entry = day_bucket.get(part)
+            part_key = part.upper()
+            entry = day_bucket.get(part_key)
             if not isinstance(entry, dict):
                 entry = {"partNumber": part, "images": []}
-                day_bucket[part] = entry
+                day_bucket[part_key] = entry
             images = entry.setdefault("images", [])
             for existing in images:
                 if str(existing.get("hash") or "") == image_hash:
@@ -93,6 +100,7 @@ class PartImageStore:
                     "width": width,
                     "height": height,
                     "sessionId": session_id,
+                    "source": str(source or "session"),
                     "addedAt": datetime.now().astimezone().isoformat(timespec="seconds"),
                 }
             )
@@ -102,7 +110,13 @@ class PartImageStore:
         with self.lock:
             data = self._read()
         bucket = (data.get("days") or {}).get(day) or {}
-        entry = bucket.get(str(part or "").strip())
+        key = str(part or "").strip().upper()
+        entry = bucket.get(key)
+        if not isinstance(entry, dict):
+            for candidate, value in bucket.items():
+                if str(candidate).upper() == key and isinstance(value, dict):
+                    entry = value
+                    break
         if not isinstance(entry, dict):
             return []
         return [dict(image) for image in entry.get("images") or [] if isinstance(image, dict)]
@@ -111,7 +125,10 @@ class PartImageStore:
         with self.lock:
             data = self._read()
         bucket = (data.get("days") or {}).get(day) or {}
-        return sorted(str(part) for part in bucket)
+        return sorted(
+            str(value.get("partNumber") or key) if isinstance(value, dict) else str(key)
+            for key, value in bucket.items()
+        )
 
     def file_path(self, file_name: str) -> Path | None:
         name = Path(str(file_name or "")).name

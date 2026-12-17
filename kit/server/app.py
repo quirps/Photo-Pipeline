@@ -3169,6 +3169,7 @@ def _batch_overview(session: str = "") -> dict[str, Any]:
                     "width": stored.get("width"),
                     "height": stored.get("height"),
                     "file": str(stored.get("file") or ""),
+                    "origin": str(stored.get("source") or "session"),
                     "url": "",
                     "status": "captured",
                 }
@@ -3412,6 +3413,7 @@ def _batch_package_zip(session: str = "") -> tuple[Path, dict[str, Any]]:
                 "sha256": sha256,
                 "bytes": path.stat().st_size,
                 "source": kind,
+                "origin": str(image.get("origin") or kind),
                 "partNumber": part,
                 "slot": image.get("slot") if image.get("slot") is not None else image.get("frameId"),
                 "item": item_norm,
