@@ -174,6 +174,8 @@
   .thumb .tag.done { color: #6ee7b7; }
   .thumb .tag.error { color: #fca5a5; }
   .fmeta { color: var(--muted); font-size: 11.5px; margin: 6px 0; white-space: pre-wrap; }
+  .fmeta.desc { color: #cbd5e1; max-height: 180px; overflow: auto; border: 1px solid #2c3745; border-radius: 6px; padding: 6px 8px; background: #0e141c; }
+  .fmeta a { text-decoration: underline; }
   .specs { display: flex; flex-wrap: wrap; gap: 4px; margin: 6px 0; }
   .spec { font-size: 10.5px; border: 1px solid #2c3745; border-radius: 6px; padding: 2px 5px; color: #b6c4d4; background: #0e141c; }
   .section-title { margin: 18px 0 8px; color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: .08em; }
@@ -379,17 +381,46 @@
     if (item.slot) pills.push(`<span class="pill">slot ${item.slot}</span>`);
     const specs = Object.entries(info.specifications || {});
     const specsHtml = specs.length
-      ? `<div class="specs">` + specs.slice(0, 12).map(([k, v]) =>
-          `<span class="spec">${esc(k)}: ${esc(Array.isArray(v) ? v.join(", ") : v)}</span>`).join("") +
-        (specs.length > 12 ? `<span class="spec">+${specs.length - 12} more</span>` : "") + `</div>`
-      : "";
+      ? `<div class="specs">` + specs.map(([k, v]) =>
+          `<span class="spec">${esc(k)}: ${esc(Array.isArray(v) ? v.join(", ") : v)}</span>`).join("") + `</div>`
+      : (item.itemInfoAvailable ? `<div class="fmeta">No specifications in GetItem.</div>` : "");
     const metaLines = [];
     if (info.title && info.title !== item.title) metaLines.push("GetItem title: " + info.title);
-    if (info.category && info.category.name) metaLines.push("Category: " + info.category.name);
+    if (info.shortDescription) metaLines.push("Short description: " + info.shortDescription);
     if (info.itemId) metaLines.push("ItemId: " + info.itemId);
-    if (info.fetchedAt) metaLines.push("GetItem captured: " + info.fetchedAt);
-    if (info.conditionDescription) metaLines.push("Condition: " + info.conditionDescription);
-    if (info.descriptionPreview) metaLines.push("Description: " + info.descriptionPreview);
+    if (info.brand) metaLines.push("Brand: " + info.brand);
+    if (info.mpn) metaLines.push("MPN: " + info.mpn);
+    if (info.upc) metaLines.push("UPC: " + info.upc);
+    if (info.isbn) metaLines.push("ISBN: " + info.isbn);
+    if (info.condition) metaLines.push("Condition: " + info.condition);
+    if (info.conditionDescription) metaLines.push("Condition description: " + info.conditionDescription);
+    if (info.conditionId) metaLines.push("Condition ID: " + info.conditionId);
+    if (info.qtyAvailable !== undefined && info.qtyAvailable !== "") metaLines.push("Qty available: " + info.qtyAvailable);
+    if (info.startPrice !== undefined && info.startPrice !== "") metaLines.push("Start price: " + info.startPrice);
+    const catName = (info.category && info.category.name) || (info.ebayCategory && info.ebayCategory.name);
+    if (catName) metaLines.push("eBay category: " + catName + (info.ebayCategory && info.ebayCategory.id ? " (" + info.ebayCategory.id + ")" : ""));
+    if (info.storeCategory && info.storeCategory.name) metaLines.push("Store category: " + info.storeCategory.name);
+    const dims = info.dimensions || {};
+    const dimText = ["length", "width", "height", "weight"].filter((k) => dims[k] !== undefined && dims[k] !== "").map((k) => k + " " + dims[k]).join(", ");
+    if (dimText) metaLines.push("Item dims: " + dimText);
+    const pkg = info.package || {};
+    const pkgText = ["name", "length", "width", "height", "weight"].filter((k) => pkg[k] !== undefined && pkg[k] !== "").map((k) => k + " " + pkg[k]).join(", ");
+    if (pkgText) metaLines.push("Package: " + pkgText);
+    const extra = info.extra || {};
+    const extraText = Object.entries(extra).map(([k, v]) => k + ": " + v).join(" | ");
+    if (extraText) metaLines.push(extraText);
+    if (info.fetchedAt) metaLines.push("GetItem captured: " + info.fetchedAt + " (" + (info.source || "source") + ")");
+    const descHtml = info.description
+      ? `<div class="fmeta desc">Description: ${esc(info.description)}</div>`
+      : "";
+    const rawLink = item.itemInfoAvailable
+      ? `<div class="fmeta"><a style="color:#c4b5fd" target="_blank" rel="noopener" href="/api/items/${encodeURIComponent(item.partNumber)}/item-info">View raw GetItem JSON</a></div>`
+      : "";
+    const pictures = (info.pictures || []);
+    const picturesHtml = pictures.length
+      ? `<div class="fmeta">Reference pictures: ` + pictures.map((url, index) =>
+          `<a style="color:#c4b5fd" target="_blank" rel="noopener" href="${esc(url)}">${index + 1}</a>`).join(" ") + `</div>`
+      : "";
     const imagesHtml = (item.images || []).length
       ? item.images.map(imageHtml).join("")
       : `<div class="fmeta">No images captured for this item yet.</div>`;
@@ -414,6 +445,9 @@
         `<div class="images">${imagesHtml}</div>` +
         specsHtml +
         `<div class="fmeta">${esc(metaLines.join("\n"))}</div>` +
+        descHtml +
+        picturesHtml +
+        rawLink +
         framesHtml +
       `</div>` +
     `</div>`;

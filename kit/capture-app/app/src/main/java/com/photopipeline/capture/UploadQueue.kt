@@ -56,6 +56,7 @@ class UploadQueue(context: Context, private val listener: Listener) {
         var stageToken: String = "",
         var stageMode: String = "wash_heal",
         var transparent: Boolean = false,
+        var directUpload: Boolean = false,
         var attempts: Int = 0,
         var lastError: String? = null,
         // Set when the server rejects the upload with a client error (4xx) that
@@ -101,7 +102,8 @@ class UploadQueue(context: Context, private val listener: Listener) {
         stageServer: String = "",
         stageToken: String = "",
         stageMode: String = "wash_heal",
-        transparent: Boolean = false
+        transparent: Boolean = false,
+        directUpload: Boolean = false
     ) {
         if (closed) return
         val id = UUID.randomUUID().toString()
@@ -123,6 +125,7 @@ class UploadQueue(context: Context, private val listener: Listener) {
             stageToken = stageToken,
             stageMode = stageMode,
             transparent = transparent,
+            directUpload = directUpload,
             createdMs = System.currentTimeMillis()
         )
         synchronized(lock) {
@@ -256,11 +259,13 @@ class UploadQueue(context: Context, private val listener: Listener) {
             // to the home Tailscale URL, so old queued entries (saved before the
             // default existed) still relay instead of uploading raw.
             val stageBase = DiagUploader.stageServer(entry.stageServer)
-            var relayed = stageBase.isNotBlank()
+            var relayed = stageBase.isNotBlank() && !entry.directUpload
             var payload = raw
             var stageInfo = ""
             var stageError: String? = null
-            if (!relayed) {
+            if (entry.directUpload) {
+                AppLog.i("stage", "$label: direct raw upload to work server (stage later)")
+            } else if (!relayed) {
                 // Blank "Stage server" URL (even with a token set) silently
                 // produces a raw upload; log it so a stuck queue is explainable.
                 AppLog.i("stage", "$label: not relayed (stage_server blank) -> raw upload")
@@ -347,7 +352,11 @@ class UploadQueue(context: Context, private val listener: Listener) {
                     "$label: prestaged upload ok (prestaged=$prestagedFlag, stageStatus=$stageStatus)"
                 )
             } else {
-                val why = stageError?.let { "stage failed: $it" } ?: "stage_server blank"
+                val why = when {
+                    entry.directUpload -> "direct upload"
+                    stageError != null -> "stage failed: $stageError"
+                    else -> "stage_server blank"
+                }
                 AppLog.e(
                     "upload",
                     "$label: RAW upload ok (prestaged=$prestagedFlag, stageStatus=$stageStatus) - $why"
@@ -503,6 +512,7 @@ class UploadQueue(context: Context, private val listener: Listener) {
                             stageToken = item.optString("stage_token"),
                             stageMode = item.optString("stage_mode", "wash_heal").ifBlank { "wash_heal" },
                             transparent = item.optBoolean("transparent", false),
+                            directUpload = item.optBoolean("direct_upload", false),
                             attempts = item.optInt("attempts"),
                             lastError = item.optString("lastError").takeIf { it.isNotBlank() },
                             permanent = item.optBoolean("permanent", false),
@@ -532,6 +542,7 @@ class UploadQueue(context: Context, private val listener: Listener) {
                         .put("stage_token", entry.stageToken)
                         .put("stage_mode", entry.stageMode)
                         .put("transparent", entry.transparent)
+                        .put("direct_upload", entry.directUpload)
                         .put("attempts", entry.attempts)
                         .put("lastError", entry.lastError ?: "")
                         .put("permanent", entry.permanent)

@@ -100,6 +100,7 @@ class MainActivity : Activity() {
     private var stageToken = ""
     private var stageMode = "wash_heal"
     private var transparentItem = false
+    private var directUpload = false
 
     private var cameraReady = false
     private var cameraError: String? = null
@@ -696,6 +697,7 @@ class MainActivity : Activity() {
         stageToken = prefs.getString("stage_token", "") ?: ""
         stageMode = (prefs.getString("stage_mode", "wash_heal") ?: "wash_heal").trim().ifBlank { "wash_heal" }
         transparentItem = prefs.getBoolean("transparent", false)
+        directUpload = prefs.getBoolean("direct_upload", false)
         barcodeOverride = prefs.getString("barcode", "") ?: ""
         if (barcodeOverride.isNotBlank()) {
             activeBarcode = barcodeOverride
@@ -1186,7 +1188,7 @@ class MainActivity : Activity() {
     private fun enqueueCapture(jpeg: ByteArray, barcode: String, context: String) {
         queue.enqueue(
             jpeg, barcode, server, token, context, stageServer, stageToken,
-            stageMode, transparentItem
+            stageMode, transparentItem, directUpload
         )
         runOnUiThread { showToast("Queued ${jpeg.size / 1024} KB") }
     }

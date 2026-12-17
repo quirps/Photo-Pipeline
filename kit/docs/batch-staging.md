@@ -50,6 +50,29 @@ path before the home/GCP batch pipeline is wired in.
 - `GET /api/batch/latest.zip` — newest built package.
 - `GET /batch` — the staging console page.
 
+## Item data captured
+
+`item_meta/<part>.json` keeps the raw GetItem payload plus a normalized summary:
+title, short/full description, condition/conditionDescription, brand/MPN/UPC/
+ISBN, qty/startPrice, item/package dimensions & weight, eBay/store category,
+pictures, and specifications. `ItemSpecs` is an eBay-style XML string
+(`<ItemSpecifics><NameValueList><Name>..</Name><Value>..</Value>...`) and is
+parsed into the `specifications` map alongside JSON `Specifications`/aspects
+shapes. The batch card shows all specs, full description, dimensions/extra
+fields, and links to the raw JSON.
+
+## Phone upload latency: direct raw upload
+
+Normally the capture app calls the home stage service first (`/stage`, rembg +
+vision check ~20–35 s on the home CPU), then uploads the cleaned result to the
+work PC — so a phone snap can take ~40 s to appear even on LAN. For the
+work-first batch staging flow, enable **Direct raw upload to work PC (skip home
+stage; stage later)** in capture app Settings (0.5.4+); the phone then POSTs
+the raw JPEG to the work server immediately and staging happens later in the
+batch pipeline. Until the new APK is installed, clearing/altering the **Stage
+token** on the phone makes the home `/stage` call fail fast (401) and triggers
+the same raw fallback (the app logs `stage FAILED ... -> RAW fallback`).
+
 ## Test notes
 
 - `kit/tests/test_batch_stage.py` covers GetItem normalization/store, exclusion

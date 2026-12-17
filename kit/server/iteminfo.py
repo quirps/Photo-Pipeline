@@ -12,6 +12,7 @@ import json
 import os
 import re
 import threading
+import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -20,6 +21,8 @@ SPEC_KEYS = {
     "specifications",
     "specification",
     "itemspecifics",
+    "itemspecs",
+    "item_specs",
     "item_specifics",
     "itemspecificslist",
     "item_specifics_list",
@@ -128,6 +131,64 @@ def _unwrap_item(payload: Any, part_number: str = "") -> dict[str, Any]:
     return {}
 
 
+def _merge_spec(out: dict[str, list[str]], other: dict[str, list[str]]) -> None:
+    for name, values in other.items():
+        bucket = out.setdefault(name, [])
+        for value in values:
+            if value not in bucket:
+                bucket.append(value)
+
+
+def _xml_specs(text: Any) -> dict[str, list[str]]:
+    """Parse eBay-style ItemSpecs XML (NameValueList with CDATA Name/Value)."""
+    result: dict[str, list[str]] = {}
+    if not isinstance(text, str):
+        return result
+    raw = text.strip()
+    if not raw:
+        return result
+
+    def _add(name: Any, value: Any) -> None:
+        label = _text(name, 160)
+        val = _text(value, 600)
+        if not label or not val:
+            return
+        bucket = result.setdefault(label, [])
+        if val not in bucket:
+            bucket.append(val)
+
+    try:
+        root = ET.fromstring(raw)
+        for node in root.iter():
+            tag = node.tag.split("}")[-1].lower()
+            if tag != "namevaluelist":
+                continue
+            names: list[str] = []
+            values: list[str] = []
+            for child in list(node):
+                ctag = child.tag.split("}")[-1].lower()
+                if ctag == "name" and child.text:
+                    names.append(child.text)
+                elif ctag == "value" and child.text:
+                    values.append(child.text)
+            for name in names:
+                for value in values:
+                    _add(name, value)
+        if result:
+            return result
+    except ET.ParseError:
+        pass
+    for block in re.findall(r"<NameValueList[^>]*>(.*?)</NameValueList>", raw, flags=re.I | re.S):
+        names = re.findall(r"<Name[^>]*>(.*?)</Name>", block, flags=re.I | re.S)
+        values = re.findall(r"<Value[^>]*>(.*?)</Value>", block, flags=re.I | re.S)
+        for name in names:
+            clean_name = re.sub(r"<!\[CDATA\[(.*?)\]\]>", r"\1", name, flags=re.S)
+            for value in values:
+                clean_value = re.sub(r"<!\[CDATA\[(.*?)\]\]>", r"\1", value, flags=re.S)
+                _add(clean_name, clean_value)
+    return result
+
+
 def _add_spec(out: dict[str, list[str]], name: Any, value: Any) -> None:
     label = _text(name, 160)
     if not label:
@@ -147,6 +208,9 @@ def _add_spec(out: dict[str, list[str]], name: Any, value: Any) -> None:
 
 def _collect_specs(node: Any, out: dict[str, list[str]], prefix: str = "") -> None:
     if node is None:
+        return
+    if isinstance(node, str):
+        _merge_spec(out, _xml_specs(node))
         return
     if isinstance(node, list):
         for item in node:
@@ -204,6 +268,10 @@ def _specifications(item: dict[str, Any], payload: Any) -> dict[str, list[str]]:
     specs: dict[str, list[str]] = {}
     for node in nodes:
         _collect_specs(node, specs)
+    for key in ("ItemSpecs", "ItemSpecifics"):
+        value = _pick(item, key)
+        if isinstance(value, str):
+            _merge_spec(specs, _xml_specs(value))
     return specs
 
 
@@ -241,15 +309,78 @@ def _pictures(item: dict[str, Any], payload: Any) -> list[str]:
     return urls
 
 
+def _category_obj(node: Any) -> dict[str, Any]:
+    if not isinstance(node, dict):
+        return {}
+    out = {
+        "id": _text(_pick(node, "CategoryID", "CategoryId", "Id"), 120),
+        "name": _text(_pick(node, "CategoryName", "Name"), 400),
+        "level": _pick(node, "CategoryLevel"),
+        "leaf": _pick(node, "LeafCategory"),
+    }
+    return {key: value for key, value in out.items() if value not in (None, "")}
+
+
+def _plain(value: Any, limit: int = 2000) -> Any:
+    if value is None:
+        return ""
+    if isinstance(value, (int, float, bool)):
+        return value
+    return _text(value, limit)
+
+
 def normalize_get_item(payload: Any, part_number: str = "") -> dict[str, Any]:
     """Extract a durable item summary from a raw GetItem / GetItemDetails payload."""
     item = _unwrap_item(payload, part_number)
-    category_id = _pick(item, *CATEGORY_ID_KEYS) or _find_key(item, {k.lower() for k in CATEGORY_ID_KEYS})
-    category_name = _pick(item, *CATEGORY_NAME_KEYS) or _find_key(item, {k.lower() for k in CATEGORY_NAME_KEYS})
+    ebay_category = _category_obj(_pick(item, "EbayCategory"))
+    store_category = _category_obj(_pick(item, "StoreCategory"))
+    category_id = (
+        _pick(item, *CATEGORY_ID_KEYS)
+        or (ebay_category or {}).get("id")
+        or _find_key(item, {k.lower() for k in CATEGORY_ID_KEYS})
+    )
+    category_name = (
+        _pick(item, *CATEGORY_NAME_KEYS)
+        or (ebay_category or {}).get("name")
+        or _find_key(item, {k.lower() for k in CATEGORY_NAME_KEYS})
+    )
     category = {
         "id": _text(category_id, 120),
-        "name": _text(category_name, 240),
+        "name": _text(category_name, 400),
         "path": _text(_pick(item, "CategoryPath", "CategoryFullName"), 400),
+    }
+    extra_names = (
+        "Brand",
+        "MPN",
+        "UPC",
+        "ISBN",
+        "ConditionID",
+        "ConditionName",
+        "QtyAvailable",
+        "StartPrice",
+        "ItemLength",
+        "ItemWidth",
+        "ItemHeight",
+        "ItemWeight",
+        "PackageName",
+        "PackageLength",
+        "PackageWidth",
+        "PackageHeight",
+        "PackageWeight",
+        "DescriptionBy",
+        "FormattedDescriptionDate",
+        "IntakeBy",
+        "FormattedIntakeDate",
+        "Notes",
+        "ShippingCarrier",
+        "ShippingCost",
+        "PartnumPrefix",
+        "UseCustomItemSpecs",
+    )
+    extra = {
+        name: _plain(_pick(item, name))
+        for name in extra_names
+        if _pick(item, name) not in (None, "")
     }
     return {
         "itemId": _text(_pick(item, "ItemId", "Id"), 120),
@@ -262,9 +393,32 @@ def normalize_get_item(payload: Any, part_number: str = "") -> dict[str, Any]:
         "conditionDescription": _text(
             _pick(item, "ConditionDescription", "ConditionDesc"), 4000
         ),
+        "conditionId": _plain(_pick(item, "ConditionID", "ConditionId")),
+        "brand": _text(_pick(item, "Brand"), 160),
+        "mpn": _text(_pick(item, "MPN"), 120),
+        "upc": _text(_pick(item, "UPC"), 120),
+        "isbn": _text(_pick(item, "ISBN"), 120),
+        "qtyAvailable": _plain(_pick(item, "QtyAvailable")),
+        "startPrice": _plain(_pick(item, "StartPrice")),
+        "dimensions": {
+            "length": _plain(_pick(item, "ItemLength")),
+            "width": _plain(_pick(item, "ItemWidth")),
+            "height": _plain(_pick(item, "ItemHeight")),
+            "weight": _plain(_pick(item, "ItemWeight")),
+        },
+        "package": {
+            "name": _text(_pick(item, "PackageName"), 160),
+            "length": _plain(_pick(item, "PackageLength")),
+            "width": _plain(_pick(item, "PackageWidth")),
+            "height": _plain(_pick(item, "PackageHeight")),
+            "weight": _plain(_pick(item, "PackageWeight")),
+        },
         "category": {key: value for key, value in category.items() if value},
+        "ebayCategory": ebay_category,
+        "storeCategory": store_category,
         "specifications": _specifications(item, payload),
         "pictures": _pictures(item, payload),
+        "extra": extra,
     }
 
 
@@ -274,6 +428,8 @@ def safe_part(part: str) -> str:
 
 
 class ItemInfoStore:
+    SCHEMA_VERSION = 2
+
     def __init__(self, root: Path):
         self.root = Path(root)
         self.root.mkdir(parents=True, exist_ok=True)
@@ -282,12 +438,15 @@ class ItemInfoStore:
     def _path(self, part: str) -> Path:
         return self.root / f"{safe_part(part)}.json"
 
-    def save(self, part: str, payload: Any, source: str = "") -> dict[str, Any]:
+    def save(
+        self, part: str, payload: Any, source: str = "", fetched_at: str = ""
+    ) -> dict[str, Any]:
         part = str(part or "").strip()
         normalized = normalize_get_item(payload, part)
         record = {
+            "schemaVersion": self.SCHEMA_VERSION,
             "partNumber": part,
-            "fetchedAt": _now(),
+            "fetchedAt": fetched_at or _now(),
             "source": source,
             "item": normalized,
             "raw": payload,
@@ -309,7 +468,21 @@ class ItemInfoStore:
                 data = json.loads(path.read_text(encoding="utf-8"))
             except (OSError, ValueError):
                 return None
-        return data if isinstance(data, dict) else None
+        if not isinstance(data, dict):
+            return None
+        if data.get("schemaVersion") != self.SCHEMA_VERSION and data.get("raw") is not None:
+            # Re-normalize records saved by the first version (ItemSpecs XML /
+            # extra fields were not parsed yet) without losing the raw payload.
+            try:
+                data = self.save(
+                    part,
+                    data.get("raw"),
+                    str(data.get("source") or ""),
+                    fetched_at=str(data.get("fetchedAt") or ""),
+                )
+            except Exception:  # noqa: BLE001 - stale summary is still usable
+                pass
+        return data
 
     def list(self) -> list[dict[str, Any]]:
         out: list[dict[str, Any]] = []

@@ -46,6 +46,65 @@ def test_iteminfo_normalize_and_store(tmp_path):
     assert loaded and loaded["raw"]["Data"]["Partnum"] == "BATCH1"
 
 
+def test_iteminfo_parses_itemspecs_xml_and_extra_fields(tmp_path):
+    payload = {
+        "Data": {
+            "ItemID": 493627,
+            "Partnum": "NRC25488",
+            "Title": "Vintage Round Off-White Openwork Daisy Doily 11in",
+            "Description": "Vintage round off-white doily with an openwork daisy design.",
+            "ConditionDescription": "Good pre-owned condition",
+            "ConditionID": 3000,
+            "Brand": "Unbranded",
+            "MPN": "",
+            "UPC": "123456789012",
+            "QtyAvailable": 2,
+            "StartPrice": 12.99,
+            "ItemLength": 11,
+            "ItemWidth": 11,
+            "ItemHeight": 0.1,
+            "ItemWeight": 0.03,
+            "PackageName": "S Poly",
+            "PackageLength": 6,
+            "PackageWidth": 9,
+            "PackageHeight": 2,
+            "PackageWeight": 0.08,
+            "EbayCategory": {
+                "CategoryID": "261736",
+                "CategoryName": "Collectibles:Linens & Textiles:Kitchen Linens & Textiles:Doilies",
+                "LeafCategory": False,
+            },
+            "StoreCategory": {
+                "CategoryID": "11153398018",
+                "CategoryName": "Kitchen Items, Collectibles and Decor",
+            },
+            "ItemSpecs": (
+                "<ItemSpecifics>"
+                "<NameValueList><Name><![CDATA[Color]]></Name><Value><![CDATA[Off-White]]></Value></NameValueList>"
+                "<NameValueList><Name><![CDATA[Material]]></Name><Value><![CDATA[Cotton]]></Value></NameValueList>"
+                "<NameValueList><Name><![CDATA[Type]]></Name><Value><![CDATA[Doily]]></Value></NameValueList>"
+                "<NameValueList><Name><![CDATA[Brand]]></Name><Value><![CDATA[Unbranded]]></Value></NameValueList>"
+                "</ItemSpecifics>"
+            ),
+        }
+    }
+    item = iteminfo.normalize_get_item(payload, "NRC25488")
+    assert item["itemId"] == "493627"
+    assert item["brand"] == "Unbranded"
+    assert item["upc"] == "123456789012"
+    assert item["qtyAvailable"] == 2
+    assert item["startPrice"] == 12.99
+    assert item["dimensions"]["length"] == 11
+    assert item["package"]["name"] == "S Poly"
+    assert item["ebayCategory"]["id"] == "261736"
+    assert item["storeCategory"]["name"] == "Kitchen Items, Collectibles and Decor"
+    assert item["specifications"]["Color"] == ["Off-White"]
+    assert item["specifications"]["Material"] == ["Cotton"]
+    assert item["specifications"]["Type"] == ["Doily"]
+    assert item["specifications"]["Brand"] == ["Unbranded"]
+    assert item["extra"]["ConditionID"] == 3000
+
+
 def test_batch_stage_store_exclude_resets_and_restores(tmp_path):
     store = batch_stage.BatchStageStore(tmp_path / "batch_stage.json")
     assert store.excluded() == set()

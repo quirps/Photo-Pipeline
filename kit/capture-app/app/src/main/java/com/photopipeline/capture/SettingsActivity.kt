@@ -42,6 +42,7 @@ class SettingsActivity : Activity() {
     private lateinit var stageToken: EditText
     private lateinit var stageMode: EditText
     private lateinit var transparent: CheckBox
+    private lateinit var directUpload: CheckBox
     private lateinit var updateUrl: EditText
     private lateinit var barcode: EditText
     private lateinit var status: TextView
@@ -123,6 +124,13 @@ class SettingsActivity : Activity() {
         }
         root.addView(transparent)
 
+        directUpload = CheckBox(this).apply {
+            text = "Direct raw upload to work PC (skip home stage; stage later)"
+            setTextColor(Color.rgb(238, 242, 247))
+            isChecked = prefs.getBoolean("direct_upload", false)
+        }
+        root.addView(directUpload)
+
         root.addView(label("App update URL (home Tailscale)"))
         updateUrl = field(DiagUploader.updateUrl(prefs.getString("update_url", "")))
         updateUrl.hint = DiagUploader.DEFAULT_UPDATE_URL + " (any other value is ignored)"
@@ -142,6 +150,7 @@ class SettingsActivity : Activity() {
                 .putString("stage_token", stageToken.text.toString().trim())
                 .putString("stage_mode", stageMode.text.toString().trim().lowercase().ifBlank { "wash_heal" })
                 .putBoolean("transparent", transparent.isChecked)
+                .putBoolean("direct_upload", directUpload.isChecked)
                 .putString("update_url", DiagUploader.updateUrl(updateUrl.text.toString()))
                 .putString("barcode", barcode.text.toString().trim())
                 .apply()
@@ -196,6 +205,7 @@ class SettingsActivity : Activity() {
         sb.append("stage_server ").append(DiagUploader.stageServer(prefs.getString("stage_server", ""))).append("\n")
         sb.append("stage_mode ").append(prefs.getString("stage_mode", "wash_heal")).append("\n")
         sb.append("transparent ").append(prefs.getBoolean("transparent", false)).append("\n")
+        sb.append("direct_upload ").append(prefs.getBoolean("direct_upload", false)).append("\n")
         sb.append("stage_token ").append(if ((prefs.getString("stage_token", "") ?: "").isBlank()) "blank" else "set").append("\n")
         sb.append("barcode ").append(prefs.getString("barcode", "")).append("\n")
         sb.append("---- log ----\n")

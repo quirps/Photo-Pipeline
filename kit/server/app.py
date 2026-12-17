@@ -3151,18 +3151,33 @@ def _batch_overview(session: str = "") -> dict[str, Any]:
                 )
         info_summary: dict[str, Any] = {}
         if info_rec:
+            specs = item_info.get("specifications") or {}
             info_summary = {
                 "available": True,
                 "fetchedAt": info_rec.get("fetchedAt") or "",
                 "source": info_rec.get("source") or "",
                 "itemId": item_info.get("itemId") or "",
                 "title": item_info.get("title") or "",
+                "shortDescription": item_info.get("shortDescription") or "",
+                "description": item_info.get("description") or "",
+                "conditionId": item_info.get("conditionId") or "",
+                "condition": item_info.get("condition") or "",
+                "conditionDescription": item_info.get("conditionDescription") or "",
+                "brand": item_info.get("brand") or "",
+                "mpn": item_info.get("mpn") or "",
+                "upc": item_info.get("upc") or "",
+                "isbn": item_info.get("isbn") or "",
+                "qtyAvailable": item_info.get("qtyAvailable"),
+                "startPrice": item_info.get("startPrice"),
+                "dimensions": item_info.get("dimensions") or {},
+                "package": item_info.get("package") or {},
                 "category": item_info.get("category") or {},
-                "specifications": item_info.get("specifications") or {},
-                "specCount": len(item_info.get("specifications") or {}),
+                "ebayCategory": item_info.get("ebayCategory") or {},
+                "storeCategory": item_info.get("storeCategory") or {},
+                "specifications": specs,
+                "specCount": len(specs),
                 "pictures": item_info.get("pictures") or [],
-                "conditionDescription": str(item_info.get("conditionDescription") or "")[:300],
-                "descriptionPreview": str(item_info.get("description") or "")[:500],
+                "extra": item_info.get("extra") or {},
             }
         status_counts: dict[str, int] = {}
         for frame in frames:
