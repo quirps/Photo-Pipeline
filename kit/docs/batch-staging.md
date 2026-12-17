@@ -73,6 +73,20 @@ batch pipeline. Until the new APK is installed, clearing/altering the **Stage
 token** on the phone makes the home `/stage` call fail fast (401) and triggers
 the same raw fallback (the app logs `stage FAILED ... -> RAW fallback`).
 
+## Sending the staging package to home
+
+- Work PC: `GET /api/batch/package.zip` builds and downloads the zip; no
+  `?session=` falls back to the newest/best today session. `GET
+  /api/batch/latest.zip` returns the most recent built export.
+- Capture app 0.5.4+ Settings has **Send batch staging to home**: downloads
+  `/api/batch/package.zip` from the work server, then uploads it to the home
+  stage service as `batch-staging-<date>.zip` via `/daily-batch/raw` (multipart
+  fallback on 404) with the progress dialog.
+- Home side: file appears under `daily-incoming/batch-staging-<date>.zip`;
+  `training_pipeline.py run` extracts images into `training/daily/<date>/images`
+  and preserves the item manifest under
+  `training/daily/<date>/item-manifests/batch-staging-<date>.json`.
+
 ## Test notes
 
 - `kit/tests/test_batch_stage.py` covers GetItem normalization/store, exclusion

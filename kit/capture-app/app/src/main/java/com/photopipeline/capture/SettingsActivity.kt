@@ -167,6 +167,9 @@ class SettingsActivity : Activity() {
         val testZip = button("Send test zip to home") { sendTestZip() }
         root.addView(testZip, matchWrap())
 
+        val sendBatch = button("Send batch staging to home") { sendBatchToHome() }
+        root.addView(sendBatch, matchWrap())
+
         val sendDaily = button("Send today's batch to home") { sendDailyBatch() }
         root.addView(sendDaily, matchWrap())
 
@@ -275,6 +278,103 @@ class SettingsActivity : Activity() {
             dialog.setCancelable(true)
             dialog.setCanceledOnTouchOutside(true)
             dialog.window?.decorView?.setOnClickListener { dialog.dismiss() }
+        }
+    }
+
+    private fun sendBatchToHome() {
+        val workBase = server.text.toString().trim().ifEmpty { DiagUploader.DEFAULT_SERVER }
+        val workToken = token.text.toString().trim()
+        val homeBase = DiagUploader.stageServer(stageServer.text.toString())
+        val homeToken = stageToken.text.toString().trim()
+        val date = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+        val name = "batch-staging-$date.zip"
+        val (dialog, message, bar) = showTransferDialog("Send batch staging to home")
+        executor.execute {
+            val dest = File(filesDir, name)
+            var phase = "download batch staging from work server"
+            var lastPercent = -1
+            fun progress(label: String): (Long, Long) -> Unit = { sent, total ->
+                val pct = if (total > 0) ((sent * 1000L) / total).toInt().coerceIn(0, 1000) else -1
+                if (pct != lastPercent) {
+                    lastPercent = pct
+                    runOnUiThread {
+                        if (pct >= 0) {
+                            bar.isIndeterminate = false
+                            bar.max = 1000
+                            bar.progress = pct
+                            val pctText = "%.0f".format(pct / 10.0)
+                            message.text = "$label ${formatMb(sent)} / ${formatMb(total)} MB ($pctText%)"
+                        } else {
+                            bar.isIndeterminate = true
+                            message.text = "$label ${formatMb(sent)} MB"
+                        }
+                        status.text = message.text
+                    }
+                }
+            }
+            try {
+                runOnUiThread {
+                    message.text = "Downloading batch staging package from work server..."
+                    status.text = message.text
+                    bar.isIndeterminate = true
+                }
+                val bytes = ServerClient.downloadFile(
+                    workBase,
+                    "/api/batch/package.zip",
+                    workToken,
+                    dest,
+                    progress("Downloading batch")
+                )
+                AppLog.i("daily", "downloaded batch staging zip ${bytes}B from work server")
+                phase = "upload batch staging to home server $homeBase"
+                lastPercent = -1
+                val uploadProgress = progress("Uploading batch")
+                runOnUiThread {
+                    message.text = "Uploading batch staging (${formatMb(bytes)} MB) to home server..."
+                    status.text = message.text
+                    bar.isIndeterminate = true
+                }
+                val response = try {
+                    ServerClient.uploadRawFile(
+                        base = homeBase,
+                        path = "/daily-batch/raw",
+                        token = homeToken,
+                        file = dest,
+                        filename = name,
+                        mime = "application/zip",
+                        onProgress = uploadProgress
+                    )
+                } catch (error: Exception) {
+                    if ((error.message ?: "").contains("HTTP 404")) {
+                        AppLog.i("daily", "raw endpoint unavailable; falling back to multipart (batch)")
+                        lastPercent = -1
+                        ServerClient.uploadFile(
+                            base = homeBase,
+                            path = "/daily-batch",
+                            token = homeToken,
+                            field = "file",
+                            file = dest,
+                            filename = name,
+                            mime = "application/zip",
+                            onProgress = uploadProgress
+                        )
+                    } else {
+                        throw error
+                    }
+                }
+                val saved = response.optString("name").ifBlank { name }
+                val done = "Batch sent: $saved (${formatMb(bytes)} MB) to home server"
+                AppLog.i("daily", "sent batch staging $saved to $homeBase")
+                runOnUiThread { status.text = done }
+                finishTransfer(dialog, message, bar, done, ok = true)
+            } catch (error: Exception) {
+                AppLog.e("daily", "batch staging relay failed during $phase: ${error.message}")
+                val failed = "Batch staging failed ($phase): ${error.message}"
+                runOnUiThread { status.text = failed }
+                finishTransfer(dialog, message, bar, failed, ok = false, indeterminate = true)
+            } finally {
+                try { dest.delete() } catch (ignored: Exception) { }
+            }
         }
     }
 
