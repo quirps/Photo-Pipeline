@@ -204,3 +204,69 @@ def test_daily_batch_raw_queues_staging(tmp_path, monkeypatch):
     listing = client.get("/daily-batches").json()
     entry = next(item for item in listing["items"] if item["name"] == "smoke.zip")
     assert entry["stage"]["state"] == "done"
+
+
+def test_daily_batch_results_zip_returns_staged_pngs(tmp_path, monkeypatch):
+    import io
+
+    from fastapi.testclient import TestClient
+
+    zip_path = _batch_zip(tmp_path / "smoke2.zip")
+    incoming = tmp_path / "incoming"
+    mod = tmp_path / "out"
+    monkeypatch.setattr(svc, "INCOMING_DIR", incoming)
+    monkeypatch.setattr(svc, "BATCH_OUT_DIR", mod)
+    monkeypatch.setattr(svc, "BATCH_AUTO", True)
+    monkeypatch.setattr(svc, "TOKEN", "t")
+    monkeypatch.setattr(svc, "BATCH_STATE", {})
+    seen: list = []
+    monkeypatch.setattr(svc, "_stage_batch_image", _fake_stage(seen))
+    client = TestClient(svc.app)
+
+    r = client.post(
+        "/daily-batch/raw?name=smoke2.zip",
+        content=zip_path.read_bytes(),
+        headers={"Content-Type": "application/zip", "X-Stage-Token": "t"},
+    )
+    assert r.status_code == 200
+    deadline = time.time() + 10.0
+    status_path = mod / "smoke2" / "status.json"
+    status = {}
+    while time.time() < deadline:
+        if status_path.is_file():
+            status = json.loads(status_path.read_text(encoding="utf-8"))
+            if status.get("state") in ("done", "failed", "skipped"):
+                break
+        time.sleep(0.05)
+    assert status.get("state") == "done"
+
+    listing = client.get("/daily-batches").json()
+    entry = next(item for item in listing["items"] if item["name"] == "smoke2.zip")
+    assert entry["resultsUrl"] == "/daily-batches/smoke2/results.zip"
+
+    assert client.get("/daily-batches/smoke2/results.zip").status_code == 401
+
+    resp = client.get("/daily-batches/smoke2/results.zip", headers={"X-Stage-Token": "t"})
+    assert resp.status_code == 200
+    assert resp.headers["content-type"].startswith("application/zip")
+    with zipfile.ZipFile(io.BytesIO(resp.content)) as zf:
+        names = set(zf.namelist())
+        pngs = sorted(n for n in names if n.startswith("staged/") and n.endswith(".png"))
+        assert len(pngs) == 3, names
+        assert {"manifest.json", "results.jsonl", "summary.json"} <= names
+        manifest = json.loads(zf.read("manifest.json"))
+        assert len(manifest["images"]) == 3
+        img = cv2.imdecode(np.frombuffer(zf.read(pngs[0]), np.uint8), cv2.IMREAD_COLOR)
+        assert img is not None and img.shape[:2] == (64, 96)
+
+    assert (
+        client.get("/daily-batches/nope/results.zip", headers={"X-Stage-Token": "t"}).status_code
+        == 404
+    )
+    running = mod / "pending" / "status.json"
+    running.parent.mkdir(parents=True, exist_ok=True)
+    running.write_text(json.dumps({"state": "running"}), encoding="utf-8")
+    assert (
+        client.get("/daily-batches/pending/results.zip", headers={"X-Stage-Token": "t"}).status_code
+        == 409
+    )

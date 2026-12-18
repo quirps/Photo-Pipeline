@@ -34,6 +34,7 @@ import json
 import os
 import re
 import sys
+import tempfile
 import threading
 import time
 import traceback
@@ -55,7 +56,7 @@ if str(SERVER) not in sys.path:
 import cv2  # noqa: E402
 import numpy as np  # noqa: E402
 import pipelog  # noqa: E402
-from fastapi import FastAPI, File, Form, Header, Request, Response, UploadFile  # noqa: E402
+from fastapi import BackgroundTasks, FastAPI, File, Form, Header, Request, Response, UploadFile  # noqa: E402
 from fastapi.responses import FileResponse, JSONResponse  # noqa: E402
 
 VERSION = "0.2.3"
@@ -708,8 +709,96 @@ def daily_batches() -> dict[str, Any]:
                 "withMeta": stage.get("withMeta"),
                 "outDir": stage.get("outDir"),
             }
+            if str(stage.get("state") or "") == "done":
+                entry["resultsUrl"] = f"/daily-batches/{path.stem}/results.zip"
         items.append(entry)
     return {"ok": True, "folder": str(INCOMING_DIR), "items": items}
+
+
+def _discard_file(path: Path) -> None:
+    try:
+        Path(path).unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+@app.get("/daily-batches/{name}/results.zip")
+def daily_batch_results_zip(
+    name: str,
+    background_tasks: BackgroundTasks,
+    x_stage_token: str | None = Header(default=None, alias="X-Stage-Token"),
+) -> Any:
+    """Return the processed (staged) images for a finished batch as one zip.
+
+    Contents: ``manifest.json`` (original batch manifest: part/slot/originalName
+    mapping), ``results.jsonl``, ``summary.json``, ``status.json`` and
+    ``staged/<name>.png`` for every processed image. The caller polls
+    ``/daily-batches`` until ``stage.state == "done"`` and then downloads this.
+    """
+    client = ""
+    if not _require_token(x_stage_token):
+        LOG.log("daily", "results-denied", level="warning", reason="bad token")
+        return JSONResponse({"error": "bad stage token"}, status_code=401)
+    target_name = _safe_batch_name(name, "")
+    stem = target_name[:-4] if target_name.lower().endswith(".zip") else target_name
+    status = _read_batch_status(stem)
+    if not status:
+        return JSONResponse({"error": "batch not found", "name": target_name}, status_code=404)
+    state = str(status.get("state") or "")
+    if state != "done":
+        return JSONResponse(
+            {"error": f"batch not finished (state={state})", "state": state, "status": status},
+            status_code=409,
+        )
+    out_dir = BATCH_OUT_DIR / stem
+    staged_dir = out_dir / "staged"
+    pngs = sorted(staged_dir.glob("*.png")) if staged_dir.is_dir() else []
+    if not pngs:
+        return JSONResponse({"error": "no staged images", "name": target_name}, status_code=404)
+    fd, tmp_name = tempfile.mkstemp(prefix=f"pp-results-{stem}-", suffix=".zip")
+    os.close(fd)
+    tmp = Path(tmp_name)
+    try:
+        with zipfile.ZipFile(tmp, "w", compression=zipfile.ZIP_STORED) as zf:
+            incoming_zip = INCOMING_DIR / target_name
+            if incoming_zip.is_file():
+                try:
+                    with zipfile.ZipFile(incoming_zip) as src:
+                        manifest = _batch_manifest(src)
+                    if manifest:
+                        zf.writestr("manifest.json", json.dumps(manifest, ensure_ascii=False))
+                except Exception:  # noqa: BLE001 - manifest is best-effort
+                    pass
+            for alt in sorted(INCOMING_DIR.glob("*.zip")):
+                if alt.stem == stem and alt.name != target_name:
+                    try:
+                        with zipfile.ZipFile(alt) as src:
+                            manifest = _batch_manifest(src)
+                        if manifest and "manifest.json" not in zf.namelist():
+                            zf.writestr("manifest.json", json.dumps(manifest, ensure_ascii=False))
+                    except Exception:  # noqa: BLE001
+                        pass
+                    break
+            for fname in ("results.jsonl", "summary.json", "status.json"):
+                src_file = out_dir / fname
+                if src_file.is_file():
+                    zf.write(src_file, arcname=fname)
+            for png in pngs:
+                zf.write(png, arcname=f"staged/{png.name}")
+    except Exception:
+        _discard_file(tmp)
+        raise
+    total_bytes = tmp.stat().st_size
+    LOG.log(
+        "daily",
+        "results-zip",
+        name=target_name,
+        files=len(pngs),
+        bytes=total_bytes,
+        client=client,
+    )
+    background_tasks.add_task(_discard_file, tmp)
+    return FileResponse(tmp, media_type="application/zip", filename=f"{stem}-staged.zip")
 
 
 @app.get("/api/logs")

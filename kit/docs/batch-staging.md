@@ -105,8 +105,15 @@ the same raw fallback (the app logs `stage FAILED ... -> RAW fallback`).
   (container: `/data/batch-results`): `staged/<name>.png`, `results.jsonl`,
   `summary.json`, `status.json`.
 - `GET /daily-batches` lists incoming zips and their `stage` status
-  (`state/total/done/ok/errors/withMeta/outDir`). `GET /health` reports
-  `batchOut`, `batchAuto`, `batchMaxDim`.
+  (`state/total/done/ok/errors/withMeta/outDir`); finished batches also carry
+  `resultsUrl`. `GET /health` reports `batchOut`, `batchAuto`, `batchMaxDim`.
+- `GET /daily-batches/{name}/results.zip` (`X-Stage-Token`) returns the processed
+  images for a finished batch as one zip: `manifest.json` (original
+  part/slot/sha mapping), `results.jsonl`, `summary.json`, `status.json`, and
+  `staged/<name>.png` for every staged image. Returns 401 on bad token, 404 when
+  the batch/output is missing, 409 while the batch is still queued/running. This
+  is the return leg the capture app / work server pull after
+  `stage.state == "done"`.
 - Env: `PIPELINE_BATCH_MAX_DIM` (default `PIPELINE_FAST_STAGE_DIM` = 1600),
   `PIPELINE_BATCH_MODE` (default `wash_heal`).
 - `POST /stage` accepts an `item_meta` multipart form field (JSON) merged with
