@@ -367,6 +367,9 @@ class SettingsActivity : Activity() {
                 AppLog.i("daily", "sent batch staging $saved to $homeBase")
                 runOnUiThread { status.text = done }
                 finishTransfer(dialog, message, bar, done, ok = true)
+                BatchReturn.start(
+                    applicationContext, workBase, workToken, homeBase, homeToken, saved
+                )
             } catch (error: Exception) {
                 AppLog.e("daily", "batch staging relay failed during $phase: ${error.message}")
                 val failed = "Batch staging failed ($phase): ${error.message}"

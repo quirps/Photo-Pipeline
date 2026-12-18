@@ -6,6 +6,7 @@ import os
 import re
 import shutil
 import socket
+import tempfile
 import threading
 import time
 import traceback
@@ -212,6 +213,7 @@ PART_IMAGES = PartImageStore(DATA_ROOT / "part_images")
 QUEUE.item_info = ITEM_INFO
 BATCH_STAGE = BatchStageStore(DATA_ROOT / "batch_stage.json")
 BATCH_EXPORT_ROOT = DATA_ROOT / "batch_exports"
+BATCH_RESULT_ROOT = DATA_ROOT / "batch-results"
 CURATION = CurationStore(DATA_ROOT / "curation.json")
 CACHE: dict[str, tuple[int, int, dict[str, Any]]] = {}
 CACHE_PATH = DATA_ROOT / "photos_cache.json"
@@ -3602,6 +3604,220 @@ def batch_latest_zip():
         zips[0],
         media_type="application/zip",
         filename=zips[0].name,
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@app.post("/api/batch/results")
+async def batch_results_ingest(
+    request: Request,
+    name: str = "",
+    x_pipeline_token: str | None = Header(default=None),
+    x_stage_token: str | None = Header(default=None, alias="X-Stage-Token"),
+    x_batch_name: str | None = Header(default=None, alias="X-Batch-Name"),
+):
+    """Accept staged batch results back from the home/GCP stage service.
+
+    The capture app posts the results.zip produced by the home service
+    (``GET /daily-batches/{name}/results.zip``) here. Every staged image is
+    attached to its item frame (partNumber + slot/frameId, or originalName):
+    artifacts are written under ``cleanup/<stageId>/`` the same way a relayed
+    single-photo upload is, and the frame flips to ``done``.
+    """
+    token = (x_pipeline_token or x_stage_token or "").strip()
+    if TOKEN and token != TOKEN:
+        return JSONResponse({"error": "missing or invalid X-Pipeline-Token"}, status_code=401)
+    body = await request.body()
+    if not body or not body.startswith(b"PK"):
+        return JSONResponse({"error": "results zip body required"}, status_code=422)
+    raw_name = (name or x_batch_name or "").strip() or (
+        f"batch-results-{datetime.now().strftime('%Y%m%d-%H%M%S')}.zip"
+    )
+    stem = re.sub(r"[^A-Za-z0-9._-]+", "_", Path(raw_name).stem).strip("._") or "batch-results"
+    try:
+        zf = zipfile.ZipFile(io.BytesIO(body))
+    except zipfile.BadZipFile:
+        return JSONResponse({"error": "not a zip"}, status_code=422)
+    applied: list[dict[str, Any]] = []
+    skipped: list[dict[str, Any]] = []
+    errors: list[dict[str, Any]] = []
+    with zf:
+        names = set(zf.namelist())
+        manifest: dict[str, Any] = {}
+        if "manifest.json" in names:
+            try:
+                manifest = json.loads(zf.read("manifest.json").decode("utf-8"))
+            except (ValueError, UnicodeDecodeError):
+                manifest = {}
+        records: dict[str, dict[str, Any]] = {}
+        if "results.jsonl" in names:
+            for line in zf.read("results.jsonl").decode("utf-8", "replace").splitlines():
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    rec = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(rec, dict) and rec.get("name"):
+                    records[str(rec["name"])] = rec
+        images = manifest.get("images") if isinstance(manifest.get("images"), list) else []
+        tmpdir = Path(tempfile.mkdtemp(prefix="pp-batch-results-"))
+        try:
+            for row in images:
+                if not isinstance(row, dict):
+                    continue
+                img_name = str(row.get("name") or "")
+                part = normalize_barcode(str(row.get("partNumber") or ""))
+                frame_id = str(
+                    row.get("slot") if row.get("slot") is not None else (row.get("frameId") or "")
+                )
+                original_name = str(row.get("originalName") or "")
+                rec = records.get(img_name)
+                ref = {"name": img_name, "part": part, "frameId": frame_id}
+                if not rec or not rec.get("ok"):
+                    skipped.append({**ref, "reason": "not staged ok"})
+                    continue
+                member = f"staged/{Path(img_name).stem}.png"
+                if member not in names:
+                    errors.append({**ref, "error": "staged png missing from results zip"})
+                    continue
+                item = STORE.get(part) if part else None
+                frame = None
+                if isinstance(item, dict):
+                    for candidate in item.get("frames") or []:
+                        if not isinstance(candidate, dict):
+                            continue
+                        if frame_id and str(candidate.get("frameId")) == frame_id:
+                            frame = candidate
+                            break
+                    if frame is None and original_name:
+                        for candidate in item.get("frames") or []:
+                            if (
+                                isinstance(candidate, dict)
+                                and str(candidate.get("name") or "") == original_name
+                            ):
+                                frame = candidate
+                                break
+                if item is None or frame is None:
+                    skipped.append({**ref, "reason": "frame not found"})
+                    continue
+                original: Path | None = None
+                for cand in (
+                    frame.get("path"),
+                    str(STORAGE / str(frame.get("name") or "")),
+                    str(STORAGE / original_name),
+                ):
+                    if cand and Path(str(cand)).is_file():
+                        original = Path(str(cand))
+                        break
+                if original is None:
+                    errors.append({**ref, "error": "raw frame file missing"})
+                    continue
+                cleaned_path = tmpdir / f"{part}_{frame.get('frameId')}_{Path(img_name).stem}.png"
+                cleaned_path.write_bytes(zf.read(member))
+                actual_frame_id = str(frame.get("frameId") or frame_id)
+                stage_id = str((frame.get("stage") or {}).get("id") or "") or new_stage_id(
+                    part, actual_frame_id
+                )
+                verdict = str(rec.get("rule_verdict") or "pass")
+                stage_info = {
+                    "mode": rec.get("mode"),
+                    "source": "batch",
+                    "metrics": rec.get("metrics") or {},
+                    "rule": {
+                        "ok": verdict == "pass",
+                        "verdict": verdict,
+                        "checks": [
+                            {
+                                "name": "batch",
+                                "ok": verdict == "pass",
+                                "detail": f"Staged in batch {stem}.",
+                            }
+                        ],
+                    },
+                    "hard_gate": {"fail": bool(rec.get("hard_gate_fail")), "violations": []},
+                    "batch": {
+                        "stem": stem,
+                        "name": img_name,
+                        "ms": rec.get("ms"),
+                        "meta": bool(rec.get("meta")),
+                    },
+                }
+                try:
+                    stage = _write_prestaged(
+                        cleaned_path, original, part, frame, stage_id, stage_info=stage_info
+                    )
+                    STORE.update_frame(part, actual_frame_id, stage=stage, decision=None)
+                    applied.append({**ref, "frameId": actual_frame_id, "stageId": stage_id})
+                except Exception as exc:  # noqa: BLE001
+                    errors.append({**ref, "error": f"{type(exc).__name__}: {exc}"[:200]})
+        finally:
+            shutil.rmtree(tmpdir, ignore_errors=True)
+    ingested_at = datetime.now(timezone.utc).isoformat()
+    summary = {
+        "name": f"{stem}.zip",
+        "stem": stem,
+        "ingestedAt": ingested_at,
+        "images": len(images),
+        "applied": len(applied),
+        "skipped": len(skipped),
+        "errors": len(errors),
+        "items": applied,
+    }
+    out_dir = BATCH_RESULT_ROOT / stem
+    out_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        (out_dir / "results.zip").write_bytes(body)
+        tmp = out_dir / "summary.json.tmp"
+        tmp.write_text(json.dumps(summary, indent=2, ensure_ascii=False), encoding="utf-8")
+        os.replace(tmp, out_dir / "summary.json")
+    except OSError as exc:
+        summary["saveError"] = str(exc)
+    _trace(
+        {
+            "event": "batch-results",
+            "name": summary["name"],
+            "applied": len(applied),
+            "skipped": len(skipped),
+            "errors": len(errors),
+        }
+    )
+    return {
+        "ok": True,
+        **summary,
+        "skippedDetail": skipped[:50],
+        "errorDetail": errors[:50],
+    }
+
+
+@app.get("/api/batch/results")
+def batch_results_list():
+    items: list[dict[str, Any]] = []
+    if BATCH_RESULT_ROOT.is_dir():
+        for entry in sorted(BATCH_RESULT_ROOT.iterdir(), key=lambda p: p.name):
+            summary_path = entry / "summary.json"
+            if not entry.is_dir() or not summary_path.is_file():
+                continue
+            try:
+                summary = json.loads(summary_path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            if isinstance(summary, dict):
+                items.append({**summary, "resultsUrl": f"/api/batch/results/{entry.name}"})
+    return {"ok": True, "items": items}
+
+
+@app.get("/api/batch/results/{name}")
+def batch_results_get(name: str):
+    stem = re.sub(r"[^A-Za-z0-9._-]+", "_", Path(name).stem).strip("._")
+    path = BATCH_RESULT_ROOT / stem / "results.zip"
+    if not path.is_file():
+        return JSONResponse({"ok": False, "error": "batch results not found"}, status_code=404)
+    return FileResponse(
+        path,
+        media_type="application/zip",
+        filename=f"{stem}-results.zip",
         headers={"Cache-Control": "no-store"},
     )
 

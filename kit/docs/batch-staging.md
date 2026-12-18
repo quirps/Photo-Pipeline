@@ -121,6 +121,15 @@ the same raw fallback (the app logs `stage FAILED ... -> RAW fallback`).
   `results.zip` back into local `batch-results/<stem>`, then stops the VM. The
   VM stays off when idle, and `/daily-batches` + `/results.zip` keep serving
   from the local copy after the VM is stopped.
+- Return leg (implicit): after the capture app uploads a batch it waits for
+  `stage.state == "done"`, downloads `/daily-batches/<name>/results.zip`, and
+  POSTs it to the work server `POST /api/batch/results` (`X-Stage-Token` or
+  `X-Pipeline-Token` when `PIPELINE_TOKEN` is set, name via `?name=` or
+  `X-Batch-Name`). The work server writes `cleanup/<stageId>/` artifacts for
+  each frame found by partNumber + slot/frameId (fallback originalName), marks
+  the frame `done`, and stores the zip under `data/batch-results/<stem>/`.
+  `GET /api/batch/results` lists them; `GET /api/batch/results/{stem}` returns
+  the zip.
 - Env: `PIPELINE_BATCH_MAX_DIM` (default `PIPELINE_FAST_STAGE_DIM` = 1600),
   `PIPELINE_BATCH_MODE` (default `wash_heal`).
 - `POST /stage` accepts an `item_meta` multipart form field (JSON) merged with
