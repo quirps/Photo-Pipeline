@@ -121,6 +121,13 @@ BATCH_BACKEND = os.environ.get("PIPELINE_BATCH_BACKEND", "local").strip().lower(
 GCP_PROJECT = os.environ.get("PIPELINE_GCP_PROJECT", "swedemom")
 GCP_ZONE = os.environ.get("PIPELINE_GCP_ZONE", "asia-east1-b")
 GCP_VM = os.environ.get("PIPELINE_GCP_VM", "photo-pipeline-l4")
+GCP_SNAPSHOT = os.environ.get("PIPELINE_GCP_SNAPSHOT", "photo-pipeline-l4-boot")
+GCP_MACHINE_TYPE = os.environ.get("PIPELINE_GCP_MACHINE_TYPE", "g2-standard-4")
+GCP_ACCELERATOR = os.environ.get("PIPELINE_GCP_ACCELERATOR", "type=nvidia-l4,count=1")
+GCP_REPO_URL = os.environ.get("PIPELINE_GCP_REPO_URL", "https://github.com/quirps/Photo-Pipeline.git")
+GCP_STARTUP_SCRIPT = Path(
+    os.environ.get("PIPELINE_GCP_STARTUP_SCRIPT", str(KIT / "deploy" / "gcp" / "startup.sh"))
+)
 GCP_GCLOUD = os.environ.get(
     "PIPELINE_GCLOUD", r"C:\Users\Joe\AppData\Local\Google\Cloud SDK\google-cloud-sdk\bin\gcloud.cmd"
 )
@@ -493,16 +500,75 @@ def _gcp_vm_state() -> tuple[str, str]:
         timeout=60,
     )
     if rc != 0:
-        raise RuntimeError(f"gcloud describe failed: {(err or out).strip()[:200]}")
+        text = (err or out).strip()
+        low = text.lower()
+        if "not found" in low or "notfound" in low or "http 404" in low or "404" in low:
+            return "MISSING", ""
+        raise RuntimeError(f"gcloud describe failed: {text[:200]}")
     parts = out.split()
     status = parts[0] if parts else ""
     ip = parts[1] if len(parts) > 1 else ""
     return status, ip
 
 
+def _gcp_create_from_snapshot() -> None:
+    """Ephemeral VM: create from the boot snapshot (no disk kept between batches)."""
+    args = [
+        "compute",
+        "instances",
+        "create",
+        GCP_VM,
+        "--project",
+        GCP_PROJECT,
+        "--zone",
+        GCP_ZONE,
+        "--machine-type",
+        GCP_MACHINE_TYPE,
+        "--accelerator",
+        GCP_ACCELERATOR,
+        "--maintenance-policy",
+        "TERMINATE",
+        "--source-snapshot",
+        GCP_SNAPSHOT,
+        "--boot-disk-type",
+        "pd-balanced",
+        "--scopes",
+        "cloud-platform",
+        "--tags",
+        "photo-pipeline-l4",
+        "--metadata",
+        f"repo-url={GCP_REPO_URL}",
+        "--metadata-from-file",
+        f"startup-script={GCP_STARTUP_SCRIPT}",
+        "--restart-on-failure",
+        "--quiet",
+    ]
+    last_err = ""
+    for attempt in range(1, 4):
+        LOG.log("batch", "gcp-vm-create", name=GCP_VM, zone=GCP_ZONE, snapshot=GCP_SNAPSHOT, attempt=attempt)
+        rc, out, err = _gcp_run(args, timeout=180)
+        if rc == 0:
+            return
+        last_err = (err or out).strip()[:300]
+        LOG.log("batch", "gcp-vm-create-failed", level="warning", attempt=attempt, error=last_err)
+        time.sleep(15)
+    raise RuntimeError(f"could not create VM: {last_err}")
+
+
 def _gcp_ensure_running(update: Callable[..., None]) -> str:
     status, ip = _gcp_vm_state()
-    if status != "RUNNING":
+    if status == "MISSING":
+        update(state="starting_vm", detail="creating GCP L4 VM from snapshot")
+        _gcp_create_from_snapshot()
+        deadline = time.time() + 120
+        while time.time() < deadline:
+            status, ip = _gcp_vm_state()
+            if status == "RUNNING" and ip:
+                break
+            time.sleep(3)
+        else:
+            raise RuntimeError("VM did not reach RUNNING with an IP")
+    elif status != "RUNNING":
         last_err = ""
         for attempt in range(1, 4):
             update(state="starting_vm", detail=f"starting GCP L4 VM (attempt {attempt})")
@@ -734,24 +800,25 @@ def _run_gcp_batch(
             LOG.log("batch", "gcp-failed", level="error", name=zip_path.name, error=str(exc)[:300])
         finally:
             try:
-                LOG.log("batch", "gcp-vm-stop", name=GCP_VM)
-                _gcp_run(
+                LOG.log("batch", "gcp-vm-delete", name=GCP_VM)
+                rc, _out, err = _gcp_run(
                     [
                         "compute",
                         "instances",
-                        "stop",
+                        "delete",
                         GCP_VM,
                         "--project",
                         GCP_PROJECT,
                         "--zone",
                         GCP_ZONE,
+                        "--delete-disks=boot",
                         "--quiet",
                     ],
                     timeout=180,
                 )
-                update(detail="gcp vm stopped")
+                update(detail="gcp vm deleted (snapshot kept)" if rc == 0 else f"gcp vm delete rc={rc}")
             except Exception as exc:  # noqa: BLE001
-                LOG.log("batch", "gcp-vm-stop-failed", level="warning", error=str(exc)[:200])
+                LOG.log("batch", "gcp-vm-delete-failed", level="warning", error=str(exc)[:200])
 
 
 def _queue_batch(zip_path: Path) -> dict[str, Any]:
