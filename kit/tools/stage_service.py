@@ -546,10 +546,24 @@ def _gcp_create_from_snapshot() -> None:
     last_err = ""
     for attempt in range(1, 4):
         LOG.log("batch", "gcp-vm-create", name=GCP_VM, zone=GCP_ZONE, snapshot=GCP_SNAPSHOT, attempt=attempt)
-        rc, out, err = _gcp_run(args, timeout=180)
+        rc, out, err = _gcp_run(args, timeout=480)
         if rc == 0:
             return
-        last_err = (err or out).strip()[:300]
+        text = f"{out} {err}"
+        low = text.lower()
+        if "already exists" in low or "alreadyexists" in low or "already_exists" in low:
+            LOG.log("batch", "gcp-vm-create-exists", level="warning")
+            return
+        if rc == 124 or "timeout after" in low:
+            # Client timed out; the create operation may still be running.
+            try:
+                status, _ip = _gcp_vm_state()
+            except Exception:  # noqa: BLE001
+                status = "MISSING"
+            if status != "MISSING":
+                LOG.log("batch", "gcp-vm-create-pending", level="warning", status=status)
+                return
+        last_err = text.strip()[:300]
         LOG.log("batch", "gcp-vm-create-failed", level="warning", attempt=attempt, error=last_err)
         time.sleep(15)
     raise RuntimeError(f"could not create VM: {last_err}")
@@ -560,7 +574,7 @@ def _gcp_ensure_running(update: Callable[..., None]) -> str:
     if status == "MISSING":
         update(state="starting_vm", detail="creating GCP L4 VM from snapshot")
         _gcp_create_from_snapshot()
-        deadline = time.time() + 120
+        deadline = time.time() + 420
         while time.time() < deadline:
             status, ip = _gcp_vm_state()
             if status == "RUNNING" and ip:
