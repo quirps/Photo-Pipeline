@@ -565,9 +565,15 @@ def _run_gcp_batch(
             ip = _gcp_ensure_running(update)
             update(state="starting_vm", detail="waiting for GCP stage service", vmIp=ip)
             _gcp_wait_healthy(ip, update)
-            update(state="uploading", detail="uploading batch to GCP")
             remote_name = zip_path.name
             safe_stem = re.sub(r"[^A-Za-z0-9._-]+", "_", stem)
+            _gcp_ssh(
+                ip,
+                f"sudo rm -rf /opt/pp-data/batch-results/{safe_stem} "
+                f"/opt/pp-data/daily-incoming/{quote(remote_name, safe='')} 2>/dev/null || true",
+                timeout=30,
+            )
+            update(state="uploading", detail="uploading batch to GCP")
             remote_tmp = f"/tmp/pp-batch-{safe_stem}.zip"
             rc, _out, err = _gcp_ssh(
                 ip, f"cat > {remote_tmp}", timeout=180, input_bytes=zip_path.read_bytes()
@@ -648,6 +654,11 @@ def _run_gcp_batch(
             out_dir = _batch_result_dir(zip_path)
             staged_dir = out_dir / "staged"
             staged_dir.mkdir(parents=True, exist_ok=True)
+            for stale in staged_dir.glob("*.png"):
+                try:
+                    stale.unlink(missing_ok=True)
+                except OSError:
+                    pass
             import io
 
             with zipfile.ZipFile(io.BytesIO(blob)) as zf:

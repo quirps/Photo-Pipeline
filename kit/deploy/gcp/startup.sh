@@ -71,16 +71,57 @@ fi
 cd "$REPO_DIR"
 MODEL_FILE="$MODEL_FILE" bash kit/deploy/docker/build-image.sh --gpu --tag "$IMAGE"
 
-docker rm -f photo-pipeline-stage >/dev/null 2>&1 || true
-docker run -d --restart unless-stopped --name photo-pipeline-stage \
-  --gpus all \
-  -p 8789:8789 \
-  -v "$DATA_DIR:/data" \
-  -e PORT=8789 \
-  -e "STAGE_TOKEN=${TOKEN}" \
-  -e PIPELINE_STAGE_AI=0 \
-  -e PIPELINE_REMBG_THREADS="${PIPELINE_REMBG_THREADS:-4}" \
-  "$IMAGE"
+# Wait for the NVIDIA driver to finish initialising, then (re)configure Docker
+# with the NVIDIA runtime + a CDI spec before starting the container. Starting
+# the container before the driver/CDI is ready hands it no usable CUDA device
+# and onnxruntime silently falls back to CPU.
+for i in $(seq 1 60); do
+  if nvidia-smi -L >/dev/null 2>&1; then break; fi
+  sleep 2
+done
+nvidia-ctk runtime configure --runtime=docker || true
+nvidia-ctk cdi generate --output=/etc/cdi/nvidia.yaml >/dev/null 2>&1 || true
+systemctl restart docker || true
+
+start_stage_container() {
+  docker rm -f photo-pipeline-stage >/dev/null 2>&1 || true
+  docker run -d --restart unless-stopped --name photo-pipeline-stage \
+    --gpus all \
+    -p 8789:8789 \
+    -v "$DATA_DIR:/data" \
+    -e PORT=8789 \
+    -e "STAGE_TOKEN=${TOKEN}" \
+    -e PIPELINE_STAGE_AI=0 \
+    -e PIPELINE_REMBG_THREADS="${PIPELINE_REMBG_THREADS:-4}" \
+    "$IMAGE"
+}
+
+gpu_visible() {
+  docker exec photo-pipeline-stage nvidia-smi -L >/dev/null 2>&1
+}
+
+start_stage_container
+GPU_OK=0
+for i in $(seq 1 15); do
+  if gpu_visible; then GPU_OK=1; break; fi
+  sleep 2
+done
+if [ "$GPU_OK" != "1" ]; then
+  echo "[startup] CUDA not visible in container; refreshing CDI + recreating container"
+  nvidia-ctk cdi generate --output=/etc/cdi/nvidia.yaml >/dev/null 2>&1 || true
+  systemctl restart docker || true
+  sleep 5
+  start_stage_container
+  for i in $(seq 1 15); do
+    if gpu_visible; then GPU_OK=1; break; fi
+    sleep 2
+  done
+fi
+if [ "$GPU_OK" = "1" ]; then
+  echo "[startup] CUDA visible in container"
+else
+  echo "[startup] WARNING: CUDA still not visible; staging will fall back to CPU"
+fi
 
 for i in $(seq 1 60); do
   if curl -fsS --max-time 3 http://127.0.0.1:8789/health >/dev/null 2>&1; then
