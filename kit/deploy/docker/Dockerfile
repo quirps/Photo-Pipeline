@@ -5,6 +5,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1 \
     REMBG_HOME=/models \
+    U2NET_HOME=/models/models \
     PIPELINE_STAGE_AI=0 \
     PYTHONPATH=/app/kit/server
 

@@ -11,6 +11,7 @@ export PIPELINE_DAILY_INCOMING="${PIPELINE_DAILY_INCOMING:-/data/daily-incoming}
 export PIPELINE_BATCH_OUT="${PIPELINE_BATCH_OUT:-/data/batch-results}"
 export PIPELINE_BATCH_AUTO="${PIPELINE_BATCH_AUTO:-1}"
 export REMBG_HOME="${REMBG_HOME:-/models}"
+export U2NET_HOME="${U2NET_HOME:-/models/models}"
 mkdir -p "$(dirname "$PIPELINE_STAGE_TRACE")" "$PIPELINE_DAILY_INCOMING" "$PIPELINE_BATCH_OUT"
 
 exec python3 /app/kit/tools/stage_service.py \
