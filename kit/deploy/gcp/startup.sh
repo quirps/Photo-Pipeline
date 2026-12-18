@@ -1,13 +1,15 @@
 #!/usr/bin/env bash
 # GCE startup script for photo-pipeline L4 staging instance.
-# Installs Docker + NVIDIA container toolkit + Tailscale, builds the GPU image
-# with the baked BiRefNet model, joins the tailnet (hostname photo-pipeline-l4),
-# and starts the stage service on :8789 (reachable over Tailscale; GCP firewall
-# has no public 8789 ingress, only SSH).
-set -euxo pipefail
+# Boots fast: installs nothing that is already present, skips Tailscale unless
+# an auth key is configured, reuses the last GPU image when the repo commit has
+# not changed, then starts the stage service on :8789 and verifies that CUDA is
+# actually visible inside the container before declaring ready.
+set -euo pipefail
 
 LOG=/var/log/pp-stage-startup.log
 exec > >(tee -a "$LOG") 2>&1
+T0=$(date +%s)
+say() { echo "[startup +$(( $(date +%s) - T0 ))s] $*"; }
 
 REPO_URL="${REPO_URL:-https://github.com/quirps/Photo-Pipeline.git}"
 REPO_DIR=/opt/photo-pipeline
@@ -23,11 +25,14 @@ TAILSCALE_HOSTNAME="${TAILSCALE_HOSTNAME:-photo-pipeline-l4}"
 IMAGE="photo-pipeline-stage:gpu"
 
 export DEBIAN_FRONTEND=noninteractive
-apt-get update
-apt-get install -y --no-install-recommends \
-  ca-certificates curl git gnupg docker.io
+if ! command -v docker >/dev/null 2>&1 || ! command -v git >/dev/null 2>&1 || ! command -v curl >/dev/null 2>&1; then
+  say "installing base packages"
+  apt-get update
+  apt-get install -y --no-install-recommends ca-certificates curl git gnupg docker.io
+fi
 
 if ! command -v nvidia-ctk >/dev/null 2>&1; then
+  say "installing nvidia-container-toolkit"
   curl -fsSL https://nvidia.github.io/libnvidia-container/gpgkey \
     | gpg --dearmor -o /usr/share/keyrings/nvidia-container-toolkit-keyring.gpg
   curl -fsSL https://nvidia.github.io/libnvidia-container/stable/deb/nvidia-container-toolkit.list \
@@ -36,27 +41,22 @@ if ! command -v nvidia-ctk >/dev/null 2>&1; then
   apt-get update
   apt-get install -y --no-install-recommends nvidia-container-toolkit
 fi
-nvidia-ctk runtime configure --runtime=docker || true
-systemctl enable docker
-systemctl restart docker
+systemctl enable docker >/dev/null 2>&1 || true
+systemctl start docker >/dev/null 2>&1 || true
 
-# Tailscale: the phone/work batch flow reaches the stage service over the
-# tailnet (same convention as the home PC at 100.67.69.72:8789).
-if ! command -v tailscale >/dev/null 2>&1; then
-  curl -fsSL https://tailscale.com/install.sh | sh
-fi
-systemctl enable --now tailscaled
+# Tailscale is only used when an auth key is configured; otherwise skip it
+# (the old unconditional `tailscale up --timeout=30s` wasted ~30s per boot).
 if [ -n "$TS_AUTHKEY" ]; then
+  if ! command -v tailscale >/dev/null 2>&1; then
+    curl -fsSL https://tailscale.com/install.sh | sh
+  fi
+  systemctl enable --now tailscaled
   tailscale up --hostname="$TAILSCALE_HOSTNAME" --accept-dns=false --authkey="$TS_AUTHKEY" --timeout=60s || true
-else
-  # Persisted node state reconnects on reboot; on first boot without a key this
-  # times out instead of blocking startup (run `tailscale up` interactively).
-  tailscale up --hostname="$TAILSCALE_HOSTNAME" --accept-dns=false --timeout=30s || true
 fi
 
 mkdir -p "$MODEL_DIR" "$DATA_DIR"
 if [ ! -f "$MODEL_FILE" ]; then
-  echo "[startup] downloading model"
+  say "downloading model"
   curl -fL --retry 5 --retry-delay 5 -o "$MODEL_FILE.tmp" "$MODEL_URL"
   mv "$MODEL_FILE.tmp" "$MODEL_FILE"
 fi
@@ -67,25 +67,46 @@ else
   git -C "$REPO_DIR" fetch --depth 1 origin main
   git -C "$REPO_DIR" reset --hard origin/main
 fi
+COMMIT="$(git -C "$REPO_DIR" rev-parse HEAD)"
+STAMP="$(cat /opt/pp-image-stamp 2>/dev/null || true)"
+if ! docker image inspect "$IMAGE" >/dev/null 2>&1 || [ "$STAMP" != "$COMMIT" ]; then
+  say "building GPU image for $COMMIT"
+  cd "$REPO_DIR"
+  MODEL_FILE="$MODEL_FILE" bash kit/deploy/docker/build-image.sh --gpu --tag "$IMAGE"
+  echo "$COMMIT" > /opt/pp-image-stamp
+else
+  say "GPU image up to date ($COMMIT)"
+fi
 
-cd "$REPO_DIR"
-MODEL_FILE="$MODEL_FILE" bash kit/deploy/docker/build-image.sh --gpu --tag "$IMAGE"
-
-# Wait for the NVIDIA driver to finish initialising, then (re)configure Docker
-# with the NVIDIA runtime + a CDI spec before starting the container. Starting
-# the container before the driver/CDI is ready hands it no usable CUDA device
+# Wait for the NVIDIA driver, make sure Docker has the NVIDIA runtime + a CDI
+# spec, then start the container. The container must be able to see the GPU;
+# a container started before the driver/CDI is ready gets no usable CUDA device
 # and onnxruntime silently falls back to CPU.
 for i in $(seq 1 60); do
   if nvidia-smi -L >/dev/null 2>&1; then break; fi
-  sleep 2
+  sleep 1
 done
-nvidia-ctk runtime configure --runtime=docker || true
-nvidia-ctk cdi generate --output=/etc/cdi/nvidia.yaml >/dev/null 2>&1 || true
-systemctl restart docker || true
+if ! grep -q '"nvidia"' /etc/docker/daemon.json 2>/dev/null; then
+  say "configuring docker nvidia runtime"
+  nvidia-ctk runtime configure --runtime=docker || true
+  systemctl restart docker || true
+fi
+if [ ! -s /etc/cdi/nvidia.yaml ] && nvidia-ctk cdi generate --help >/dev/null 2>&1; then
+  say "generating NVIDIA CDI spec"
+  nvidia-ctk cdi generate --output=/etc/cdi/nvidia.yaml >/dev/null 2>&1 || true
+fi
+say "nvidia driver ready: $(nvidia-smi -L 2>/dev/null | head -1)"
+
+NVIDIA_RUNTIME_ARG=""
+if docker info --format '{{json .Runtimes}}' 2>/dev/null | grep -q '"nvidia"'; then
+  NVIDIA_RUNTIME_ARG="--runtime=nvidia"
+fi
 
 start_stage_container() {
   docker rm -f photo-pipeline-stage >/dev/null 2>&1 || true
+  # shellcheck disable=SC2086
   docker run -d --restart unless-stopped --name photo-pipeline-stage \
+    $NVIDIA_RUNTIME_ARG \
     --gpus all \
     -p 8789:8789 \
     -v "$DATA_DIR:/data" \
@@ -104,33 +125,36 @@ start_stage_container
 GPU_OK=0
 for i in $(seq 1 15); do
   if gpu_visible; then GPU_OK=1; break; fi
-  sleep 2
+  sleep 1
 done
 if [ "$GPU_OK" != "1" ]; then
-  echo "[startup] CUDA not visible in container; refreshing CDI + recreating container"
+  say "CUDA not visible in container; refreshing CDI + recreating container"
   nvidia-ctk cdi generate --output=/etc/cdi/nvidia.yaml >/dev/null 2>&1 || true
   systemctl restart docker || true
-  sleep 5
+  sleep 3
   start_stage_container
   for i in $(seq 1 15); do
     if gpu_visible; then GPU_OK=1; break; fi
-    sleep 2
+    sleep 1
   done
 fi
 if [ "$GPU_OK" = "1" ]; then
-  echo "[startup] CUDA visible in container"
+  say "CUDA visible in container: $(docker exec photo-pipeline-stage nvidia-smi -L 2>/dev/null | head -1)"
 else
-  echo "[startup] WARNING: CUDA still not visible; staging will fall back to CPU"
+  say "ERROR: CUDA NOT visible in container; refusing to mark ready"
+  docker logs --tail 40 photo-pipeline-stage || true
+  exit 1
 fi
 
-for i in $(seq 1 60); do
-  if curl -fsS --max-time 3 http://127.0.0.1:8789/health >/dev/null 2>&1; then
-    echo "[startup] stage service healthy after $((i * 2))s"
+for i in $(seq 1 30); do
+  if curl -fsS --max-time 2 http://127.0.0.1:8789/health >/dev/null 2>&1; then
+    say "stage service healthy"
     date -u +%Y-%m-%dT%H:%M:%SZ > /opt/pp-ready
+    say "READY"
     exit 0
   fi
-  sleep 2
+  sleep 1
 done
-echo "[startup] stage service did not become healthy"
+say "ERROR: stage service did not become healthy"
 docker logs --tail 60 photo-pipeline-stage || true
 exit 1

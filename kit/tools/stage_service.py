@@ -557,6 +557,36 @@ def _gcp_wait_healthy(ip: str, update: Callable[..., None]) -> None:
     raise TimeoutError(f"GCP stage service not healthy within {GCP_BOOT_TIMEOUT}s")
 
 
+def _gcp_ensure_cuda(ip: str) -> None:
+    """Fail fast unless the stage container can actually see the GPU."""
+
+    def visible() -> bool:
+        rc, out, _err = _gcp_ssh(
+            ip,
+            "sudo docker exec photo-pipeline-stage nvidia-smi -L 2>&1 | head -1",
+            timeout=20,
+        )
+        return rc == 0 and b"NVIDIA" in out
+
+    if visible():
+        return
+    LOG.log("batch", "gcp-cuda-missing", level="warning")
+    _gcp_ssh(ip, "sudo docker restart photo-pipeline-stage", timeout=30)
+    deadline = time.time() + 60
+    while time.time() < deadline:
+        rc, out, _err = _gcp_ssh(
+            ip, "curl -fsS --max-time 3 http://127.0.0.1:8789/health >/dev/null && echo ok", timeout=15
+        )
+        if rc == 0 and b"ok" in out:
+            break
+        time.sleep(2)
+    if not visible():
+        raise RuntimeError(
+            "CUDA not visible in stage container after restart; aborting (GPU is required)"
+        )
+    LOG.log("batch", "gcp-cuda-ok")
+
+
 def _run_gcp_batch(
     zip_path: Path, stem: str, state: dict[str, Any], update: Callable[..., None]
 ) -> None:
@@ -565,6 +595,8 @@ def _run_gcp_batch(
             ip = _gcp_ensure_running(update)
             update(state="starting_vm", detail="waiting for GCP stage service", vmIp=ip)
             _gcp_wait_healthy(ip, update)
+            update(state="starting_vm", detail="checking CUDA", vmIp=ip)
+            _gcp_ensure_cuda(ip)
             remote_name = zip_path.name
             safe_stem = re.sub(r"[^A-Za-z0-9._-]+", "_", stem)
             _gcp_ssh(
