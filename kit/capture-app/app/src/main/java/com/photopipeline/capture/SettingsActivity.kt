@@ -171,6 +171,9 @@ class SettingsActivity : Activity() {
         val sendBatch = button("Send batch staging to home") { sendBatchToHome() }
         root.addView(sendBatch, matchWrap())
 
+        val returnResults = button("Post staged results to work server") { returnStagedResults() }
+        root.addView(returnResults, matchWrap())
+
         val sendDaily = button("Send today's batch to home") { sendDailyBatch() }
         root.addView(sendDaily, matchWrap())
 
@@ -279,6 +282,16 @@ class SettingsActivity : Activity() {
             dialog.setCancelable(true)
             dialog.setCanceledOnTouchOutside(true)
             dialog.window?.decorView?.setOnClickListener { dialog.dismiss() }
+        }
+    }
+
+    private fun returnStagedResults() {
+        val workBase = server.text.toString().trim().ifEmpty { DiagUploader.DEFAULT_SERVER }
+        val workToken = token.text.toString().trim()
+        val homeBase = DiagUploader.stageServer(stageServer.text.toString())
+        val homeToken = stageToken.text.toString().trim()
+        BatchReturn.postLatest(applicationContext, workBase, workToken, homeBase, homeToken) { msg ->
+            runOnUiThread { status.text = msg }
         }
     }
 

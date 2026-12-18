@@ -221,6 +221,54 @@ object BatchReturn {
         }
     }
 
+    /**
+     * Explicit Settings action: post the latest finished home results.zip to the
+     * work server right now (no dependency on the failed-returns endpoint).
+     */
+    fun postLatest(
+        context: Context,
+        workBase: String,
+        workToken: String,
+        homeBase: String,
+        homeToken: String,
+        onStatus: (String) -> Unit
+    ) {
+        val app = context.applicationContext
+        Thread({
+            try {
+                onStatus("Looking for latest staged batch on home server...")
+                val latest = findDoneBatch(homeBase, homeToken)
+                if (latest == null) {
+                    onStatus("No finished staged batch found on home server.")
+                    return@Thread
+                }
+                val name = latest.optString("name")
+                val resultsUrl = latest.optString("resultsUrl")
+                onStatus("Posting $name to work server...")
+                val response = fetchAndPost(app, workBase, workToken, homeBase, homeToken, name, resultsUrl)
+                val applied = response.optInt("applied", 0)
+                val skipped = response.optInt("skipped", 0)
+                val errors = response.optInt("errors", 0)
+                var msg = "Posted $name: applied=$applied skipped=$skipped errors=$errors"
+                try {
+                    val failed = ServerClient.getJson(workBase, "/api/batch/returns/failed", workToken)
+                    val remaining = failed.optJSONObject("counts")?.optInt("failed", 0) ?: 0
+                    msg += "\nStill failed on work server: $remaining"
+                } catch (_: Exception) {
+                }
+                AppLog.i("daily", msg.replace("\n", " | "))
+                onStatus(msg)
+                toast(app, "Posted staged results: $applied applied")
+            } catch (e: Exception) {
+                AppLog.e("daily", "manual return failed: ${e.message}")
+                onStatus("Return failed: ${e.message}")
+            }
+        }, "batch-return-manual").apply {
+            isDaemon = true
+            start()
+        }
+    }
+
     private fun healMissing(
         app: Context,
         workBase: String,
