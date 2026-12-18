@@ -43,6 +43,11 @@ if ! command -v nvidia-ctk >/dev/null 2>&1; then
 fi
 systemctl enable docker >/dev/null 2>&1 || true
 systemctl start docker >/dev/null 2>&1 || true
+# The snapshot disk contains the previous stage container; Docker's restart
+# policy would bring it up with stale code/token and answer /health before this
+# script finishes. Remove it immediately and only start the fresh one below.
+docker rm -f photo-pipeline-stage >/dev/null 2>&1 || true
+rm -f /opt/pp-ready 2>/dev/null || true
 
 # Tailscale is only used when an auth key is configured; otherwise skip it
 # (the old unconditional `tailscale up --timeout=30s` wasted ~30s per boot).

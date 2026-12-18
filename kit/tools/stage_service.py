@@ -625,7 +625,8 @@ def _gcp_wait_healthy(ip: str, update: Callable[..., None]) -> None:
     while time.time() < deadline:
         rc, out, _err = _gcp_ssh(
             ip,
-            "curl -fsS --max-time 3 http://127.0.0.1:8789/health >/dev/null && echo ok",
+            "test $(( $(date +%s) - $(stat -c %Y /opt/pp-ready 2>/dev/null || echo 0) )) -lt 900 "
+            "&& curl -fsS --max-time 3 http://127.0.0.1:8789/health >/dev/null && echo ok",
             timeout=15,
         )
         if rc == 0 and b"ok" in out:
