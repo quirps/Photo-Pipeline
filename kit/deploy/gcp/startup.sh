@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # GCE startup script for photo-pipeline L4 staging instance.
-# Installs Docker + NVIDIA container toolkit, builds the GPU image with the
-# baked BiRefNet model, and starts the stage service bound to localhost:8789.
+# Installs Docker + NVIDIA container toolkit + Tailscale, builds the GPU image
+# with the baked BiRefNet model, joins the tailnet (hostname photo-pipeline-l4),
+# and starts the stage service on :8789 (reachable over Tailscale; GCP firewall
+# has no public 8789 ingress, only SSH).
 set -euxo pipefail
 
 LOG=/var/log/pp-stage-startup.log
@@ -15,6 +17,9 @@ MODEL_URL="https://github.com/danielgatis/rembg/releases/download/v0.0.0/BiRefNe
 DATA_DIR=/opt/pp-data
 TOKEN="$(curl -fsS -H 'Metadata-Flavor: Google' \
   http://metadata.google.internal/computeMetadata/v1/instance/attributes/stage-token 2>/dev/null || true)"
+TS_AUTHKEY="$(curl -fsS -H 'Metadata-Flavor: Google' \
+  http://metadata.google.internal/computeMetadata/v1/instance/attributes/tailscale-auth-key 2>/dev/null || true)"
+TAILSCALE_HOSTNAME="${TAILSCALE_HOSTNAME:-photo-pipeline-l4}"
 IMAGE="photo-pipeline-stage:gpu"
 
 export DEBIAN_FRONTEND=noninteractive
@@ -34,6 +39,20 @@ fi
 nvidia-ctk runtime configure --runtime=docker || true
 systemctl enable docker
 systemctl restart docker
+
+# Tailscale: the phone/work batch flow reaches the stage service over the
+# tailnet (same convention as the home PC at 100.67.69.72:8789).
+if ! command -v tailscale >/dev/null 2>&1; then
+  curl -fsSL https://tailscale.com/install.sh | sh
+fi
+systemctl enable --now tailscaled
+if [ -n "$TS_AUTHKEY" ]; then
+  tailscale up --hostname="$TAILSCALE_HOSTNAME" --accept-dns=false --authkey="$TS_AUTHKEY" --timeout=60s || true
+else
+  # Persisted node state reconnects on reboot; on first boot without a key this
+  # times out instead of blocking startup (run `tailscale up` interactively).
+  tailscale up --hostname="$TAILSCALE_HOSTNAME" --accept-dns=false --timeout=30s || true
+fi
 
 mkdir -p "$MODEL_DIR" "$DATA_DIR"
 if [ ! -f "$MODEL_FILE" ]; then
@@ -55,7 +74,7 @@ MODEL_FILE="$MODEL_FILE" bash kit/deploy/docker/build-image.sh --gpu --tag "$IMA
 docker rm -f photo-pipeline-stage >/dev/null 2>&1 || true
 docker run -d --restart unless-stopped --name photo-pipeline-stage \
   --gpus all \
-  -p 127.0.0.1:8789:8789 \
+  -p 8789:8789 \
   -v "$DATA_DIR:/data" \
   -e PORT=8789 \
   -e "STAGE_TOKEN=${TOKEN}" \
