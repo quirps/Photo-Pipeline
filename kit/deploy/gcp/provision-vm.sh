@@ -16,6 +16,7 @@ IMAGE_FAMILY="${IMAGE_FAMILY:-common-cu129-ubuntu-2204-nvidia-580}"
 IMAGE_PROJECT="${IMAGE_PROJECT:-deeplearning-platform-release}"
 DISK_SIZE_GB="${DISK_SIZE_GB:-100}"
 REPO_URL="${REPO_URL:-https://github.com/quirps/Photo-Pipeline.git}"
+PROVISIONING_MODEL="${PROVISIONING_MODEL:-}"
 ACTION="${1:-create}"
 
 case "$ACTION" in
@@ -48,22 +49,29 @@ fi
 gcloud compute instances describe "$INSTANCE" --project "$PROJECT" --zone "$ZONE" >/dev/null 2>&1 \
   && { echo "instance $INSTANCE already exists in $ZONE"; exit 1; }
 
-gcloud compute instances create "$INSTANCE" \
-  --project "$PROJECT" \
-  --zone "$ZONE" \
-  --machine-type "$MACHINE_TYPE" \
-  --accelerator "type=${GPU_TYPE},count=${GPU_COUNT}" \
-  --maintenance-policy TERMINATE \
-  --restart-on-failure \
-  --image-family "$IMAGE_FAMILY" \
-  --image-project "$IMAGE_PROJECT" \
-  --boot-disk-size "${DISK_SIZE_GB}GB" \
-  --boot-disk-type pd-balanced \
-  --scopes cloud-platform \
-  --tags photo-pipeline-l4 \
-  --metadata "stage-token=${STAGE_TOKEN},repo-url=${REPO_URL}" \
-  --metadata-from-file "startup-script=${HERE}/startup.sh" \
+CREATE_ARGS=(
+  --project "$PROJECT"
+  --zone "$ZONE"
+  --machine-type "$MACHINE_TYPE"
+  --accelerator "type=${GPU_TYPE},count=${GPU_COUNT}"
+  --maintenance-policy TERMINATE
+  --image-family "$IMAGE_FAMILY"
+  --image-project "$IMAGE_PROJECT"
+  --boot-disk-size "${DISK_SIZE_GB}GB"
+  --boot-disk-type pd-balanced
+  --scopes cloud-platform
+  --tags photo-pipeline-l4
+  --metadata "stage-token=${STAGE_TOKEN},repo-url=${REPO_URL}"
+  --metadata-from-file "startup-script=${HERE}/startup.sh"
   --format='table(name,status,networkInterfaces[0].accessConfigs[0].natIP)'
+)
+if [[ -n "$PROVISIONING_MODEL" ]]; then
+  CREATE_ARGS+=(--provisioning-model "$PROVISIONING_MODEL")
+else
+  CREATE_ARGS+=(--restart-on-failure)
+fi
+
+gcloud compute instances create "$INSTANCE" "${CREATE_ARGS[@]}"
 
 cat <<EOF
 Next:

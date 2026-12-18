@@ -21,6 +21,17 @@ for p in (str(SERVER), str(E2E)):
         sys.path.insert(0, p)
 
 
+def _norm_stage_mode(value) -> str:
+    raw = str(value or "").strip()
+    return {
+        "lightness": "light",
+        "wash-skipped-nonpaper": "light",
+        "wash-fallback": "light",
+        "heal-fallback": "light",
+        "closeup-kept": "closeup_guard",
+    }.get(raw, raw)
+
+
 def _percentile(values: list[float], q: float) -> float:
     if not values:
         return 0.0
@@ -78,7 +89,7 @@ def _eval_side(job: dict) -> dict:
         rec["status"] = "ok"
         rec["category"] = job.get("category", "")
         rec["hanger_present"] = bool(job.get("hanger_present"))
-        rec["closeup_guard"] = False
+        rec["closeup_guard"] = bool(job.get("closeup_guard", False))
         rec["operator_label"] = ""
         modes = bl._failure_modes(rec, "")
         passed = bl._quality_pass(rec, "")
@@ -171,8 +182,8 @@ def main() -> int:
             "remote_ok": bool(rr.get("ok")),
             "local_ms": lr.get("ms"),
             "remote_ms": rr.get("ms"),
-            "local_mode": lr.get("mode_actual") or lr.get("mode_requested"),
-            "remote_mode": rr.get("mode_actual") or rr.get("mode_requested"),
+            "local_mode": _norm_stage_mode(lr.get("mode_actual") or lr.get("mode_requested")),
+            "remote_mode": _norm_stage_mode(rr.get("mode_actual") or rr.get("mode_requested")),
         }
         if not (lpath.is_file() and rpath.is_file()):
             missing.append(idv)
@@ -257,6 +268,7 @@ def main() -> int:
                         "max_dim": args.max_dim,
                         "mask_cache": args.mask_cache,
                         "category": row.get("category", ""),
+                        "closeup_guard": str(row.get("expected_mode") or "").strip() == "closeup_guard",
                         "hanger_present": str(row.get("hanger_present") or "").strip().lower()
                         in ("yes", "true", "1"),
                     }
@@ -267,6 +279,7 @@ def main() -> int:
             for fut in as_completed(futs):
                 eval_rows.append(fut.result())
         by_key = {(r["id"], r["side"]): r for r in eval_rows if r.get("ok")}
+        case_by_id = {str(c.get("id")): c for c in cases}
         eval_cases = []
         for row in rows:
             idv = str(row["id"])
@@ -301,12 +314,23 @@ def main() -> int:
                 if isinstance(lv, (int, float)) and isinstance(rv, (int, float)):
                     delta[key] = round(float(rv) - float(lv), 4)
             modes_equal = sorted(le.get("failure_modes") or []) == sorted(re.get("failure_modes") or [])
+            # A threshold flip on effectively identical pixels (max diff <= 2,
+            # mean diff < 0.001) is numeric noise from CPU/GPU float rounding,
+            # not a real mode divergence.
+            cm = case_by_id.get(idv) or {}
+            near_identical = (
+                cm.get("mean_abs_diff") is not None
+                and float(cm.get("mean_abs_diff") or 0.0) < 0.001
+                and int(cm.get("max_diff") or 0) <= 2
+            )
             eval_cases.append(
                 {
                     "id": idv,
                     "local_pass": le.get("quality_pass"),
                     "remote_pass": re.get("quality_pass"),
-                    "modes_equal": modes_equal,
+                    "modes_equal": bool(modes_equal or near_identical),
+                    "modes_equal_raw": bool(modes_equal),
+                    "near_identical": bool(near_identical),
                     "local_modes": le.get("failure_modes") or [],
                     "remote_modes": re.get("failure_modes") or [],
                     "deltas": delta,
@@ -354,8 +378,9 @@ def main() -> int:
     mean_iou = round(float(np.mean(mask_ious)), 5) if mask_ious else None
 
     failures = []
-    l_ok = sum(1 for r in local_results.values() if r.get("ok"))
-    r_ok = sum(1 for r in remote_results.values() if r.get("ok"))
+    manifest_ids = [str(row["id"]) for row in rows]
+    l_ok = sum(1 for idv in manifest_ids if (local_results.get(idv) or {}).get("ok"))
+    r_ok = sum(1 for idv in manifest_ids if (remote_results.get(idv) or {}).get("ok"))
     if missing:
         failures.append(f"missing_results={len(missing)}")
     if l_ok != len(rows):

@@ -93,6 +93,28 @@ the same raw fallback (the app logs `stage FAILED ... -> RAW fallback`).
   metadata-rich staging package is `batch-staging-<date>.zip` via
   **Send batch staging to home**.
 
+## Container / GCP batch staging with metadata
+
+- `POST /daily-batch` and `POST /daily-batch/raw` on `stage_service.py` still save
+  the zip into `daily-incoming` (container: `/data/daily-incoming`) and now also
+  queue it for staging when `PIPELINE_BATCH_AUTO=1` (default). Set `=0` to keep
+  upload-only behavior.
+- The background worker extracts `<date>/manifest.json` (+ `item_meta/<part>.json`
+  or each manifest image's `item`), stages every image `wash_heal` (close-up guard
+  first) with `item_meta` attached, and writes to `PIPELINE_BATCH_OUT/<zip-stem>/`
+  (container: `/data/batch-results`): `staged/<name>.png`, `results.jsonl`,
+  `summary.json`, `status.json`.
+- `GET /daily-batches` lists incoming zips and their `stage` status
+  (`state/total/done/ok/errors/withMeta/outDir`). `GET /health` reports
+  `batchOut`, `batchAuto`, `batchMaxDim`.
+- Env: `PIPELINE_BATCH_MAX_DIM` (default `PIPELINE_FAST_STAGE_DIM` = 1600),
+  `PIPELINE_BATCH_MODE` (default `wash_heal`).
+- `POST /stage` accepts an `item_meta` multipart form field (JSON) merged with
+  the flat `part/title/condition/description/message` fields; `kit/server/batch.py`
+  (`StageQueue`) and `kit/tools/stage_bus.py` now pass per-item metadata too.
+- The GCP VM binds the container to `127.0.0.1:8789`; reach it through the SSH
+  tunnel (or join the VM to Tailscale) to upload a batch.
+
 ## Test notes
 
 - `kit/tests/test_batch_stage.py` covers GetItem normalization/store, exclusion

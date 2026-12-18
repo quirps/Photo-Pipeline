@@ -20,7 +20,7 @@ SERVER = ROOT / "kit" / "server"
 if str(SERVER) not in sys.path:
     sys.path.insert(0, str(SERVER))
 
-MODES = ("wash_heal", "heal", "wash", "clean", "light", "glass")
+MODES = ("wash_heal", "heal", "wash", "clean", "light", "glass", "closeup_guard")
 
 
 def _resize_maxdim(image, max_dim: int):
@@ -59,6 +59,11 @@ def _load_manifest(path: Path) -> list[dict]:
         rec["orig_path"] = str((base / str(rec.get("file") or "")).resolve())
         rec["mode"] = mode
         rec["glass"] = glass
+        meta = rec.get("item_meta")
+        if not isinstance(meta, dict) and isinstance(rec.get("item"), dict):
+            meta = rec["item"]
+        if isinstance(meta, dict) and meta:
+            rec["item_meta"] = meta
         out.append(rec)
     return out
 
@@ -104,6 +109,8 @@ def _run_local(job: dict) -> dict:
     try:
         if mode == "wash_heal":
             res = stage.wash_heal_stage(image, glass=glass, item_meta={"part": job["id"]})
+        elif mode == "closeup_guard":
+            res = stage.closeup_guard_stage(image, reason="manifest expected closeup_guard")
         elif mode == "heal":
             res = stage.heal_stage(image, glass=glass)
         elif mode == "wash":
@@ -128,7 +135,11 @@ def _run_local(job: dict) -> dict:
                 mask_file = None
         metrics = res.get("metrics") or {}
         params = res.get("params") or {}
-        actual = str((res.get("lasso_info") or {}).get("mode") or params.get("mode") or mode)
+        lasso_info = res.get("lasso_info") or {}
+        if params.get("closeup_guard") or lasso_info.get("closeup_guard"):
+            actual = "closeup_guard"
+        else:
+            actual = str(lasso_info.get("mode") or params.get("mode") or mode)
         return {
             "id": job["id"],
             "ok": True,
@@ -188,17 +199,19 @@ def _run_http(job: dict) -> dict:
         ok, buf = cv2.imencode(".png", image)
         if not ok:
             return {"id": job["id"], "ok": False, "error": "cannot encode input png"}
+        meta = job.get("item_meta") if isinstance(job.get("item_meta"), dict) else {}
         fields = {
             "mode": job["mode"],
             "glass": "1" if job.get("glass") else "0",
             "fast": "1",
             "transparent": "0",
             "include_mask": "1",
-            "part": str(job["id"]),
-            "title": "",
-            "condition": "",
-            "description": "",
+            "part": str(job.get("part") or job["id"]),
+            "title": str(meta.get("title") or ""),
+            "condition": str(meta.get("condition") or meta.get("conditionDescription") or ""),
+            "description": str(meta.get("description") or meta.get("shortDescription") or ""),
             "message": "",
+            "item_meta": json.dumps(meta, ensure_ascii=False) if meta else "",
         }
         boundary, body = _multipart(fields, "file", f"{job['id']}.png", buf.tobytes())
         headers = {"Content-Type": f"multipart/form-data; boundary={boundary}"}
@@ -288,6 +301,9 @@ def main() -> int:
             "token": args.token,
             "timeout": args.timeout,
         }
+        if isinstance(rec.get("item_meta"), dict) and rec["item_meta"]:
+            job["item_meta"] = rec["item_meta"]
+            job["part"] = str(rec.get("partNumber") or rec["id"])
         if urls:
             job["url"] = urls[idx % len(urls)]
         jobs.append(job)

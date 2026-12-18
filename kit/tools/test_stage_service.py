@@ -30,6 +30,8 @@ _stage_tmp = Path(tempfile.mkdtemp(prefix="pp-stage-trace-"))
 os.environ["PIPELINE_STAGE_TRACE"] = str(_stage_tmp / "trace.jsonl")
 os.environ["PIPELINE_STAGE_LOG"] = str(_stage_tmp / "stage.log")
 os.environ["PIPELINE_DAILY_INCOMING"] = str(_stage_tmp / "daily-incoming")
+os.environ["PIPELINE_BATCH_OUT"] = str(_stage_tmp / "batch-results")
+os.environ["PIPELINE_BATCH_AUTO"] = "0"
 
 import stage_service as svc  # noqa: E402
 

@@ -29,12 +29,15 @@ from __future__ import annotations
 
 import argparse
 import base64
+import hashlib
 import json
 import os
 import re
 import sys
+import threading
 import time
 import traceback
+import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -57,7 +60,7 @@ from fastapi.responses import FileResponse, JSONResponse  # noqa: E402
 
 VERSION = "0.2.3"
 TOKEN = ""
-MODES = ("wash_heal", "wash", "heal", "light", "glass", "clean")
+MODES = ("wash_heal", "wash", "heal", "light", "glass", "clean", "closeup_guard")
 # Vision check: decide whether the background should be replaced at all, and
 # which regions are product that must be kept. Runs on this (home) PC where the
 # OpenRouter/Gemini (or other vision) key lives. Best-effort: if the model isn't
@@ -78,13 +81,375 @@ LOG_PATH = Path(
 )
 LOG = pipelog.PipelineLog(LOG_PATH)
 
+# Batch zip staging: a zip sent to /daily-batch (or /daily-batch/raw) is saved
+# in daily-incoming and, when PIPELINE_BATCH_AUTO is on, staged in the
+# background with the item metadata carried by the batch manifest / item_meta.
+BATCH_OUT_DIR = Path(
+    os.environ.get("PIPELINE_BATCH_OUT", str(REPO / "batch-results"))
+).resolve()
+BATCH_AUTO = os.environ.get("PIPELINE_BATCH_AUTO", "1") != "0"
+BATCH_MAX_DIM = int(
+    os.environ.get("PIPELINE_BATCH_MAX_DIM", os.environ.get("PIPELINE_FAST_STAGE_DIM", "1600"))
+)
+BATCH_MODE = os.environ.get("PIPELINE_BATCH_MODE", "wash_heal")
+BATCH_METRIC_KEYS = (
+    "changed_fraction",
+    "object_mask_coverage",
+    "wash_prop_pixels",
+    "wash_prop_fraction",
+    "wash_guard_rescued_pixels",
+    "wash_guard_rescued_fraction",
+    "wash_guard_components",
+    "hanger_protected_pixels",
+    "product_restored_pixels",
+    "product_restored_fraction",
+    "wash_mask_extend_pixels",
+    "wash_mask_extend_fraction",
+    "wash_shadow_kept_pixels",
+    "wash_shadow_max_drop",
+    "wash_rim_smooth_passes",
+    "lightness_before_mean",
+    "lightness_after_mean",
+)
+BATCH_STATE: dict[str, dict[str, Any]] = {}
+BATCH_LOCK = threading.Lock()
+
 app = FastAPI(title="Photo Pipeline Stage Service", version=VERSION)
+
+
+def _now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _atomic_json(path: Path, payload: Any) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def _batch_result_dir(zip_path: Path) -> Path:
+    return BATCH_OUT_DIR / zip_path.stem
+
+
+def _read_batch_status(stem: str) -> dict[str, Any] | None:
+    with BATCH_LOCK:
+        state = BATCH_STATE.get(stem)
+    if isinstance(state, dict):
+        return dict(state)
+    path = BATCH_OUT_DIR / stem / "status.json"
+    if not path.is_file():
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _batch_manifest(zf: zipfile.ZipFile) -> dict[str, Any]:
+    names = [
+        n for n in zf.namelist()
+        if n.lower().endswith("manifest.json") and "__MACOSX" not in n
+    ]
+    fallback: dict[str, Any] = {}
+    for name in sorted(names, key=lambda n: (n.count("/"), len(n))):
+        try:
+            data = json.loads(zf.read(name).decode("utf-8"))
+        except Exception:  # noqa: BLE001 - try the next manifest candidate
+            continue
+        if isinstance(data, dict) and isinstance(data.get("images"), list):
+            return data
+        if isinstance(data, dict) and not fallback:
+            fallback = data
+    return fallback
+
+
+def _stage_batch_image(image: np.ndarray, item_meta: dict[str, Any] | None) -> dict[str, Any]:
+    from stage import classify_closeup, closeup_guard_stage, wash_heal_stage
+
+    closeup = classify_closeup(image)
+    closeup_flag = bool(closeup.get("closeup"))
+    if closeup_flag:
+        result = closeup_guard_stage(
+            image,
+            reason=str(closeup.get("reason") or "close-up; kept the real background"),
+        )
+    else:
+        result = wash_heal_stage(image, glass=False, item_meta=item_meta)
+    return {
+        "result": result,
+        "closeup": closeup_flag,
+        "closeup_reason": str(closeup.get("reason") or ""),
+    }
+
+
+def _process_batch_zip(zip_path: Path) -> dict[str, Any]:
+    """Stage every image in an uploaded batch zip, honoring item metadata."""
+    stem = zip_path.stem
+    out_dir = BATCH_OUT_DIR / stem
+    staged_dir = out_dir / "staged"
+    status_path = out_dir / "status.json"
+    results_path = out_dir / "results.jsonl"
+    created = _now_iso()
+    status: dict[str, Any] = {
+        "name": zip_path.name,
+        "state": "running",
+        "createdAt": created,
+        "updatedAt": created,
+        "total": 0,
+        "done": 0,
+        "ok": 0,
+        "errors": 0,
+        "withMeta": 0,
+        "maxDim": BATCH_MAX_DIM,
+        "incoming": str(zip_path),
+        "outDir": str(out_dir),
+    }
+
+    def save_status(**updates: Any) -> None:
+        status.update(updates)
+        status["updatedAt"] = _now_iso()
+        _atomic_json(status_path, status)
+        with BATCH_LOCK:
+            BATCH_STATE[stem] = dict(status)
+
+    try:
+        zf = zipfile.ZipFile(zip_path)
+    except Exception as exc:  # noqa: BLE001 - not a zip / bad upload
+        save_status(state="skipped", error=f"not a zip: {exc}")
+        return status
+
+    with zf:
+        manifest = _batch_manifest(zf)
+        items_by_part: dict[str, dict[str, Any]] = {}
+        for entry in manifest.get("items") or []:
+            if isinstance(entry, dict) and entry.get("partNumber"):
+                item = entry.get("item")
+                if isinstance(item, dict) and item:
+                    items_by_part[str(entry["partNumber"]).upper()] = item
+        meta_by_part: dict[str, dict[str, Any]] = {}
+        for name in zf.namelist():
+            low = name.lower()
+            if "/item_meta/" in low and low.endswith(".json"):
+                part = Path(name).stem.upper()
+                try:
+                    record = json.loads(zf.read(name).decode("utf-8"))
+                except Exception:  # noqa: BLE001 - ignore malformed meta
+                    continue
+                if isinstance(record, dict):
+                    item = record.get("item")
+                    meta_by_part[part] = item if isinstance(item, dict) and item else record
+        entries: list[dict[str, Any]] = []
+        for image_row in manifest.get("images") or []:
+            if not isinstance(image_row, dict):
+                continue
+            entry = str(image_row.get("zipEntry") or image_row.get("name") or "")
+            if not entry:
+                continue
+            entries.append({
+                "name": str(image_row.get("name") or os.path.basename(entry)),
+                "entry": entry,
+                "part": str(image_row.get("partNumber") or ""),
+                "item": image_row.get("item") if isinstance(image_row.get("item"), dict) else None,
+            })
+        if not entries:
+            for name in zf.namelist():
+                if name.endswith("/") or "__MACOSX" in name:
+                    continue
+                if Path(name).suffix.lower() in (".jpg", ".jpeg", ".png", ".webp", ".bmp", ".tif", ".tiff"):
+                    entries.append({"name": os.path.basename(name), "entry": name, "part": "", "item": None})
+        if not entries:
+            save_status(state="skipped", reason="no manifest images or image files in zip")
+            return status
+        staged_dir.mkdir(parents=True, exist_ok=True)
+        status["total"] = len(entries)
+        save_status()
+        try:
+            results_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        from stage import _meta_has_hanger, _meta_is_text_product
+
+        with results_path.open("a", encoding="utf-8") as handle:
+            for index, entry in enumerate(entries, 1):
+                started = time.perf_counter()
+                part = entry["part"]
+                item_meta = (
+                    entry["item"]
+                    or (meta_by_part.get(part.upper()) if part else None)
+                    or (items_by_part.get(part.upper()) if part else None)
+                )
+                if not item_meta and not part:
+                    bits = Path(entry["name"]).stem.split("_")
+                    if len(bits) >= 3:
+                        part = bits[-1]
+                        item_meta = meta_by_part.get(part.upper()) or items_by_part.get(part.upper())
+                record: dict[str, Any] = {"name": entry["name"], "part": part, "ok": False}
+                try:
+                    raw = zf.read(entry["entry"])
+                    image = cv2.imdecode(np.frombuffer(raw, np.uint8), cv2.IMREAD_COLOR)
+                    if image is None:
+                        raise ValueError("cannot decode source image")
+                    longest = max(image.shape[:2])
+                    if BATCH_MAX_DIM > 0 and longest > BATCH_MAX_DIM:
+                        scale = BATCH_MAX_DIM / float(longest)
+                        image = cv2.resize(
+                            image,
+                            (max(1, int(round(image.shape[1] * scale))), max(1, int(round(image.shape[0] * scale)))),
+                            interpolation=cv2.INTER_AREA,
+                        )
+                    try:
+                        import cleanup as _cleanup
+
+                        _cleanup.SOFT_ALPHA = None
+                    except Exception:  # noqa: BLE001 - optional diagnostics state
+                        pass
+                    meta_arg = item_meta if isinstance(item_meta, dict) and item_meta else None
+                    out = _stage_batch_image(image, meta_arg)
+                    result = out["result"]
+                    cleaned = result["cleaned"]
+                    ok_enc, encoded = cv2.imencode(".png", cleaned)
+                    if not ok_enc:
+                        raise ValueError("could not encode result")
+                    out_name = Path(entry["name"]).stem + ".png"
+                    out_path = staged_dir / out_name
+                    out_path.write_bytes(encoded.tobytes())
+                    metrics = result.get("metrics") or {}
+                    rule = result.get("rule") or {}
+                    hard = result.get("hard_gate") or {}
+                    lasso = result.get("lasso_info") or {}
+                    params = result.get("params") or {}
+                    actual_mode = "closeup_guard" if out.get("closeup") else {
+                        "lightness": "light",
+                        "wash": "wash",
+                        "wash_heal": "wash_heal",
+                        "clean": "clean",
+                        "heal": "heal",
+                        "glass": "glass",
+                        "stage": "stage",
+                    }.get(str(lasso.get("mode") or params.get("mode") or ""), BATCH_MODE)
+                    record.update({
+                        "ok": True,
+                        "staged": str(out_path.relative_to(out_dir).as_posix()),
+                        "sha256": hashlib.sha256(encoded.tobytes()).hexdigest(),
+                        "mode": actual_mode,
+                        "closeup": bool(out.get("closeup")),
+                        "closeup_reason": out.get("closeup_reason") or "",
+                        "meta": bool(meta_arg),
+                        "meta_flags": {
+                            "text_product": bool(_meta_is_text_product(meta_arg)),
+                            "hanger_apparel": bool(_meta_has_hanger(meta_arg)),
+                        },
+                        "rule_verdict": rule.get("verdict", "pass" if rule.get("ok", True) else "fail"),
+                        "hard_gate_fail": bool(hard.get("fail")),
+                        "ms": round((time.perf_counter() - started) * 1000.0, 1),
+                        "metrics": {key: metrics.get(key) for key in BATCH_METRIC_KEYS if key in metrics},
+                    })
+                    status["ok"] += 1
+                    if meta_arg:
+                        status["withMeta"] += 1
+                except Exception as exc:  # noqa: BLE001 - keep the batch going
+                    record["error"] = f"{type(exc).__name__}: {exc}"
+                    status["errors"] += 1
+                finally:
+                    try:
+                        import cleanup as _cleanup
+
+                        _cleanup.SOFT_ALPHA = None
+                    except Exception:  # noqa: BLE001
+                        pass
+                handle.write(json.dumps(record, ensure_ascii=False) + "\n")
+                handle.flush()
+                status["done"] = index
+                save_status()
+                LOG.log(
+                    "batch",
+                    "item",
+                    level="error" if not record["ok"] else "info",
+                    name=entry["name"],
+                    part=part or None,
+                    ok=record["ok"],
+                    meta=bool(item_meta),
+                    ms=record.get("ms"),
+                    error=record.get("error"),
+                )
+        finished = _now_iso()
+        summary = {
+            "name": zip_path.name,
+            "state": "done",
+            "total": status["total"],
+            "ok": status["ok"],
+            "errors": status["errors"],
+            "withMeta": status["withMeta"],
+            "outDir": str(out_dir),
+            "results": str(results_path),
+            "finishedAt": finished,
+        }
+        _atomic_json(out_dir / "summary.json", summary)
+        save_status(state="done", finishedAt=finished, summary=str(out_dir / "summary.json"))
+        LOG.log("batch", "finished", name=zip_path.name, ok=status["ok"], errors=status["errors"], total=status["total"])
+        return status
+
+
+def _queue_batch(zip_path: Path) -> dict[str, Any]:
+    if not BATCH_AUTO:
+        return {"queued": False, "auto": False}
+    stem = zip_path.stem
+    with BATCH_LOCK:
+        current = BATCH_STATE.get(stem) or {}
+        if current.get("state") in ("queued", "running"):
+            return {"queued": False, "auto": True, "state": current.get("state")}
+        queued = {
+            "name": zip_path.name,
+            "state": "queued",
+            "queuedAt": _now_iso(),
+            "updatedAt": _now_iso(),
+            "total": 0,
+            "done": 0,
+            "ok": 0,
+            "errors": 0,
+            "withMeta": 0,
+            "maxDim": BATCH_MAX_DIM,
+            "outDir": str(_batch_result_dir(zip_path)),
+        }
+        BATCH_STATE[stem] = queued
+    _atomic_json(_batch_result_dir(zip_path) / "status.json", queued)
+
+    def run() -> None:
+        try:
+            result = _process_batch_zip(zip_path)
+        except Exception as exc:  # noqa: BLE001 - surface failure in status.json
+            result = {"name": zip_path.name, "state": "failed", "error": str(exc), "updatedAt": _now_iso()}
+            _atomic_json(_batch_result_dir(zip_path) / "status.json", result)
+            with BATCH_LOCK:
+                BATCH_STATE[stem] = dict(result)
+
+    threading.Thread(target=run, name=f"batch-{stem}", daemon=True).start()
+    return {"queued": True, "auto": True, "state": "queued"}
 
 
 def _require_token(header_token: str | None) -> bool:
     if not TOKEN:
         return True
     return (header_token or "").strip() == TOKEN
+
+
+def _hints_have_remove(hints: dict[str, Any] | None) -> bool:
+    if not isinstance(hints, dict):
+        return False
+    strokes = hints.get("strokes")
+    if isinstance(strokes, list):
+        for stroke in strokes:
+            if not isinstance(stroke, dict):
+                continue
+            kind = str(stroke.get("kind") or stroke.get("type") or "remove").lower()
+            if kind in ("remove", "erase") and stroke.get("points"):
+                return True
+    points = hints.get("points")
+    if isinstance(points, list) and points:
+        return True
+    return False
 
 
 def _run_stage(
@@ -98,7 +463,9 @@ def _run_stage(
     item_meta: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     from stage import (
+        classify_closeup,
         clean_stage,
+        closeup_guard_stage,
         glass_stage,
         heal_stage,
         lightness_stage,
@@ -108,6 +475,8 @@ def _run_stage(
     )
 
     requested = mode if mode in MODES else "wash_heal"
+    if requested == "closeup_guard":
+        return closeup_guard_stage(image, reason="requested closeup_guard")
     # A transparent item must never be cut out; heal keeps the real paper and
     # only repairs anomalies, and the wide glass band protects thin edges.
     if requested == "heal":
@@ -146,6 +515,9 @@ def health() -> dict[str, Any]:
         "ai": {"enabled": AI_ENABLED, "profile": AI_PROFILE},
         "logPath": str(LOG_PATH),
         "dailyIncoming": str(INCOMING_DIR),
+        "batchOut": str(BATCH_OUT_DIR),
+        "batchAuto": BATCH_AUTO,
+        "batchMaxDim": BATCH_MAX_DIM,
     }
 
 
@@ -235,7 +607,8 @@ async def daily_batch(
         client=client,
         path=str(target),
     )
-    return {"ok": True, "name": target_name, "bytes": size, "path": str(target)}
+    batch_stage = _queue_batch(target)
+    return {"ok": True, "name": target_name, "bytes": size, "path": str(target), "stage": batch_stage}
 
 
 @app.post("/daily-batch/raw")
@@ -297,7 +670,8 @@ async def daily_batch_raw(
         client=client,
         path=str(target),
     )
-    return {"ok": True, "name": target_name, "bytes": size, "path": str(target)}
+    batch_stage = _queue_batch(target)
+    return {"ok": True, "name": target_name, "bytes": size, "path": str(target), "stage": batch_stage}
 
 
 @app.get("/daily-batches")
@@ -306,11 +680,23 @@ def daily_batches() -> dict[str, Any]:
     items = []
     for path in sorted(INCOMING_DIR.glob("*.zip")):
         stat = path.stat()
-        items.append({
+        entry: dict[str, Any] = {
             "name": path.name,
             "bytes": stat.st_size,
             "mtime": stat.st_mtime,
-        })
+        }
+        stage = _read_batch_status(path.stem)
+        if stage:
+            entry["stage"] = {
+                "state": stage.get("state"),
+                "total": stage.get("total"),
+                "done": stage.get("done"),
+                "ok": stage.get("ok"),
+                "errors": stage.get("errors"),
+                "withMeta": stage.get("withMeta"),
+                "outDir": stage.get("outDir"),
+            }
+        items.append(entry)
     return {"ok": True, "folder": str(INCOMING_DIR), "items": items}
 
 
@@ -334,6 +720,7 @@ async def stage(
     description: str = Form(""),
     message: str = Form(""),
     hints: str = Form(""),
+    item_meta_json: str = Form("", alias="item_meta"),
     x_stage_token: str | None = Header(default=None, alias="X-Stage-Token"),
     x_pipeline_request: str | None = Header(default=None, alias="X-Pipeline-Request"),
 ):
@@ -399,6 +786,28 @@ async def stage(
     # before the wash-as-clean default treats it as a removal request.
     if transparent_mode and requested in ("wash_heal", "wash", "clean"):
         requested = "heal"
+    # Close-up guard parity with the in-process batch path: when the frame is a
+    # product close-up with no separable paper backdrop, keep the real
+    # background instead of keying/washing the product. An explicit remove
+    # stroke is still honoured in heal mode.
+    if (
+        requested in ("wash_heal", "wash", "heal", "clean")
+        and not transparent_mode
+        and not (requested == "heal" and _hints_have_remove(hint_data))
+    ):
+        try:
+            from stage import classify_closeup
+
+            closeup_info = classify_closeup(image)
+        except Exception:  # noqa: BLE001
+            closeup_info = {}
+        if closeup_info.get("closeup"):
+            requested = "closeup_guard"
+            hint_data.setdefault("_closeup_guard", {})
+            hint_data["_closeup_guard"] = {
+                "reason": closeup_info.get("reason") or "close-up; kept the real background",
+                "border_paper_fraction": closeup_info.get("border_paper_fraction"),
+            }
     ai = None
     protect_boxes = None
     if AI_ENABLED and requested in ("wash_heal", "wash", "glass", "clean"):
@@ -454,13 +863,24 @@ async def stage(
     ):
         requested = "clean"
 
-    item_meta = {
+    item_meta: dict[str, Any] = {
         "part": part or "",
         "title": title or "",
         "condition": condition or "",
         "description": description or "",
         "message": message or "",
     }
+    if item_meta_json:
+        try:
+            extra_meta = json.loads(item_meta_json)
+        except ValueError:
+            extra_meta = None
+        if isinstance(extra_meta, dict):
+            for key, value in extra_meta.items():
+                if value not in (None, "", [], {}):
+                    item_meta[key] = value
+        elif isinstance(extra_meta, str) and extra_meta.strip():
+            item_meta["item_meta_text"] = extra_meta.strip()
     try:
         import cleanup as _cleanup
 
@@ -497,23 +917,28 @@ async def stage(
         return JSONResponse({"error": "could not encode result"}, status_code=500)
     if requested == "glass":
         mode_name = "glass"
-    elif requested in ("wash_heal", "wash", "clean", "heal"):
+    elif requested in ("wash_heal", "wash", "clean", "heal", "closeup_guard"):
         mode_name = requested
     else:
         mode_name = "light"
     # Report the mode that actually ran (clean/wash/heal can fall back to the
     # lightness pass); keep the requested mode separately for traceability.
-    _actual = str((result.get("lasso_info") or {}).get("mode") or "").strip()
-    actual_mode = {
-        "lightness": "light",
-        "wash": "wash",
-        "wash_heal": "wash_heal",
-        "clean": "clean",
-        "heal": "heal",
-        "glass": "glass",
-        "stage": "stage",
-    }.get(_actual, mode_name)
-    mode_name = actual_mode
+    _params = result.get("params") or {}
+    _li = result.get("lasso_info") or {}
+    _actual = str(_li.get("mode") or "").strip()
+    if requested == "closeup_guard" or _params.get("closeup_guard") or _li.get("closeup_guard"):
+        mode_name = "closeup_guard"
+    else:
+        actual_mode = {
+            "lightness": "light",
+            "wash": "wash",
+            "wash_heal": "wash_heal",
+            "clean": "clean",
+            "heal": "heal",
+            "glass": "glass",
+            "stage": "stage",
+        }.get(_actual, mode_name)
+        mode_name = actual_mode
     metrics = result.get("metrics", {})
     trace = {
         "at": datetime.now(timezone.utc).isoformat(),

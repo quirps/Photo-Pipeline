@@ -209,6 +209,7 @@ META_QUEUE = PartMetaQueue(
 SESSIONS = SessionStore(SESSIONS_ROOT, max_sessions=MAX_SESSIONS)
 ITEM_INFO = ItemInfoStore(DATA_ROOT / "item_meta")
 PART_IMAGES = PartImageStore(DATA_ROOT / "part_images")
+QUEUE.item_info = ITEM_INFO
 BATCH_STAGE = BatchStageStore(DATA_ROOT / "batch_stage.json")
 BATCH_EXPORT_ROOT = DATA_ROOT / "batch_exports"
 CURATION = CurationStore(DATA_ROOT / "curation.json")

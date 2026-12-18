@@ -792,7 +792,7 @@ def render_to_dir(
 
 
 class StageQueue:
-    def __init__(self, store: BatchStore, cleanup_root: Path, workers: int = 1):
+    def __init__(self, store: BatchStore, cleanup_root: Path, workers: int = 1, item_info: Any = None):
         self.store = store
         self.cleanup_root = cleanup_root
         self.jobs: queue.Queue[dict[str, Any]] = queue.Queue()
@@ -800,8 +800,37 @@ class StageQueue:
         self.threads: list[threading.Thread] = []
         self.lock = threading.Lock()
         self.learning: Any = None
+        self.item_info = item_info
         self._sweeping: set[str] = set()
         self._sweeper: threading.Thread | None = None
+
+    def _item_meta_for(self, barcode: str, item: dict[str, Any] | None) -> dict[str, Any] | None:
+        if self.item_info is not None:
+            record = None
+            try:
+                record = self.item_info.get(barcode)
+            except Exception:  # noqa: BLE001 - metadata is best-effort
+                record = None
+            if isinstance(record, dict):
+                meta = record.get("item")
+                if isinstance(meta, dict) and meta:
+                    return meta
+                fields = {
+                    key: record.get(key)
+                    for key in ("title", "description", "condition", "specifications", "category", "brand")
+                    if record.get(key)
+                }
+                if fields:
+                    return fields
+        if isinstance(item, dict):
+            fields = {
+                key: item.get(key)
+                for key in ("title", "description", "condition", "specifications", "category", "brand")
+                if item.get(key)
+            }
+            if fields:
+                return fields
+        return None
 
     def start(self) -> None:
         with self.lock:
@@ -1032,6 +1061,7 @@ class StageQueue:
             original_source=Path(job["originalPath"])
             if job.get("originalPath")
             else None,
+            item_meta=self._item_meta_for(barcode, item),
         )
         self.store.update_frame(barcode, frame_id, stage=out["stage"])
         data = out.get("data") or {}

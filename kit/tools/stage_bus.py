@@ -86,6 +86,35 @@ def batch_stage_mode() -> str:
     return batch.STAGE_MODE
 
 
+def _item_meta_for(data_dir: Path, barcode: str, item: dict[str, Any] | None) -> dict[str, Any] | None:
+    try:
+        from iteminfo import ItemInfoStore
+
+        record = ItemInfoStore(data_dir / "item_meta").get(barcode)
+    except Exception:  # noqa: BLE001 - metadata is best-effort
+        record = None
+    if isinstance(record, dict):
+        meta = record.get("item")
+        if isinstance(meta, dict) and meta:
+            return meta
+        fields = {
+            key: record.get(key)
+            for key in ("title", "description", "condition", "specifications", "category", "brand")
+            if record.get(key)
+        }
+        if fields:
+            return fields
+    if isinstance(item, dict):
+        fields = {
+            key: item.get(key)
+            for key in ("title", "description", "condition", "specifications", "category", "brand")
+            if item.get(key)
+        }
+        if fields:
+            return fields
+    return None
+
+
 def cmd_export(args: argparse.Namespace) -> int:
     import batch
 
@@ -123,6 +152,7 @@ def cmd_export(args: argparse.Namespace) -> int:
             "fast": bool(stage.get("fast")),
             "sourceName": source_name,
             "sourcePath": str(source),
+            "itemMeta": _item_meta_for(data, barcode, item),
             "exportedAt": _now(),
         }
         if args.dry_run:
@@ -194,6 +224,7 @@ def cmd_worker(args: argparse.Namespace) -> int:
                 original_source=Path(job["originalPath"])
                 if job.get("originalPath")
                 else None,
+                item_meta=job.get("itemMeta") if isinstance(job.get("itemMeta"), dict) else None,
             )
         except Exception as exc:  # noqa: BLE001 - report and continue the batch
             print(f"FAILED {stage_id}: {exc}")
