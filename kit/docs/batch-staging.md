@@ -114,6 +114,13 @@ the same raw fallback (the app logs `stage FAILED ... -> RAW fallback`).
   the batch/output is missing, 409 while the batch is still queued/running. This
   is the return leg the capture app / work server pull after
   `stage.state == "done"`.
+- On-demand GCP backend: set `PIPELINE_BATCH_BACKEND=gcp` on the home service
+  (`PIPELINE_GCP_PROJECT/ZONE/VM`, defaults `swedemom` / `asia-east1-b` /
+  `photo-pipeline-l4`). On upload it starts the L4 VM, waits for health,
+  uploads the zip to the VM, mirrors stage progress into local status, pulls
+  `results.zip` back into local `batch-results/<stem>`, then stops the VM. The
+  VM stays off when idle, and `/daily-batches` + `/results.zip` keep serving
+  from the local copy after the VM is stopped.
 - Env: `PIPELINE_BATCH_MAX_DIM` (default `PIPELINE_FAST_STAGE_DIM` = 1600),
   `PIPELINE_BATCH_MODE` (default `wash_heal`).
 - `POST /stage` accepts an `item_meta` multipart form field (JSON) merged with

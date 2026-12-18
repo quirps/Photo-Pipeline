@@ -33,6 +33,7 @@ import hashlib
 import json
 import os
 import re
+import subprocess
 import sys
 import tempfile
 import threading
@@ -41,7 +42,8 @@ import traceback
 import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
+from urllib.parse import quote
 
 HERE = Path(__file__).resolve()
 KIT = HERE.parents[1]
@@ -112,6 +114,22 @@ BATCH_METRIC_KEYS = (
     "lightness_before_mean",
     "lightness_after_mean",
 )
+# Batch backend: "local" stages on this PC; "gcp" starts the L4 VM on demand
+# when a batch arrives, uploads/stages there, pulls results back here, and
+# stops the VM again (the VM is never left running idle).
+BATCH_BACKEND = os.environ.get("PIPELINE_BATCH_BACKEND", "local").strip().lower()
+GCP_PROJECT = os.environ.get("PIPELINE_GCP_PROJECT", "swedemom")
+GCP_ZONE = os.environ.get("PIPELINE_GCP_ZONE", "asia-east1-b")
+GCP_VM = os.environ.get("PIPELINE_GCP_VM", "photo-pipeline-l4")
+GCP_GCLOUD = os.environ.get(
+    "PIPELINE_GCLOUD", r"C:\Users\Joe\AppData\Local\Google\Cloud SDK\google-cloud-sdk\bin\gcloud.cmd"
+)
+GCP_SSH_BIN = os.environ.get("PIPELINE_SSH_BIN", r"C:\Windows\System32\OpenSSH\ssh.exe")
+GCP_SSH_KEY = os.environ.get("PIPELINE_GCP_SSH_KEY", r"C:\Users\Joe\.ssh\google_compute_engine")
+GCP_SSH_USER = os.environ.get("PIPELINE_GCP_SSH_USER", "joe")
+GCP_BOOT_TIMEOUT = int(os.environ.get("PIPELINE_GCP_BOOT_TIMEOUT", "600"))
+GCP_STAGE_TIMEOUT = int(os.environ.get("PIPELINE_GCP_STAGE_TIMEOUT", "1200"))
+GCP_LOCK = threading.Lock()
 BATCH_STATE: dict[str, dict[str, Any]] = {}
 BATCH_LOCK = threading.Lock()
 
@@ -405,13 +423,299 @@ def _process_batch_zip(zip_path: Path) -> dict[str, Any]:
         return status
 
 
+def _gcp_run(args: list[str], timeout: int = 120) -> tuple[int, str, str]:
+    gcloud = GCP_GCLOUD
+    if gcloud.lower().endswith((".cmd", ".bat")):
+        cmd = [os.environ.get("COMSPEC", r"C:\Windows\System32\cmd.exe"), "/c", gcloud, *args]
+    else:
+        cmd = [gcloud, *args]
+    kwargs: dict[str, Any] = {}
+    if os.name == "nt":
+        kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    try:
+        proc = subprocess.run(cmd, capture_output=True, timeout=timeout, **kwargs)
+    except subprocess.TimeoutExpired:
+        return 124, "", f"gcloud timeout after {timeout}s"
+    return (
+        proc.returncode,
+        proc.stdout.decode("utf-8", "replace"),
+        proc.stderr.decode("utf-8", "replace"),
+    )
+
+
+def _gcp_ssh(
+    ip: str, remote: str, timeout: int = 30, input_bytes: bytes | None = None
+) -> tuple[int, bytes, str]:
+    cmd = [
+        GCP_SSH_BIN,
+        "-i",
+        GCP_SSH_KEY,
+        "-o",
+        "BatchMode=yes",
+        "-o",
+        "StrictHostKeyChecking=accept-new",
+        "-o",
+        "ConnectTimeout=8",
+        "-o",
+        "ServerAliveInterval=10",
+        "-o",
+        "ServerAliveCountMax=3",
+        "-o",
+        "LogLevel=ERROR",
+        f"{GCP_SSH_USER}@{ip}",
+        remote,
+    ]
+    kwargs: dict[str, Any] = {}
+    if os.name == "nt":
+        kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    try:
+        proc = subprocess.run(cmd, input=input_bytes, capture_output=True, timeout=timeout, **kwargs)
+    except subprocess.TimeoutExpired:
+        return 124, b"", f"ssh timeout after {timeout}s"
+    return proc.returncode, proc.stdout, proc.stderr.decode("utf-8", "replace")
+
+
+def _gcp_vm_state() -> tuple[str, str]:
+    rc, out, err = _gcp_run(
+        [
+            "compute",
+            "instances",
+            "describe",
+            GCP_VM,
+            "--project",
+            GCP_PROJECT,
+            "--zone",
+            GCP_ZONE,
+            "--format=value(status,networkInterfaces[0].accessConfigs[0].natIP)",
+        ],
+        timeout=60,
+    )
+    if rc != 0:
+        raise RuntimeError(f"gcloud describe failed: {(err or out).strip()[:200]}")
+    parts = out.split()
+    status = parts[0] if parts else ""
+    ip = parts[1] if len(parts) > 1 else ""
+    return status, ip
+
+
+def _gcp_ensure_running(update: Callable[..., None]) -> str:
+    status, ip = _gcp_vm_state()
+    if status != "RUNNING":
+        last_err = ""
+        for attempt in range(1, 4):
+            update(state="starting_vm", detail=f"starting GCP L4 VM (attempt {attempt})")
+            LOG.log("batch", "gcp-vm-start", name=GCP_VM, zone=GCP_ZONE, attempt=attempt)
+            rc, out, err = _gcp_run(
+                [
+                    "compute",
+                    "instances",
+                    "start",
+                    GCP_VM,
+                    "--project",
+                    GCP_PROJECT,
+                    "--zone",
+                    GCP_ZONE,
+                    "--quiet",
+                ],
+                timeout=180,
+            )
+            if rc == 0:
+                break
+            last_err = (err or out).strip()[:300]
+            LOG.log("batch", "gcp-vm-start-failed", level="warning", attempt=attempt, error=last_err)
+            time.sleep(15)
+        else:
+            raise RuntimeError(f"could not start VM: {last_err}")
+        deadline = time.time() + 90
+        while time.time() < deadline:
+            status, ip = _gcp_vm_state()
+            if status == "RUNNING" and ip:
+                break
+            time.sleep(3)
+        else:
+            raise RuntimeError("VM did not reach RUNNING with an IP")
+    return ip
+
+
+def _gcp_wait_healthy(ip: str, update: Callable[..., None]) -> None:
+    deadline = time.time() + GCP_BOOT_TIMEOUT
+    last_note = 0.0
+    while time.time() < deadline:
+        rc, out, _err = _gcp_ssh(
+            ip,
+            "curl -fsS --max-time 3 http://127.0.0.1:8789/health >/dev/null && echo ok",
+            timeout=15,
+        )
+        if rc == 0 and b"ok" in out:
+            return
+        if time.time() - last_note >= 15:
+            update(state="starting_vm", detail="waiting for GCP stage service")
+            last_note = time.time()
+        time.sleep(4)
+    raise TimeoutError(f"GCP stage service not healthy within {GCP_BOOT_TIMEOUT}s")
+
+
+def _run_gcp_batch(
+    zip_path: Path, stem: str, state: dict[str, Any], update: Callable[..., None]
+) -> None:
+    with GCP_LOCK:
+        try:
+            ip = _gcp_ensure_running(update)
+            update(state="starting_vm", detail="waiting for GCP stage service", vmIp=ip)
+            _gcp_wait_healthy(ip, update)
+            update(state="uploading", detail="uploading batch to GCP")
+            remote_name = zip_path.name
+            safe_stem = re.sub(r"[^A-Za-z0-9._-]+", "_", stem)
+            remote_tmp = f"/tmp/pp-batch-{safe_stem}.zip"
+            rc, _out, err = _gcp_ssh(
+                ip, f"cat > {remote_tmp}", timeout=180, input_bytes=zip_path.read_bytes()
+            )
+            if rc != 0:
+                raise RuntimeError(f"upload to VM failed: {err[:200]}")
+            qname = quote(remote_name, safe="")
+            rc, out, err = _gcp_ssh(
+                ip,
+                f"curl -s --max-time 60 -X POST 'http://127.0.0.1:8789/daily-batch/raw?name={qname}' "
+                f"-H 'Content-Type: application/zip' --data-binary @{remote_tmp}; rm -f {remote_tmp}",
+                timeout=120,
+            )
+            text = out.decode("utf-8", "replace").strip()
+            try:
+                queued_resp = json.loads(text)
+            except Exception as exc:  # noqa: BLE001
+                raise RuntimeError(f"bad VM upload response: {text[:200]}") from exc
+            if not (isinstance(queued_resp, dict) and queued_resp.get("ok")):
+                raise RuntimeError(f"VM rejected batch: {text[:200]}")
+            LOG.log("batch", "gcp-uploaded", name=remote_name)
+            deadline = time.time() + GCP_STAGE_TIMEOUT
+            last_logged: Any = None
+            while time.time() < deadline:
+                rc, out, _err = _gcp_ssh(
+                    ip, "curl -s --max-time 5 http://127.0.0.1:8789/daily-batches", timeout=25
+                )
+                if rc != 0:
+                    time.sleep(3)
+                    continue
+                try:
+                    listing = json.loads(out.decode("utf-8", "replace"))
+                except Exception:  # noqa: BLE001
+                    time.sleep(3)
+                    continue
+                item = None
+                for candidate in listing.get("items") or []:
+                    if isinstance(candidate, dict) and candidate.get("name") == remote_name:
+                        item = candidate
+                stage = (item or {}).get("stage") or {}
+                st = str(stage.get("state") or "queued")
+                update(
+                    state="running" if st in ("queued", "running") else st,
+                    total=stage.get("total"),
+                    done=stage.get("done"),
+                    ok=stage.get("ok"),
+                    errors=stage.get("errors"),
+                    withMeta=stage.get("withMeta"),
+                    detail=st,
+                )
+                key = (st, stage.get("done"), stage.get("total"))
+                if key != last_logged:
+                    LOG.log(
+                        "batch",
+                        "gcp-item",
+                        name=remote_name,
+                        state=st,
+                        done=stage.get("done"),
+                        total=stage.get("total"),
+                        ok=stage.get("ok"),
+                        errors=stage.get("errors"),
+                    )
+                    last_logged = key
+                if st == "done":
+                    break
+                if st in ("failed", "skipped"):
+                    raise RuntimeError(f"remote batch {st}: {stage.get('error') or ''}")
+                time.sleep(3)
+            else:
+                raise TimeoutError(f"remote staging exceeded {GCP_STAGE_TIMEOUT}s")
+            rc, blob, err = _gcp_ssh(
+                ip,
+                f"curl -s --max-time 120 http://127.0.0.1:8789/daily-batches/{quote(safe_stem, safe='')}/results.zip",
+                timeout=180,
+            )
+            if rc != 0 or not blob.startswith(b"PK"):
+                raise RuntimeError(f"results.zip fetch failed: rc={rc} {err[:160]}")
+            out_dir = _batch_result_dir(zip_path)
+            staged_dir = out_dir / "staged"
+            staged_dir.mkdir(parents=True, exist_ok=True)
+            import io
+
+            with zipfile.ZipFile(io.BytesIO(blob)) as zf:
+                for member in zf.namelist():
+                    if member.endswith("/"):
+                        continue
+                    if member.startswith("staged/"):
+                        name = os.path.basename(member)
+                        if name:
+                            (staged_dir / name).write_bytes(zf.read(member))
+                    elif member in ("manifest.json", "results.jsonl", "summary.json", "status.json"):
+                        (out_dir / member).write_bytes(zf.read(member))
+            summary: dict[str, Any] = {}
+            try:
+                summary = json.loads((out_dir / "summary.json").read_text(encoding="utf-8"))
+            except Exception:  # noqa: BLE001
+                summary = {}
+            update(
+                state="done",
+                total=summary.get("total", state.get("total")),
+                done=summary.get("total", state.get("done")),
+                ok=summary.get("ok", state.get("ok")),
+                errors=summary.get("errors", 0),
+                withMeta=summary.get("withMeta", state.get("withMeta")),
+                finishedAt=summary.get("finishedAt") or _now_iso(),
+                outDir=str(out_dir),
+                results=str(out_dir / "results.jsonl"),
+                summary=str(out_dir / "summary.json"),
+                backend="gcp",
+                detail="done",
+            )
+            _gcp_ssh(
+                ip,
+                f"sudo rm -rf /opt/pp-data/batch-results/{safe_stem} "
+                f"/opt/pp-data/daily-incoming/{remote_name} 2>/dev/null || true",
+                timeout=30,
+            )
+            LOG.log("batch", "gcp-results-pulled", name=remote_name, bytes=len(blob))
+        except Exception as exc:  # noqa: BLE001
+            update(state="failed", error=f"{type(exc).__name__}: {exc}"[:400])
+            LOG.log("batch", "gcp-failed", level="error", name=zip_path.name, error=str(exc)[:300])
+        finally:
+            try:
+                LOG.log("batch", "gcp-vm-stop", name=GCP_VM)
+                _gcp_run(
+                    [
+                        "compute",
+                        "instances",
+                        "stop",
+                        GCP_VM,
+                        "--project",
+                        GCP_PROJECT,
+                        "--zone",
+                        GCP_ZONE,
+                        "--quiet",
+                    ],
+                    timeout=180,
+                )
+                update(detail="gcp vm stopped")
+            except Exception as exc:  # noqa: BLE001
+                LOG.log("batch", "gcp-vm-stop-failed", level="warning", error=str(exc)[:200])
+
+
 def _queue_batch(zip_path: Path) -> dict[str, Any]:
     if not BATCH_AUTO:
         return {"queued": False, "auto": False}
     stem = zip_path.stem
     with BATCH_LOCK:
         current = BATCH_STATE.get(stem) or {}
-        if current.get("state") in ("queued", "running"):
+        if current.get("state") not in (None, "", "done", "failed", "skipped"):
             return {"queued": False, "auto": True, "state": current.get("state")}
         queued = {
             "name": zip_path.name,
@@ -425,11 +729,22 @@ def _queue_batch(zip_path: Path) -> dict[str, Any]:
             "withMeta": 0,
             "maxDim": BATCH_MAX_DIM,
             "outDir": str(_batch_result_dir(zip_path)),
+            "backend": BATCH_BACKEND,
         }
         BATCH_STATE[stem] = queued
     _atomic_json(_batch_result_dir(zip_path) / "status.json", queued)
 
+    def update(**updates: Any) -> None:
+        queued.update(updates)
+        queued["updatedAt"] = _now_iso()
+        _atomic_json(_batch_result_dir(zip_path) / "status.json", queued)
+        with BATCH_LOCK:
+            BATCH_STATE[stem] = dict(queued)
+
     def run() -> None:
+        if BATCH_BACKEND == "gcp":
+            _run_gcp_batch(zip_path, stem, queued, update)
+            return
         try:
             result = _process_batch_zip(zip_path)
         except Exception as exc:  # noqa: BLE001 - surface failure in status.json
@@ -439,7 +754,7 @@ def _queue_batch(zip_path: Path) -> dict[str, Any]:
                 BATCH_STATE[stem] = dict(result)
 
     threading.Thread(target=run, name=f"batch-{stem}", daemon=True).start()
-    return {"queued": True, "auto": True, "state": "queued"}
+    return {"queued": True, "auto": True, "state": "queued", "backend": BATCH_BACKEND}
 
 
 def _require_token(header_token: str | None) -> bool:
@@ -531,6 +846,7 @@ def health() -> dict[str, Any]:
         "batchOut": str(BATCH_OUT_DIR),
         "batchAuto": BATCH_AUTO,
         "batchMaxDim": BATCH_MAX_DIM,
+        "batchBackend": BATCH_BACKEND,
     }
 
 

@@ -270,3 +270,42 @@ def test_daily_batch_results_zip_returns_staged_pngs(tmp_path, monkeypatch):
         client.get("/daily-batches/pending/results.zip", headers={"X-Stage-Token": "t"}).status_code
         == 409
     )
+
+
+def test_daily_batch_raw_dispatches_to_gcp_backend(tmp_path, monkeypatch):
+    import threading
+
+    from fastapi.testclient import TestClient
+
+    zip_path = _batch_zip(tmp_path / "gcp-smoke.zip")
+    incoming = tmp_path / "incoming"
+    mod = tmp_path / "out"
+    monkeypatch.setattr(svc, "INCOMING_DIR", incoming)
+    monkeypatch.setattr(svc, "BATCH_OUT_DIR", mod)
+    monkeypatch.setattr(svc, "BATCH_AUTO", True)
+    monkeypatch.setattr(svc, "BATCH_BACKEND", "gcp")
+    monkeypatch.setattr(svc, "TOKEN", "")
+    monkeypatch.setattr(svc, "BATCH_STATE", {})
+    called: list = []
+    done_event = threading.Event()
+
+    def fake_gcp(zip_file, stem, state, update):
+        called.append((zip_file.name, stem, state.get("state")))
+        update(state="done", ok=3, total=3, errors=0, withMeta=2)
+        done_event.set()
+
+    monkeypatch.setattr(svc, "_run_gcp_batch", fake_gcp)
+    client = TestClient(svc.app)
+    r = client.post(
+        "/daily-batch/raw?name=gcp-smoke.zip",
+        content=zip_path.read_bytes(),
+        headers={"Content-Type": "application/zip"},
+    )
+    assert r.status_code == 200
+    assert r.json()["stage"]["backend"] == "gcp"
+    assert done_event.wait(5.0)
+    assert called and called[0][0] == "gcp-smoke.zip"
+    listing = client.get("/daily-batches").json()
+    entry = next(item for item in listing["items"] if item["name"] == "gcp-smoke.zip")
+    assert entry["stage"]["state"] == "done"
+    assert entry.get("resultsUrl") == "/daily-batches/gcp-smoke/results.zip"
