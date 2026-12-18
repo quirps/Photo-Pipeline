@@ -3362,7 +3362,109 @@ def _batch_resolve_image_file(session_id: str, image: dict[str, Any]) -> Path | 
     return None
 
 
-def _batch_package_zip(session: str = "") -> tuple[Path, dict[str, Any]]:
+def _batch_returned_state(day: str, part: str, image: dict[str, Any]) -> tuple[bool, str]:
+    """Whether this batch image's staged result has landed on this server."""
+    kind = str(image.get("kind") or "")
+    if kind == "frame_raw":
+        fid = str(image.get("frameId") or image.get("slot") or "")
+        item = STORE.get(part) if part else None
+        if not isinstance(item, dict):
+            return False, "item_missing"
+        frame = None
+        for candidate in item.get("frames") or []:
+            if str(candidate.get("frameId")) == fid:
+                frame = candidate
+                break
+        if frame is None:
+            return False, "frame_missing"
+        stage = frame.get("stage") or {}
+        status = str(stage.get("status") or "")
+        if status != "done":
+            return False, f"stage_{status or 'missing'}"
+        sid = str(stage.get("id") or "")
+        if sid and not (CLEANUP_ROOT / sid / "cleaned.png").is_file():
+            return False, "staged_artifacts_missing"
+        return True, ""
+    if kind == "frame_cleaned":
+        return True, ""
+    if kind in ("card", "tracked"):
+        image_hash = str(image.get("hash") or "")
+        if not image_hash:
+            return False, "image_hash_missing"
+        return (True, "") if PART_IMAGES.staged_file(day, part, image_hash) else (False, "not_staged")
+    return False, f"unsupported_source_{kind or 'unknown'}"
+
+
+def _batch_failed_report() -> dict[str, Any]:
+    """List today's batch images whose staged results never made it here."""
+    overview = _batch_overview("")
+    day = str(overview.get("day") or datetime.now().astimezone().date().isoformat())
+    session_id = str(overview.get("sessionId") or "")
+    included = [entry for entry in overview["items"] if not entry.get("excluded")]
+    failed: list[dict[str, Any]] = []
+    total = 0
+    returned = 0
+    seen: set[tuple[str, str]] = set()
+    for entry in included:
+        part = str(entry.get("partNumber") or "").strip()
+        if not part:
+            continue
+        for image in entry.get("images") or []:
+            path = _batch_resolve_image_file(session_id, image)
+            if path is None or not path.is_file():
+                continue
+            sha1, sha256 = _batch_file_hashes(path)
+            if not sha256 or (part, sha256) in seen:
+                continue
+            seen.add((part, sha256))
+            total += 1
+            ok, reason = _batch_returned_state(day, part, image)
+            if ok:
+                returned += 1
+                continue
+            kind = str(image.get("kind") or "")
+            failed.append(
+                {
+                    "name": f"{day}_{total:04d}_{safe_part(part)}{path.suffix.lower()}",
+                    "partNumber": part,
+                    "slot": image.get("slot") if image.get("slot") is not None else image.get("frameId"),
+                    "frameId": image.get("frameId"),
+                    "source": kind,
+                    "origin": image.get("origin") or kind,
+                    "originalName": path.name,
+                    "hash": image.get("hash") or "",
+                    "sha1": sha1,
+                    "sha256": sha256,
+                    "bytes": path.stat().st_size,
+                    "reason": reason,
+                }
+            )
+    recent: list[dict[str, Any]] = []
+    if BATCH_RESULT_ROOT.is_dir():
+        for entry_dir in sorted(BATCH_RESULT_ROOT.iterdir(), key=lambda p: p.name):
+            sp = entry_dir / "summary.json"
+            if not sp.is_file():
+                continue
+            try:
+                summary = json.loads(sp.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            if not isinstance(summary, dict):
+                continue
+            for key in ("skippedDetail", "errorDetail"):
+                for item in summary.get(key) or []:
+                    if isinstance(item, dict):
+                        recent.append({**item, "batch": summary.get("name") or entry_dir.name})
+    return {
+        "day": day,
+        "generatedAt": datetime.now(timezone.utc).isoformat(),
+        "counts": {"total": total, "returned": returned, "failed": len(failed)},
+        "failed": failed,
+        "recentIngestFailures": recent[-100:],
+    }
+
+
+def _batch_package_zip(session: str = "", failed_only: bool = False) -> tuple[Path, dict[str, Any]]:
     overview = _batch_overview(session)
     included = [entry for entry in overview["items"] if not entry.get("excluded")]
     if not included:
@@ -3372,7 +3474,8 @@ def _batch_package_zip(session: str = "") -> tuple[Path, dict[str, Any]]:
     created = datetime.now(timezone.utc).isoformat()
     BATCH_EXPORT_ROOT.mkdir(parents=True, exist_ok=True)
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-    zip_path = BATCH_EXPORT_ROOT / f"batch-{day}-{stamp}.zip"
+    prefix = "batch-retry" if failed_only else "batch"
+    zip_path = BATCH_EXPORT_ROOT / f"{prefix}-{day}-{stamp}.zip"
     tmp = zip_path.with_name(zip_path.name + ".part")
     manifest_images: list[dict[str, Any]] = []
     manifest_items: list[dict[str, Any]] = []
@@ -3400,6 +3503,10 @@ def _batch_package_zip(session: str = "") -> tuple[Path, dict[str, Any]]:
                 continue
             if any(existing.get("sha256") == sha256 for existing in manifest_images if existing.get("partNumber") == part):
                 continue
+            if failed_only:
+                returned, _reason = _batch_returned_state(day, part, image)
+                if returned:
+                    continue
             seq += 1
             suffix = path.suffix.lower()
             if suffix not in (".jpg", ".jpeg", ".png", ".webp"):
@@ -3453,6 +3560,10 @@ def _batch_package_zip(session: str = "") -> tuple[Path, dict[str, Any]]:
                 "frameCount": entry.get("frameCount", 0),
             }
         )
+    if failed_only and not manifest_images:
+        raise ValueError("no failed images to retry")
+    if failed_only:
+        manifest_items = [item for item in manifest_items if item.get("imageCount")]
     manifest = {
         "schemaVersion": 1,
         "kind": "photo-pipeline-batch",
@@ -3682,6 +3793,30 @@ async def batch_results_ingest(
                 if member not in names:
                     errors.append({**ref, "error": "staged png missing from results zip"})
                     continue
+                source_kind = str(row.get("source") or row.get("origin") or "")
+                if source_kind in ("card", "tracked"):
+                    image_hash = str(row.get("hash") or Path(original_name).stem)
+                    batch_day = str(
+                        manifest.get("batchDate")
+                        or datetime.now().astimezone().date().isoformat()
+                    )
+                    try:
+                        PART_IMAGES.mark_staged(
+                            batch_day,
+                            part,
+                            image_hash,
+                            zf.read(member),
+                            meta={
+                                "name": img_name,
+                                "mode": rec.get("mode"),
+                                "batch": stem,
+                                "verdict": str(rec.get("rule_verdict") or "pass"),
+                            },
+                        )
+                        applied.append({**ref, "source": source_kind, "hash": image_hash})
+                    except Exception as exc:  # noqa: BLE001
+                        errors.append({**ref, "error": f"{type(exc).__name__}: {exc}"[:200]})
+                    continue
                 item = STORE.get(part) if part else None
                 frame = None
                 if isinstance(item, dict):
@@ -3764,6 +3899,8 @@ async def batch_results_ingest(
         "skipped": len(skipped),
         "errors": len(errors),
         "items": applied,
+        "skippedDetail": skipped[:200],
+        "errorDetail": errors[:200],
     }
     out_dir = BATCH_RESULT_ROOT / stem
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -3818,6 +3955,42 @@ def batch_results_get(name: str):
         path,
         media_type="application/zip",
         filename=f"{stem}-results.zip",
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@app.get("/api/batch/returns/failed")
+def batch_returns_failed():
+    """Extract failed/unreturned batch images so the other machine can process them.
+
+    Lists every included image of the current batch whose staged result has not
+    landed on this server (frame not done, card not staged, frame missing), plus
+    recent ingest rejections. ``failed.zip`` repackages just those images.
+    """
+    return {"ok": True, **_batch_failed_report()}
+
+
+@app.get("/api/batch/returns/failed.zip")
+def batch_returns_failed_zip():
+    try:
+        path, manifest = _batch_package_zip("", failed_only=True)
+    except ValueError as exc:
+        return JSONResponse({"ok": False, "error": str(exc)}, status_code=404)
+    except Exception as exc:  # noqa: BLE001
+        return JSONResponse(
+            {"ok": False, "error": f"retry package failed: {exc}"}, status_code=500
+        )
+    _trace(
+        {
+            "event": "batch-retry-package",
+            "file": path.name,
+            "images": manifest.get("imageCount"),
+        }
+    )
+    return FileResponse(
+        path,
+        media_type="application/zip",
+        filename=path.name,
         headers={"Cache-Control": "no-store"},
     )
 

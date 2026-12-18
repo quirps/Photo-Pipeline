@@ -95,3 +95,93 @@ def test_batch_results_ingest_attaches_to_frame(
     )
     got = client.get("/api/batch/results/batch-staging-2026-12-18")
     assert got.status_code == 200 and got.content == blob
+
+
+def test_batch_results_ingest_card_and_failed_returns_heal(
+    appmod, client, make_barcode, monkeypatch
+):
+    import datetime as _dt
+
+    part = make_barcode("BC")
+    day = _dt.datetime.now().astimezone().date().isoformat()
+    raw = appmod.STORAGE / f"20261218T010101{part[-4:]}.jpg"
+    raw.write_bytes(_jpg_bytes(2))
+    h = "a" * 64
+    appmod.PART_IMAGES.record(day, part, h, raw, source="session")
+    card_name = f"{day}_0001_{part}.jpg"
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr(
+            "manifest.json",
+            json.dumps(
+                {
+                    "batchDate": day,
+                    "images": [
+                        {
+                            "name": card_name,
+                            "partNumber": part,
+                            "slot": 1,
+                            "source": "card",
+                            "originalName": h + ".jpg",
+                            "hash": h,
+                        }
+                    ],
+                    "items": [],
+                }
+            ),
+        )
+        zf.writestr(
+            "results.jsonl",
+            json.dumps(
+                {
+                    "name": card_name,
+                    "ok": True,
+                    "mode": "wash_heal",
+                    "rule_verdict": "pass",
+                    "metrics": {},
+                }
+            )
+            + "\n",
+        )
+        zf.writestr("staged/" + Path(card_name).stem + ".png", _png_bytes())
+    monkeypatch.setattr(appmod, "TOKEN", "secret")
+    r = client.post(
+        "/api/batch/results?name=batch-staging-test-cards.zip",
+        content=buf.getvalue(),
+        headers={"Content-Type": "application/zip", "X-Stage-Token": "secret"},
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["applied"] == 1
+    staged = appmod.PART_IMAGES.staged_file(day, part, h)
+    assert staged is not None and staged.is_file()
+
+    frame_part = make_barcode("BF")
+    frame_raw = appmod.STORAGE / f"20261218T020202{frame_part[-4:]}.jpg"
+    frame_raw.write_bytes(_jpg_bytes(3))
+    frame = appmod.STORE.add_frame(
+        frame_part, {"name": frame_raw.name, "path": str(frame_raw), "verdict": "pending"}
+    )
+    fid = frame["frameId"]
+    failed = client.get("/api/batch/returns/failed").json()
+    hit = [f for f in failed["failed"] if f["partNumber"] == frame_part]
+    assert hit and hit[0]["reason"].startswith("stage_")
+
+    z = client.get("/api/batch/returns/failed.zip")
+    assert z.status_code == 200
+    with zipfile.ZipFile(io.BytesIO(z.content)) as zf:
+        manifest = json.loads(
+            zf.read([n for n in zf.namelist() if n.endswith("manifest.json")][0])
+        )
+        rows = [i for i in manifest["images"] if i["partNumber"] == frame_part]
+        assert rows and rows[0]["slot"] == fid
+
+    row = rows[0]
+    fix = _results_zip(frame_part, fid, frame_raw.name, row["name"])
+    r2 = client.post(
+        "/api/batch/results?name=batch-retry-test.zip",
+        content=fix,
+        headers={"Content-Type": "application/zip", "X-Stage-Token": "secret"},
+    )
+    assert r2.status_code == 200 and r2.json()["applied"] == 1, r2.text
+    failed2 = client.get("/api/batch/returns/failed").json()
+    assert not [f for f in failed2["failed"] if f["partNumber"] == frame_part]

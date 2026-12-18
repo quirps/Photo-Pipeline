@@ -50,6 +50,7 @@ class SettingsActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(buildUi())
+        BatchReturn.resumePending(applicationContext)
     }
 
     override fun onDestroy() {

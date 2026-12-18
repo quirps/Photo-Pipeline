@@ -130,6 +130,17 @@ the same raw fallback (the app logs `stage FAILED ... -> RAW fallback`).
   the frame `done`, and stores the zip under `data/batch-results/<stem>/`.
   `GET /api/batch/results` lists them; `GET /api/batch/results/{stem}` returns
   the zip.
+- Heal failed returns: `GET /api/batch/returns/failed` lists every included
+  image of the current batch whose staged result has not landed on the work
+  server (frame not done, card not staged, frame missing) plus recent ingest
+  rejections and `counts {total, returned, failed}`. `GET
+  /api/batch/returns/failed.zip` repackages just those images (same manifest
+  schema) so they can be sent back to home for reprocessing. Card/tracked
+  images are now accepted by `/api/batch/results` too: the staged PNG is stored
+  through `PartImageStore.mark_staged` (`staged_<hash>.png`). The capture app
+  (0.5.6) persists the pending return job in SharedPreferences, resumes it on
+  launch, and on launch with nothing pending re-posts the latest finished home
+  results when `/api/batch/returns/failed` reports unreturned images.
 - Env: `PIPELINE_BATCH_MAX_DIM` (default `PIPELINE_FAST_STAGE_DIM` = 1600),
   `PIPELINE_BATCH_MODE` (default `wash_heal`).
 - `POST /stage` accepts an `item_meta` multipart form field (JSON) merged with

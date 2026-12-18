@@ -194,6 +194,7 @@ class MainActivity : Activity() {
         queue = UploadQueue(this, queueListener)
         controller = CaptureController(this, textureView, cameraListener)
         queue.resume()
+        BatchReturn.resumePending(applicationContext)
 
         if (hasCameraPermission()) {
             startCamera()

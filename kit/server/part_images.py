@@ -136,3 +136,75 @@ class PartImageStore:
             return None
         path = self.files / name
         return path if path.is_file() else None
+
+    def mark_staged(
+        self,
+        day: str,
+        part: str,
+        image_hash: str,
+        png_bytes: bytes,
+        meta: dict[str, Any] | None = None,
+    ) -> Path:
+        """Store a staged PNG returned from the home/GCP batch pipeline."""
+        image_hash = str(image_hash or "").strip()
+        if not image_hash:
+            raise ValueError("image hash required")
+        parts = Path(image_hash).name
+        if not parts:
+            raise ValueError("image hash required")
+        target = self.files / f"staged_{parts}.png"
+        tmp = target.with_suffix(".png.tmp")
+        tmp.write_bytes(png_bytes)
+        os.replace(tmp, target)
+        with self.lock:
+            data = self._read()
+            day_bucket = data["days"].setdefault(str(day), {})
+            part_key = str(part or "").strip().upper()
+            entry = day_bucket.get(part_key)
+            if not isinstance(entry, dict):
+                entry = {"partNumber": part, "images": []}
+                day_bucket[part_key] = entry
+            images = entry.setdefault("images", [])
+            found = None
+            for existing in images:
+                if str(existing.get("hash") or "") == parts:
+                    found = existing
+                    break
+            if found is None:
+                found = {"hash": parts, "file": parts + ".jpg", "source": "batch"}
+                images.append(found)
+            found["stagedFile"] = target.name
+            found["stagedAt"] = datetime.now().astimezone().isoformat(timespec="seconds")
+            if meta:
+                found["stagedMeta"] = meta
+            self._write(data)
+        return target
+
+    def staged_file(self, day: str, part: str, image_hash: str) -> Path | None:
+        image_hash = str(image_hash or "").strip()
+        if not image_hash:
+            return None
+        key = str(part or "").strip().upper()
+        with self.lock:
+            data = self._read()
+        days = data.get("days") or {}
+        ordered_days = [day] + [d for d in days if d != day]
+        for d in ordered_days:
+            bucket = days.get(d) or {}
+            entry = bucket.get(key)
+            if not isinstance(entry, dict):
+                for candidate, value in bucket.items():
+                    if str(candidate).upper() == key and isinstance(value, dict):
+                        entry = value
+                        break
+            if not isinstance(entry, dict):
+                continue
+            for existing in entry.get("images") or []:
+                if (
+                    str(existing.get("hash") or "") == image_hash
+                    and existing.get("stagedFile")
+                ):
+                    path = self.files / str(existing["stagedFile"])
+                    if path.is_file():
+                        return path
+        return None
