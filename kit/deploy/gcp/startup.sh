@@ -31,6 +31,16 @@ if ! command -v docker >/dev/null 2>&1 || ! command -v git >/dev/null 2>&1 || ! 
   apt-get install -y --no-install-recommends ca-certificates curl git gnupg docker.io
 fi
 
+if ! command -v nvidia-smi >/dev/null 2>&1; then
+  say "installing NVIDIA driver"
+  apt-get update
+  apt-get install -y --no-install-recommends nvidia-driver-580-server \
+    || apt-get install -y --no-install-recommends nvidia-driver-580 || true
+  modprobe nvidia || true
+  modprobe nvidia_uvm || true
+  udevadm settle || true
+fi
+
 if ! command -v nvidia-ctk >/dev/null 2>&1; then
   say "installing nvidia-container-toolkit"
   curl -fsSL https://nvidia.github.io/libnvidia-container/gpgkey \
