@@ -121,7 +121,7 @@ BATCH_BACKEND = os.environ.get("PIPELINE_BATCH_BACKEND", "local").strip().lower(
 GCP_PROJECT = os.environ.get("PIPELINE_GCP_PROJECT", "swedemom")
 GCP_ZONE = os.environ.get("PIPELINE_GCP_ZONE", "asia-east1-b")
 GCP_VM = os.environ.get("PIPELINE_GCP_VM", "photo-pipeline-l4")
-GCP_SNAPSHOT = os.environ.get("PIPELINE_GCP_SNAPSHOT", "photo-pipeline-l4-boot")
+GCP_SNAPSHOT = os.environ.get("PIPELINE_GCP_SNAPSHOT", "photo-pipeline-l4-lean")
 GCP_MACHINE_TYPE = os.environ.get("PIPELINE_GCP_MACHINE_TYPE", "g2-standard-4")
 GCP_ACCELERATOR = os.environ.get("PIPELINE_GCP_ACCELERATOR", "type=nvidia-l4,count=1")
 GCP_REPO_URL = os.environ.get("PIPELINE_GCP_REPO_URL", "https://github.com/quirps/Photo-Pipeline.git")
@@ -815,25 +815,24 @@ def _run_gcp_batch(
             LOG.log("batch", "gcp-failed", level="error", name=zip_path.name, error=str(exc)[:300])
         finally:
             try:
-                LOG.log("batch", "gcp-vm-delete", name=GCP_VM)
+                LOG.log("batch", "gcp-vm-stop", name=GCP_VM)
                 rc, _out, err = _gcp_run(
                     [
                         "compute",
                         "instances",
-                        "delete",
+                        "stop",
                         GCP_VM,
                         "--project",
                         GCP_PROJECT,
                         "--zone",
                         GCP_ZONE,
-                        "--delete-disks=boot",
                         "--quiet",
                     ],
                     timeout=180,
                 )
-                update(detail="gcp vm deleted (snapshot kept)" if rc == 0 else f"gcp vm delete rc={rc}")
+                update(detail="gcp vm stopped (lean disk kept)" if rc == 0 else f"gcp vm stop rc={rc}")
             except Exception as exc:  # noqa: BLE001
-                LOG.log("batch", "gcp-vm-delete-failed", level="warning", error=str(exc)[:200])
+                LOG.log("batch", "gcp-vm-stop-failed", level="warning", error=str(exc)[:200])
 
 
 def _queue_batch(zip_path: Path) -> dict[str, Any]:
