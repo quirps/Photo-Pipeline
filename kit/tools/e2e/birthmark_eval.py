@@ -221,12 +221,361 @@ def _augment_title_mask(
     return out
 
 
-def _analyze(orig: np.ndarray, result: np.ndarray, mask: np.ndarray) -> dict:
+def _synthetic_shadow_allowance(
+    height: int,
+    width: int,
+    mask: np.ndarray,
+    depth_pct: float = 12.0,
+) -> np.ndarray:
+    """Region where the stage is allowed to draw an intentional synthetic shadow:
+    below the product bottom contour, within a bounded depth and horizontal span."""
+    short = float(min(height, width))
+    allow = np.zeros((height, width), bool)
+    if mask is None or not mask.any():
+        return allow
+    mb = mask > 0
+    cols = mb.any(axis=0)
+    if not cols.any():
+        return allow
+    xs = np.where(cols)[0].astype(np.float32)
+    bottoms = (height - 1) - np.argmax(mb[::-1, :], axis=0)
+    curve = np.interp(
+        np.arange(width, dtype=np.float32),
+        xs,
+        bottoms[cols].astype(np.float32),
+    ).astype(np.float32)
+    yy = np.arange(height, dtype=np.float32)[:, None]
+    xx = np.arange(width, dtype=np.float32)[None, :]
+    depth = max(4.0, short * depth_pct / 100.0)
+    return (
+        (yy > (curve[None, :] - 0.004 * short))
+        & (yy <= (curve[None, :] + depth))
+        & (xx >= (xs.min() - short * 0.05))
+        & (xx <= (xs.max() + short * 0.05))
+    )
+
+
+def _absolute_shadow_residual(
+    result: np.ndarray,
+    mask: np.ndarray,
+    shadow_mode: str = "",
+    shadow_allowance: np.ndarray | None = None,
+) -> dict:
+    """P3 metric: absolute shadow left on the output paper, independent of original.
+
+    Fits a clean paper field to the result background while down-weighting dark
+    outliers (retained/synthetic shadows). Detects smooth neutral dark residual
+    blobs. Synthetic mode gets an allowance for the expected shadow band below
+    the product bottom contour; all other shadow on paper counts.
+    """
+    height, width = result.shape[:2]
+    short = float(min(height, width))
+    frame = float(height * width)
+    out = {
+        "abs_shadow_score": 0.0,
+        "abs_shadow_area_pct": 0.0,
+        "abs_shadow_count": 0,
+        "abs_shadow_blobs": [],
+        "abs_shadow_threshold": 0.0,
+    }
+    if mask is None:
+        return out
+    margin = max(3, int(round(short * 0.008)))
+    dilated = cv2.dilate(mask, _ellipse(margin)) if mask.any() else np.zeros_like(mask)
+    bg = dilated == 0
+    border = max(2, int(short * 0.01))
+    bg[:border, :] = False
+    bg[-border:, :] = False
+    bg[:, :border] = False
+    bg[:, -border:] = False
+    if int(bg.sum()) < int(frame * 0.02):
+        return out
+    hsv = cv2.cvtColor(result, cv2.COLOR_BGR2HSV)
+    sat = hsv[..., 1]
+    gray = cv2.cvtColor(result, cv2.COLOR_BGR2GRAY).astype(np.float32)
+    gx = cv2.Sobel(gray, cv2.CV_32F, 1, 0, ksize=3)
+    gy = cv2.Sobel(gray, cv2.CV_32F, 0, 1, ksize=3)
+    grad = cv2.magnitude(gx, gy)
+    lab = cv2.cvtColor(result, cv2.COLOR_BGR2LAB).astype(np.float32)
+    L = lab[..., 0]
+    fit = bg & (sat < 55) & (grad < 35)
+    if int(fit.sum()) < int(frame * 0.03):
+        fit = bg
+    field = _quadratic_field(L, fit, (height, width))
+    for _ in range(4):
+        resid = L - field
+        vals = resid[fit]
+        if not vals.size:
+            break
+        mad = 1.4826 * float(np.median(np.abs(vals - np.median(vals)))) + 1e-3
+        cut = max(2.5, 2.0 * mad)
+        newfit = fit & (resid > -cut) & (resid < max(10.0, 4.0 * mad + 6.0))
+        if int(newfit.sum()) < max(100, int(frame * 0.02)):
+            break
+        fit = newfit
+        field = _quadratic_field(L, fit, (height, width))
+    resid = L - field
+    vals = resid[fit] if fit.any() else resid[bg]
+    mad = (
+        1.4826 * float(np.median(np.abs(vals - np.median(vals)))) + 1e-3
+        if vals.size
+        else 1.0
+    )
+    thr = max(3.5, 2.5 * mad + 1.0)
+    out["abs_shadow_threshold"] = round(float(thr), 2)
+    dark = bg & (resid < -thr) & (sat < 60) & (grad < 28)
+    if shadow_mode == "synthetic" and mask.any():
+        allowed = (
+            shadow_allowance
+            if shadow_allowance is not None
+            else _synthetic_shadow_allowance(height, width, mask)
+        )
+        dark = dark & ~allowed
+    cand = cv2.morphologyEx(
+        dark.astype(np.uint8) * 255, cv2.MORPH_OPEN, _ellipse(3)
+    )
+    cand = cv2.morphologyEx(cand, cv2.MORPH_CLOSE, _ellipse(5))
+    count, labels, stats, _ = cv2.connectedComponentsWithStats(cand, 8)
+    blobs: list[dict] = []
+    score = 0.0
+    area_total = 0.0
+    for index in range(1, count):
+        area = int(stats[index, cv2.CC_STAT_AREA])
+        area_pct = area / frame * 100.0
+        if area_pct < 0.08 or area_pct > 45.0:
+            continue
+        component = labels == index
+        contrast = float(np.median((field - L)[component]))
+        # Very high contrast is usually a dark product piece, not a soft shadow.
+        if contrast <= 0.0 or contrast > 45.0:
+            continue
+        x = int(stats[index, cv2.CC_STAT_LEFT])
+        y = int(stats[index, cv2.CC_STAT_TOP])
+        w = int(stats[index, cv2.CC_STAT_WIDTH])
+        h = int(stats[index, cv2.CC_STAT_HEIGHT])
+        blobs.append(
+            {
+                "area_pct": round(area_pct, 3),
+                "contrast_L": round(contrast, 2),
+                "box": [
+                    round(x / width, 3),
+                    round(y / height, 3),
+                    round(w / width, 3),
+                    round(h / height, 3),
+                ],
+            }
+        )
+        area_total += area_pct
+        score += area_pct * contrast / 5.0
+    blobs.sort(key=lambda b: -(b["area_pct"] * b["contrast_L"]))
+    out["abs_shadow_score"] = round(score, 2)
+    out["abs_shadow_area_pct"] = round(area_total, 3)
+    out["abs_shadow_count"] = len(blobs)
+    out["abs_shadow_blobs"] = blobs[:5]
+    return out
+
+
+def _boundary_shadow_residual(
+    result: np.ndarray,
+    mask: np.ndarray,
+    shadow_mode: str = "",
+    shadow_allowance: np.ndarray | None = None,
+) -> dict:
+    """Shadow residue bordering the product silhouette, independent of original.
+
+    Retained shadow often hugs the product edge (under soles, between close
+    parts) and is swallowed by the segmenter mask, so the mask is only a weak
+    prior here: the clean paper field is fitted from far background and shadow
+    evidence is judged by paper-relative illumination (neutral, smooth, darker
+    than paper). Two tiers:
+      strong: l_ratio <= 0.86 anywhere in the mask rim band (up to 6% short side
+              inside) or 4% outside — catches swallowed contact/cast shadow;
+      soft:   0.86 < l_ratio < 0.95, only in a thin band around the contour —
+              catches the grey contact halo under white soles.
+    The original is not consulted, so retained and introduced shadow both count.
+    """
+    height, width = result.shape[:2]
+    short = float(min(height, width))
+    frame = float(height * width)
+    out = {
+        "rim_shadow_score": 0.0,
+        "rim_shadow_area_pct": 0.0,
+        "rim_shadow_count": 0,
+        "rim_shadow_blobs": [],
+        "rim_shadow_strong_area_pct": 0.0,
+        "rim_shadow_soft_area_pct": 0.0,
+        "rim_shadow_band_px": 0,
+        "rim_shadow_threshold": 0.0,
+    }
+    if mask is None or not (mask > 0).any():
+        return out
+    if shadow_mode == "synthetic" and shadow_allowance is None:
+        shadow_allowance = _synthetic_shadow_allowance(height, width, mask)
+    border = max(2, int(short * 0.01))
+    far = cv2.dilate(mask, _ellipse(max(5, int(short * 0.03)))) == 0
+    far[:border, :] = False
+    far[-border:, :] = False
+    far[:, :border] = False
+    far[:, -border:] = False
+    if int(far.sum()) < int(frame * 0.02):
+        return out
+    lab = cv2.cvtColor(result, cv2.COLOR_BGR2LAB).astype(np.float32)
+    L, A, B = lab[..., 0], lab[..., 1], lab[..., 2]
+    sat = cv2.cvtColor(result, cv2.COLOR_BGR2HSV)[..., 1].astype(np.float32)
+    gray = cv2.cvtColor(result, cv2.COLOR_BGR2GRAY).astype(np.float32)
+    gx = cv2.Sobel(gray, cv2.CV_32F, 1, 0, ksize=3)
+    gy = cv2.Sobel(gray, cv2.CV_32F, 0, 1, ksize=3)
+    grad = cv2.magnitude(gx, gy)
+    fit = far & (sat < 55.0) & (grad < 35.0)
+    if int(fit.sum()) < int(frame * 0.03):
+        fit = far
+    fL = _quadratic_field(L, fit, (height, width))
+    fA = _quadratic_field(A, fit, (height, width))
+    fB = _quadratic_field(B, fit, (height, width))
+    for _ in range(4):
+        resid = L - fL
+        vals = resid[fit]
+        if not vals.size:
+            break
+        mad = 1.4826 * float(np.median(np.abs(vals - np.median(vals)))) + 1e-3
+        cut = max(2.5, 2.0 * mad)
+        newfit = fit & (resid > -cut) & (resid < max(10.0, 4.0 * mad + 6.0))
+        if int(newfit.sum()) < max(100, int(frame * 0.02)):
+            break
+        fit = newfit
+        fL = _quadratic_field(L, fit, (height, width))
+        fA = _quadratic_field(A, fit, (height, width))
+        fB = _quadratic_field(B, fit, (height, width))
+
+    l_ratio = L / np.maximum(fL, 8.0)
+    drop_L = fL - L
+    chroma_dev = np.sqrt((A - fA) ** 2 + (B - fB) ** 2)
+    smooth_gray = cv2.GaussianBlur(gray, (0, 0), 1.2)
+    k = max(7, (min(height, width) // 120) | 1)
+    mean = cv2.blur(smooth_gray, (k, k))
+    square = cv2.blur(smooth_gray * smooth_gray, (k, k))
+    texture = np.sqrt(np.clip(square - mean * mean, 0, None))
+    sgx = cv2.Sobel(smooth_gray, cv2.CV_32F, 1, 0, ksize=3)
+    sgy = cv2.Sobel(smooth_gray, cv2.CV_32F, 0, 1, ksize=3)
+    edge = cv2.magnitude(sgx, sgy)
+    mb = (mask > 0).astype(np.uint8)
+
+    def _rim_zone(inner_pct: float, outer_pct: float) -> np.ndarray:
+        ip = max(3, int(round(short * inner_pct)))
+        op = max(5, int(round(short * outer_pct)))
+        inner_ring = (mask > 0) & (cv2.erode(mb, _ellipse(ip * 2 + 1)) == 0)
+        outer_ring = (cv2.dilate(mb, _ellipse(op * 2 + 1)) > 0) & (mask == 0)
+        zone = inner_ring | outer_ring
+        zone[:border, :] = False
+        zone[-border:, :] = False
+        zone[:, :border] = False
+        zone[:, -border:] = False
+        return zone
+
+    strong_zone = _rim_zone(0.06, 0.04)
+    soft_zone = _rim_zone(0.018, 0.030)
+    if shadow_allowance is not None:
+        strong_zone = strong_zone & ~shadow_allowance
+        soft_zone = soft_zone & ~shadow_allowance
+    base = (
+        (drop_L > 5.0)
+        & (chroma_dev < 12.0)
+        & (sat < 60.0)
+        & (texture < 4.0)
+        & (edge < 25.0)
+        & (l_ratio > 0.35)
+    )
+    strong = base & (l_ratio <= 0.86) & strong_zone
+    soft = (
+        base
+        & (chroma_dev < 10.0)
+        & (sat < 55.0)
+        & (texture < 3.6)
+        & (edge < 22.0)
+        & (l_ratio > 0.86)
+        & (l_ratio < 0.95)
+        & soft_zone
+    )
+    out["rim_shadow_band_px"] = max(3, int(round(short * 0.06)))
+    blobs: list[dict] = []
+    score = 0.0
+    area_total = 0.0
+    for tier_name, tier_mask, weight, min_area, lr_lo, lr_hi in (
+        ("strong", strong, 1.0, 0.08, 0.38, 0.88),
+        ("soft", soft, 0.45, 0.10, 0.85, 0.94),
+    ):
+        cand = cv2.morphologyEx(
+            tier_mask.astype(np.uint8) * 255, cv2.MORPH_OPEN, _ellipse(3)
+        )
+        cand = cv2.morphologyEx(cand, cv2.MORPH_CLOSE, _ellipse(5))
+        count, labels, stats, _ = cv2.connectedComponentsWithStats(cand, 8)
+        tier_area = 0.0
+        for index in range(1, count):
+            area = int(stats[index, cv2.CC_STAT_AREA])
+            area_pct = area / frame * 100.0
+            if area_pct < min_area:
+                continue
+            comp = labels == index
+            med_lr = float(np.median(l_ratio[comp]))
+            if med_lr < lr_lo or med_lr > lr_hi:
+                continue
+            tier_area += area_pct
+            area_total += area_pct
+            score += weight * area_pct * min(max(0.0, 0.95 - med_lr), 0.55) * 20.0
+            x = int(stats[index, cv2.CC_STAT_LEFT])
+            y = int(stats[index, cv2.CC_STAT_TOP])
+            w = int(stats[index, cv2.CC_STAT_WIDTH])
+            h = int(stats[index, cv2.CC_STAT_HEIGHT])
+            blobs.append(
+                {
+                    "tier": tier_name,
+                    "area_pct": round(area_pct, 3),
+                    "l_ratio": round(med_lr, 3),
+                    "contrast_L": round(float(np.median(drop_L[comp])), 2),
+                    "box": [
+                        round(x / width, 3),
+                        round(y / height, 3),
+                        round(w / width, 3),
+                        round(h / height, 3),
+                    ],
+                }
+            )
+        if tier_name == "strong":
+            out["rim_shadow_strong_area_pct"] = round(tier_area, 3)
+        else:
+            out["rim_shadow_soft_area_pct"] = round(tier_area, 3)
+    blobs.sort(key=lambda b: -b["area_pct"])
+    out["rim_shadow_score"] = round(score, 2)
+    out["rim_shadow_area_pct"] = round(area_total, 3)
+    out["rim_shadow_count"] = len(blobs)
+    out["rim_shadow_blobs"] = blobs[:5]
+    return out
+
+
+def _analyze(
+    orig: np.ndarray,
+    result: np.ndarray,
+    mask: np.ndarray,
+    shadow_mode: str = "",
+    synthetic_shadow_map: np.ndarray | None = None,
+) -> dict:
     """Measure birth marks, specks and product damage on a staged result."""
     mask = _augment_title_mask(orig, result, mask)
     height, width = result.shape[:2]
     short = min(height, width)
     frame = float(height * width)
+    shadow_allowance = None
+    if shadow_mode == "synthetic":
+        if (
+            synthetic_shadow_map is not None
+            and getattr(synthetic_shadow_map, "shape", None) is not None
+            and synthetic_shadow_map.shape[:2] == (height, width)
+        ):
+            shadow_allowance = cv2.dilate(
+                (synthetic_shadow_map > 0.002).astype(np.uint8), _ellipse(7)
+            ) > 0
+        else:
+            shadow_allowance = _synthetic_shadow_allowance(height, width, mask)
 
     keep = cv2.dilate(mask, _ellipse(max(5, int(short * 0.025))))
     bg = keep == 0
@@ -268,6 +617,8 @@ def _analyze(orig: np.ndarray, result: np.ndarray, mask: np.ndarray) -> dict:
         eval_bg
         & ((np.abs(resid_L) >= tone_thr) | (resid_ab >= chroma_thr))
     ).astype(np.uint8) * 255
+    if shadow_allowance is not None:
+        candidate[shadow_allowance] = 0
     candidate = cv2.morphologyEx(candidate, cv2.MORPH_OPEN, _ellipse(3))
     candidate = cv2.morphologyEx(candidate, cv2.MORPH_CLOSE, _ellipse(5))
 
@@ -498,6 +849,8 @@ def _analyze(orig: np.ndarray, result: np.ndarray, mask: np.ndarray) -> dict:
             dark_r = (band_r < ref_r - 5.0) & (sat_r[band] < 75)
             dark_o = (gray_o[band] < ref_o - 5.0) & (sat_o[band] < 75)
             introduced = dark_r & (~dark_o)
+            if shadow_allowance is not None:
+                introduced = introduced & (~shadow_allowance[band])
             outline_pct = float(introduced.mean() * 100.0)
             outline_introduced_pct = outline_pct
             outline_dark_pixels = int(introduced.sum())
@@ -722,6 +1075,15 @@ def _analyze(orig: np.ndarray, result: np.ndarray, mask: np.ndarray) -> dict:
             sat90_e = float(np.percentile(hsv_o[..., 1][comp_e], 90))
             if g90_e < 30.0 and c_med_e < 12.0 and sat_max_e < 45.0:
                 continue
+            # Soft dark neutral shadow removed from between/under the product is
+            # not an erased product part (e.g. the gap shadow between two shoes).
+            if (
+                g90_e < 30.0
+                and c_med_e < 8.0
+                and sat90_e < 38.0
+                and l_med_e < -25.0
+            ):
+                continue
             x, y, w, h = (
                 int(st_e[index, cv2.CC_STAT_LEFT]),
                 int(st_e[index, cv2.CC_STAT_TOP]),
@@ -880,7 +1242,16 @@ def _analyze(orig: np.ndarray, result: np.ndarray, mask: np.ndarray) -> dict:
         if eval_bg.any()
         else 0.0
     )
+    abs_shadow = _absolute_shadow_residual(
+        result, mask, shadow_mode=shadow_mode, shadow_allowance=shadow_allowance
+    )
+    rim_shadow = _boundary_shadow_residual(
+        result, mask, shadow_mode=shadow_mode, shadow_allowance=shadow_allowance
+    )
     return {
+        **abs_shadow,
+        **rim_shadow,
+        "shadow_mode": shadow_mode or "natural",
         "birthmark_count": len(new_blobs),
         "birthmark_area_pct": round(sum(b["area_pct"] for b in new_blobs), 3),
         "birthmark_score": round(birthmark_score, 2),
@@ -1032,8 +1403,23 @@ def _eval_case(job: dict) -> dict:
             np.save(str(mask_path), mask)
         except Exception:  # noqa: BLE001
             mask = np.zeros(image.shape[:2], np.uint8)
-    metrics = _analyze(image, cleaned, mask)
     params = result.get("params") or {}
+    result_metrics = result.get("metrics") or {}
+    shadow_mode = str(
+        result_metrics.get("wash_shadow_mode") or params.get("wash_shadow_mode") or ""
+    )
+    synth_map = None
+    if shadow_mode == "synthetic":
+        getter = getattr(stage, "last_synthetic_shadow", None)
+        if callable(getter):
+            synth_map = getter()
+    metrics = _analyze(
+        image,
+        cleaned,
+        mask,
+        shadow_mode=shadow_mode,
+        synthetic_shadow_map=synth_map,
+    )
     info = result.get("lasso_info") or {}
     requested = mode
     actual = str(info.get("mode") or params.get("mode") or "")

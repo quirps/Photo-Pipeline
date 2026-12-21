@@ -119,11 +119,72 @@ WASH_EXTEND_MAX_FRAC = float(os.environ.get("PIPELINE_WASH_EXTEND_MAX_FRAC", "0.
 WASH_EXTEND_L_DROP = float(os.environ.get("PIPELINE_WASH_EXTEND_L_DROP", "6.0"))
 WASH_EXTEND_CHROMA = float(os.environ.get("PIPELINE_WASH_EXTEND_CHROMA", "3.0"))
 WASH_EXTEND_TEXTURE = float(os.environ.get("PIPELINE_WASH_EXTEND_TEXTURE", "1.6"))
+# P1 shadow containment: do not grow the product mask into dark neutral shadow.
+# Below the existing bottom contour any dark neutral growth is treated as cast/
+# contact shadow; above/side growth is blocked only when smooth. Set 0 to
+# restore the pre-2026-12-19 behavior.
+WASH_EXTEND_SHADOW_GUARD = os.environ.get("PIPELINE_WASH_EXTEND_SHADOW_GUARD", "1") != "0"
+WASH_EXTEND_SHADOW_CHROMA = float(os.environ.get("PIPELINE_WASH_EXTEND_SHADOW_CHROMA", "12.0"))
+WASH_EXTEND_SHADOW_TEXTURE = float(os.environ.get("PIPELINE_WASH_EXTEND_SHADOW_TEXTURE", "3.0"))
+# Illumination-normalized shadow-invariant matte: on a uniform paper backdrop a
+# cast/contact shadow is only a smooth, neutral, multiplicative darkening of the
+# paper. Normalize each pixel by the clean paper field, then peel shadow-like
+# pixels out of the product mask's rim band when they connect to the backdrop.
+# This removes shadow the segmenter swallowed without eating coloured, textured,
+# very dark, or bright product. Set PIPELINE_SHADOW_MATTE=0 to disable.
+SHADOW_MATTE = os.environ.get("PIPELINE_SHADOW_MATTE", "1") != "0"
+SHADOW_MATTE_DROP_MIN = float(os.environ.get("PIPELINE_SHADOW_MATTE_DROP_MIN", "0.04"))
+SHADOW_MATTE_L_FLOOR = float(os.environ.get("PIPELINE_SHADOW_MATTE_L_FLOOR", "0.32"))
+SHADOW_MATTE_CHROMA = float(os.environ.get("PIPELINE_SHADOW_MATTE_CHROMA", "10.0"))
+SHADOW_MATTE_SAT = float(os.environ.get("PIPELINE_SHADOW_MATTE_SAT", "55"))
+SHADOW_MATTE_TEXTURE = float(os.environ.get("PIPELINE_SHADOW_MATTE_TEXTURE", "3.0"))
+SHADOW_MATTE_EDGE = float(os.environ.get("PIPELINE_SHADOW_MATTE_EDGE", "20"))
+SHADOW_MATTE_RIM_PCT = float(os.environ.get("PIPELINE_SHADOW_MATTE_RIM_PCT", "6.0"))
+SHADOW_MATTE_MIN_AREA = int(os.environ.get("PIPELINE_SHADOW_MATTE_MIN_AREA", "100"))
+SHADOW_MATTE_MAX_FRAC = float(os.environ.get("PIPELINE_SHADOW_MATTE_MAX_FRAC", "0.20"))
+# Rim shadow peel: remove smooth neutral shadow the segmenter swallowed inside
+# the product mask rim (connected to the backdrop), e.g. shadow between/under
+# shoes. Off by default; enable for experiments via PIPELINE_SHADOW_RIM_PEEL=1.
+SHADOW_RIM_PEEL = os.environ.get("PIPELINE_SHADOW_RIM_PEEL", "0") != "0"
+SHADOW_RIM_PEEL_PCT = float(os.environ.get("PIPELINE_SHADOW_RIM_PEEL_PCT", "8.0"))
+SHADOW_RIM_PEEL_LR_MIN = float(os.environ.get("PIPELINE_SHADOW_RIM_PEEL_LR_MIN", "0.35"))
+SHADOW_RIM_PEEL_LR_MAX = float(os.environ.get("PIPELINE_SHADOW_RIM_PEEL_LR_MAX", "0.86"))
+SHADOW_RIM_PEEL_CHROMA = float(os.environ.get("PIPELINE_SHADOW_RIM_PEEL_CHROMA", "12.0"))
+SHADOW_RIM_PEEL_SAT = float(os.environ.get("PIPELINE_SHADOW_RIM_PEEL_SAT", "60.0"))
+SHADOW_RIM_PEEL_TEXTURE = float(os.environ.get("PIPELINE_SHADOW_RIM_PEEL_TEXTURE", "3.6"))
+SHADOW_RIM_PEEL_EDGE = float(os.environ.get("PIPELINE_SHADOW_RIM_PEEL_EDGE", "22.0"))
+SHADOW_RIM_PEEL_MAX_FRAC = float(os.environ.get("PIPELINE_SHADOW_RIM_PEEL_MAX_FRAC", "0.22"))
+SHADOW_RIM_PEEL_MIN_AREA = float(os.environ.get("PIPELINE_SHADOW_RIM_PEEL_MIN_AREA", "0.0005"))
+
+# Shadow-invariant protection-margin trim: the safety margin around the product
+# is meant for product fringe, not the contact shadow beside it. Neutral, smooth,
+# darker-than-paper pixels in the margin band are handed back to the clean field.
+SHADOW_MARGIN_TRIM = os.environ.get("PIPELINE_SHADOW_MARGIN_TRIM", "1") != "0"
+SHADOW_MARGIN_DROP_MIN = float(
+    os.environ.get("PIPELINE_SHADOW_MARGIN_DROP_MIN", "0.03")
+)
+SHADOW_MARGIN_L_FLOOR = float(
+    os.environ.get("PIPELINE_SHADOW_MARGIN_L_FLOOR", "0.22")
+)
+SHADOW_MARGIN_CHROMA = float(
+    os.environ.get("PIPELINE_SHADOW_MARGIN_CHROMA", "12.0")
+)
+SHADOW_MARGIN_SAT = float(os.environ.get("PIPELINE_SHADOW_MARGIN_SAT", "60"))
+# Below the bottom contour, block extension into neutral darkening up to this
+# paper-relative luminance (contact/cast shadow), while bright white product
+# (ratio near 1) stays eligible.
+WASH_EXTEND_SHADOW_L_MAX = float(
+    os.environ.get("PIPELINE_WASH_EXTEND_SHADOW_L_MAX", "0.86")
+)
+WASH_EXTEND_SHADOW_SAT = float(
+    os.environ.get("PIPELINE_WASH_EXTEND_SHADOW_SAT", "70")
+)
 # Keep the natural soft contact/cast shadow near the product instead of
 # flattening it to the synthetic field. Measured from the raw capture as a
 # smooth tone ratio in a band around the kept product; blemishes and sharp
-# objects are excluded by the smooth/neutral filters.
-WASH_SHADOW_KEEP = os.environ.get("PIPELINE_WASH_SHADOW_KEEP", "1") != "0"
+# objects are excluded by the smooth/neutral filters. Off by default: the
+# shadow-invariant matte rebuilds clean paper, and natural keep is opt-in.
+WASH_SHADOW_KEEP = os.environ.get("PIPELINE_WASH_SHADOW_KEEP", "0") != "0"
 WASH_SHADOW_BAND_PCT = float(os.environ.get("PIPELINE_WASH_SHADOW_BAND_PCT", "5.0"))
 WASH_SHADOW_MIN_DROP = float(os.environ.get("PIPELINE_WASH_SHADOW_MIN_DROP", "4.0"))
 WASH_SHADOW_MAX_DROP = float(os.environ.get("PIPELINE_WASH_SHADOW_MAX_DROP", "0.38"))
@@ -140,6 +201,27 @@ WASH_RIM_ROUGH_TARGET = float(os.environ.get("PIPELINE_WASH_RIM_ROUGH_TARGET", "
 WASH_RIM_EDGE_TARGET = float(os.environ.get("PIPELINE_WASH_RIM_EDGE_TARGET", "1.0"))
 WASH_RIM_BAND_PCT = float(os.environ.get("PIPELINE_WASH_RIM_BAND_PCT", "2.0"))
 WASH_RIM_MAX_PASSES = int(os.environ.get("PIPELINE_WASH_RIM_MAX_PASSES", "4"))
+# Optional synthetic contact shadow v2 (option 4): two layers derived from the
+# final product mask. A tight, darker contact strip under the bottom footprint
+# plus a wider, softer cast shadow shifted down. Off by default. When enabled,
+# natural shadow keep (WASH_SHADOW_KEEP) is ignored.
+SYNTH_SHADOW = os.environ.get("PIPELINE_SYNTH_SHADOW", "0") != "0"
+SYNTH_CONTACT_STRENGTH = float(os.environ.get("PIPELINE_SYNTH_CONTACT_STRENGTH", "0.42"))
+SYNTH_CONTACT_BAND_PCT = float(os.environ.get("PIPELINE_SYNTH_CONTACT_BAND_PCT", "1.5"))
+SYNTH_CONTACT_BLUR_PCT = float(os.environ.get("PIPELINE_SYNTH_CONTACT_BLUR_PCT", "0.7"))
+SYNTH_CONTACT_OFFSET_PCT = float(os.environ.get("PIPELINE_SYNTH_CONTACT_OFFSET_PCT", "0.3"))
+SYNTH_CONTACT_SPREAD_X = float(os.environ.get("PIPELINE_SYNTH_CONTACT_SPREAD_X", "1.4"))
+SYNTH_CAST_STRENGTH = float(os.environ.get("PIPELINE_SYNTH_CAST_STRENGTH", "0.28"))
+SYNTH_CAST_BLUR_PCT = float(os.environ.get("PIPELINE_SYNTH_CAST_BLUR_PCT", "2.0"))
+SYNTH_CAST_SPREAD_X = float(os.environ.get("PIPELINE_SYNTH_CAST_SPREAD_X", "2.0"))
+SYNTH_CAST_OFFSET_Y_PCT = float(os.environ.get("PIPELINE_SYNTH_CAST_OFFSET_Y_PCT", "1.0"))
+SYNTH_CAST_OFFSET_X_PCT = float(os.environ.get("PIPELINE_SYNTH_CAST_OFFSET_X_PCT", "0.0"))
+# Last synthetic shadow alpha map (evaluator-only side channel; not serialized).
+_LAST_SYNTH_SHADOW: np.ndarray | None = None
+
+
+def last_synthetic_shadow() -> np.ndarray | None:
+    return _LAST_SYNTH_SHADOW
 # S15 prop-removal gating by item type: for text-heavy products (books, cards,
 # prints, posters) a bright printed-paper component is the product itself, not
 # a loose instruction sheet prop.
@@ -3124,7 +3206,12 @@ def _extend_product_mask_lowcontrast(
     height, width = image.shape[:2]
     frame = height * width
     short = float(min(height, width))
-    info: dict[str, Any] = {"enabled": bool(WASH_MASK_EXTEND), "added_pixels": 0, "added_fraction": 0.0}
+    info: dict[str, Any] = {
+        "enabled": bool(WASH_MASK_EXTEND),
+        "added_pixels": 0,
+        "added_fraction": 0.0,
+        "shadow_guard_blocked_pixels": 0,
+    }
     if not WASH_MASK_EXTEND or mask is None or not (mask > 0).any():
         return mask, info
     lab = cv2.cvtColor(image, cv2.COLOR_BGR2LAB).astype(np.float32)
@@ -3148,6 +3235,36 @@ def _extend_product_mask_lowcontrast(
     # Smooth neutral darkening is cast/contact shadow, not missing product: it is
     # handled by _preserve_wash_shadow, never turned into a hard mask protrusion.
     smooth_shadow_like = (diff_l > 4.0) & (texture <= WASH_EXTEND_TEXTURE) & (sat < WASH_SHADOW_MAX_SAT)
+    if WASH_EXTEND_SHADOW_GUARD:
+        mb = mask > 0
+        cols = mb.any(axis=0)
+        if cols.any():
+            xs = np.where(cols)[0].astype(np.float32)
+            bottoms = (height - 1) - np.argmax(mb[::-1, :], axis=0)
+            curve = np.interp(
+                np.arange(width, dtype=np.float32),
+                xs,
+                bottoms[cols].astype(np.float32),
+            ).astype(np.float32)
+            yy = np.arange(height, dtype=np.float32)[:, None]
+            below_bottom = yy > curve[None, :]
+        else:
+            below_bottom = np.zeros((height, width), bool)
+        neutral_dark = (diff_l > 3.0) & (chroma < WASH_EXTEND_SHADOW_CHROMA) & (sat < 60.0)
+        smooth_neutral = neutral_dark & (texture <= WASH_EXTEND_SHADOW_TEXTURE)
+        field_l_safe = np.maximum(fld[:, :, 0], 8.0)
+        l_ratio = lab[:, :, 0] / field_l_safe
+        # Below the product's bottom contour, neutral growth is shadow or paper
+        # fringe, not missing product: only coloured/saturated parts extend down.
+        below_shadow = (
+            below_bottom
+            & (diff_l > 3.0)
+            & (chroma < WASH_EXTEND_SHADOW_CHROMA)
+            & (sat < WASH_EXTEND_SHADOW_SAT)
+        )
+        shadow_guard = smooth_neutral | (below_bottom & neutral_dark) | below_shadow
+        info["shadow_guard_blocked_pixels"] = int((cand & shadow_guard).sum())
+        cand = cand & (~shadow_guard)
     cand = cand & (~smooth_shadow_like)
     # Never grow into the product's own dark body as a "bilateral" fill: the
     # original mask already holds it. Growth only adds the missing fringe.
@@ -3172,6 +3289,358 @@ def _extend_product_mask_lowcontrast(
     out = cv2.morphologyEx(out, cv2.MORPH_CLOSE, _ellipse(3))
     info["added_pixels"] = int((out > 0).sum()) - source_area
     info["added_fraction"] = round(float((out > 0).mean() - (mask > 0).mean()), 6)
+    return out, info
+
+
+def _shadow_invariant_features(
+    image: np.ndarray, field: np.ndarray
+) -> dict[str, np.ndarray]:
+    """Paper-relative illumination features used to separate product from shadow.
+
+    A cast shadow on neutral paper is a smooth, neutral, multiplicative
+    darkening of the paper. Dividing by the clean paper field (``l_ratio``) and
+    measuring chroma deviation from paper, smoothed local texture and smoothed
+    edge gives shadow pixels near-zero chroma/edge/texture with ``l_ratio``
+    between deep product darkness and clean paper.
+    """
+    height, width = image.shape[:2]
+    lab = cv2.cvtColor(image, cv2.COLOR_BGR2LAB).astype(np.float32)
+    flab = cv2.cvtColor(
+        np.clip(field, 0, 255).astype(np.uint8), cv2.COLOR_BGR2LAB
+    ).astype(np.float32)
+    l_ratio = lab[:, :, 0] / np.maximum(flab[:, :, 0], 8.0)
+    chroma_dev = np.sqrt(
+        (lab[:, :, 1] - flab[:, :, 1]) ** 2 + (lab[:, :, 2] - flab[:, :, 2]) ** 2
+    )
+    gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY).astype(np.float32)
+    smooth_gray = cv2.GaussianBlur(gray, (0, 0), 1.2)
+    k = max(7, (min(height, width) // 120) | 1)
+    mean = cv2.blur(smooth_gray, (k, k))
+    square = cv2.blur(smooth_gray * smooth_gray, (k, k))
+    texture = np.sqrt(np.clip(square - mean * mean, 0, None))
+    gx = cv2.Sobel(smooth_gray, cv2.CV_32F, 1, 0, ksize=3)
+    gy = cv2.Sobel(smooth_gray, cv2.CV_32F, 0, 1, ksize=3)
+    edge = cv2.magnitude(gx, gy)
+    sat = cv2.cvtColor(image, cv2.COLOR_BGR2HSV)[:, :, 1].astype(np.float32)
+    return {
+        "l_ratio": l_ratio,
+        "drop": 1.0 - l_ratio,
+        "chroma_dev": chroma_dev,
+        "texture": texture,
+        "edge": edge,
+        "sat": sat,
+    }
+
+
+def _shadow_invariant_matte(
+    image: np.ndarray,
+    mask: np.ndarray,
+    field: np.ndarray,
+    remove: np.ndarray | None = None,
+    editable: np.ndarray | None = None,
+) -> tuple[np.ndarray, dict[str, Any]]:
+    """Peel shadow the low-contrast extension added, using paper-relative light.
+
+    With the paper-relative features (``_shadow_invariant_features``), neutral
+    smooth mid-dark pixels are shadow-like. Restricting to ``editable`` (the
+    extension-only region beyond the trusted u2net mask, or the mask rim band if
+    not supplied) and requiring the shadow-like component to connect to the
+    backdrop keeps product interior, coloured/textured product, very dark
+    product and bright product out of the peel.
+    """
+    height, width = mask.shape[:2] if mask is not None else image.shape[:2]
+    info: dict[str, Any] = {
+        "enabled": bool(SHADOW_MATTE),
+        "peeled_pixels": 0,
+        "peeled_fraction": 0.0,
+        "candidate_pixels": 0,
+        "components": 0,
+        "aborted": False,
+    }
+    if not SHADOW_MATTE or mask is None or not (mask > 0).any():
+        return mask, info
+    short = float(min(height, width))
+    feat = _shadow_invariant_features(image, field)
+    shadow_like = (
+        (feat["drop"] > SHADOW_MATTE_DROP_MIN)
+        & (feat["l_ratio"] > SHADOW_MATTE_L_FLOOR)
+        & (feat["chroma_dev"] < SHADOW_MATTE_CHROMA)
+        & (feat["sat"] < SHADOW_MATTE_SAT)
+        & (feat["texture"] < SHADOW_MATTE_TEXTURE)
+        & (feat["edge"] < SHADOW_MATTE_EDGE)
+    )
+    if remove is not None:
+        shadow_like &= remove == 0
+    mb = mask > 0
+    if editable is None:
+        dist_in = cv2.distanceTransform(mb.astype(np.uint8), cv2.DIST_L2, 3)
+        rim_px = max(2.0, short * SHADOW_MATTE_RIM_PCT / 100.0)
+        editable_mask = mb & (dist_in <= rim_px)
+    else:
+        editable_mask = mb & (editable > 0)
+    if not editable_mask.any():
+        return mask, info
+    backdrop = cv2.dilate((~mb).astype(np.uint8), _ellipse(5)) > 0
+    cand = shadow_like & editable_mask
+    info["candidate_pixels"] = int(cand.sum())
+    if not cand.any():
+        return mask, info
+    count, labels, stats, _ = cv2.connectedComponentsWithStats(
+        cand.astype(np.uint8) * 255, 8
+    )
+    peel = np.zeros((height, width), bool)
+    used = 0
+    for idx in range(1, count):
+        area = int(stats[idx, cv2.CC_STAT_AREA])
+        if area < SHADOW_MATTE_MIN_AREA:
+            continue
+        comp = labels == idx
+        if not bool((comp & backdrop).any()):
+            continue
+        peel |= comp
+        used += 1
+    peel_px = int(peel.sum())
+    mask_px = int(mb.sum())
+    if peel_px <= 0:
+        return mask, info
+    if peel_px > int(mask_px * SHADOW_MATTE_MAX_FRAC):
+        info["aborted"] = True
+        info["blocked_pixels"] = peel_px
+        return mask, info
+    out = mask.copy()
+    out[peel] = 0
+    info["components"] = used
+    info["peeled_pixels"] = peel_px
+    info["peeled_fraction"] = round(peel_px / float(max(1, height * width)), 6)
+    return out, info
+
+
+def _shadow_rim_peel(
+    image: np.ndarray,
+    mask: np.ndarray,
+    field: np.ndarray,
+    remove: np.ndarray | None = None,
+) -> tuple[np.ndarray, dict[str, Any]]:
+    """Peel smooth neutral shadow the mask swallowed inside its rim band.
+
+    Shadow under soles or between close product parts is often included in the
+    segmenter mask, where the wash cannot touch it. Using the same paper-relative
+    features as the boundary-shadow eval, neutral smooth mid-dark pixels inside
+    the mask rim that connect to the backdrop are peeled. Very dark product,
+    coloured/textured product and bright product are protected; a peel that would
+    remove more than SHADOW_RIM_PEEL_MAX_FRAC of the mask aborts.
+    """
+    height, width = mask.shape[:2] if mask is not None else image.shape[:2]
+    info: dict[str, Any] = {
+        "enabled": bool(SHADOW_RIM_PEEL),
+        "peeled_pixels": 0,
+        "peeled_fraction": 0.0,
+        "components": 0,
+        "aborted": False,
+    }
+    if not SHADOW_RIM_PEEL or mask is None or not (mask > 0).any():
+        return mask, info
+    short = float(min(height, width))
+    frame = float(height * width)
+    feat = _shadow_invariant_features(image, field)
+    l_ratio = feat["l_ratio"]
+    shadow_like = (
+        (feat["drop"] > 0.06)
+        & (l_ratio > SHADOW_RIM_PEEL_LR_MIN)
+        & (l_ratio <= SHADOW_RIM_PEEL_LR_MAX)
+        & (feat["chroma_dev"] < SHADOW_RIM_PEEL_CHROMA)
+        & (feat["sat"] < SHADOW_RIM_PEEL_SAT)
+        & (feat["texture"] < SHADOW_RIM_PEEL_TEXTURE)
+        & (feat["edge"] < SHADOW_RIM_PEEL_EDGE)
+    )
+    if remove is not None:
+        shadow_like &= remove == 0
+    mb = mask > 0
+    dist_in = cv2.distanceTransform(mb.astype(np.uint8), cv2.DIST_L2, 3)
+    rim_px = max(3.0, short * SHADOW_RIM_PEEL_PCT / 100.0)
+    rim = mb & (dist_in <= rim_px)
+    backdrop = cv2.dilate((~mb).astype(np.uint8), _ellipse(5)) > 0
+    cand = shadow_like & rim
+    if not cand.any():
+        return mask, info
+    count, labels, stats, _ = cv2.connectedComponentsWithStats(
+        cand.astype(np.uint8) * 255, 8
+    )
+    peel = np.zeros((height, width), bool)
+    used = 0
+    min_area = max(30, int(round(frame * SHADOW_RIM_PEEL_MIN_AREA)))
+    for idx in range(1, count):
+        area = int(stats[idx, cv2.CC_STAT_AREA])
+        if area < min_area:
+            continue
+        comp = labels == idx
+        if not bool((comp & backdrop).any()):
+            continue
+        peel |= comp
+        used += 1
+    peel_px = int(peel.sum())
+    if peel_px <= 0:
+        return mask, info
+    if peel_px > int(int(mb.sum()) * SHADOW_RIM_PEEL_MAX_FRAC):
+        info["aborted"] = True
+        info["blocked_pixels"] = peel_px
+        return mask, info
+    out = mask.copy()
+    out[peel] = 0
+    info["components"] = used
+    info["peeled_pixels"] = peel_px
+    info["peeled_fraction"] = round(peel_px / max(1.0, frame), 6)
+    return out, info
+
+
+def _prune_shadow_margin(
+    image: np.ndarray,
+    keep: np.ndarray,
+    mask: np.ndarray,
+    field: np.ndarray,
+    remove: np.ndarray | None = None,
+) -> tuple[np.ndarray, dict[str, Any]]:
+    """Trim contact shadow out of the product protection margin.
+
+    ``keep`` is the mask dilated by the wash margin plus feather, so it also
+    keeps the darkest strip of contact shadow touching the product silhouette.
+    That strip is what reads as a grey halo under soles on clean paper. Hand
+    back margin-band pixels that are shadow-like by the paper-relative features
+    (neutral, smooth, moderately darker than paper) to the clean field.
+    """
+    info: dict[str, Any] = {"enabled": bool(SHADOW_MARGIN_TRIM), "pruned_pixels": 0}
+    if not SHADOW_MARGIN_TRIM or keep is None or mask is None:
+        return keep, info
+    if keep.shape[:2] != image.shape[:2]:
+        return keep, info
+    mb = mask > 0
+    band = (keep > 0) & ~mb
+    if not band.any():
+        return keep, info
+    feat = _shadow_invariant_features(image, field)
+    # No texture/edge gate here: the darkest contact shadow touches the product
+    # edge, so its gradient is high. Colour, saturation and the paper-relative
+    # darkening range separate it from bright/coloured product fringe.
+    shadow_like = (
+        (feat["drop"] > SHADOW_MARGIN_DROP_MIN)
+        & (feat["l_ratio"] > SHADOW_MARGIN_L_FLOOR)
+        & (feat["l_ratio"] < WASH_EXTEND_SHADOW_L_MAX)
+        & (feat["chroma_dev"] < SHADOW_MARGIN_CHROMA)
+        & (feat["sat"] < SHADOW_MARGIN_SAT)
+    )
+    if remove is not None:
+        shadow_like &= remove == 0
+    prune = band & shadow_like
+    if not prune.any():
+        return keep, info
+    out = keep.copy()
+    out[prune] = 0
+    info["pruned_pixels"] = int(prune.sum())
+    return out, info
+
+
+def _compose_synthetic_shadow(
+    field: np.ndarray,
+    mask: np.ndarray | None,
+) -> tuple[np.ndarray, dict[str, Any]]:
+    """Two-layer synthetic contact + cast shadow derived from the product mask.
+
+    Contact layer: tight, darker shadow from the bottom contact footprint.
+    Cast layer: wider, softer shadow from the full silhouette shifted down.
+    Both are gated below the product's bottom contour, multiplied only into the
+    paper field, and never applied inside the product mask.
+    """
+    info: dict[str, Any] = {
+        "enabled": bool(SYNTH_SHADOW),
+        "synthetic": True,
+        "kept_pixels": 0,
+        "max_drop": 0.0,
+        "contact_max": 0.0,
+        "cast_max": 0.0,
+        "contact_strength": SYNTH_CONTACT_STRENGTH,
+        "contact_blur_pct": SYNTH_CONTACT_BLUR_PCT,
+        "contact_band_pct": SYNTH_CONTACT_BAND_PCT,
+        "contact_offset_pct": SYNTH_CONTACT_OFFSET_PCT,
+        "cast_strength": SYNTH_CAST_STRENGTH,
+        "cast_blur_pct": SYNTH_CAST_BLUR_PCT,
+        "cast_spread_x": SYNTH_CAST_SPREAD_X,
+        "cast_offset_y_pct": SYNTH_CAST_OFFSET_Y_PCT,
+        "cast_offset_x_pct": SYNTH_CAST_OFFSET_X_PCT,
+    }
+    if not SYNTH_SHADOW or mask is None or not (mask > 0).any():
+        return field, info
+    height, width = mask.shape[:2]
+    if field.shape[:2] != (height, width):
+        return field, info
+    short = float(min(height, width))
+    mb = mask > 0
+    has_cols = mb.any(axis=0)
+    if not has_cols.any():
+        return field, info
+    xs = np.where(has_cols)[0].astype(np.float32)
+    bottoms = (height - 1) - np.argmax(mb[::-1, :], axis=0)
+    bottom_curve = np.interp(
+        np.arange(width, dtype=np.float32),
+        xs,
+        bottoms[has_cols].astype(np.float32),
+    ).astype(np.float32)
+    yy = np.arange(height, dtype=np.float32)[:, None]
+
+    # Contact layer: bottom band of the product silhouette, tight blur, small drop.
+    band_px = max(2, int(round(short * SYNTH_CONTACT_BAND_PCT / 100.0)))
+    contact_seed = mb & (yy >= (bottom_curve[None, :] - band_px)) & (yy <= bottom_curve[None, :] + 1.0)
+    contact = contact_seed.astype(np.float32)
+    c_off = SYNTH_CONTACT_OFFSET_PCT * short / 100.0
+    contact = cv2.warpAffine(
+        contact,
+        np.float32([[1.0, 0.0, 0.0], [0.0, 1.0, c_off]]),
+        (width, height),
+        flags=cv2.INTER_LINEAR,
+        borderMode=cv2.BORDER_CONSTANT,
+        borderValue=0,
+    )
+    c_sigma = max(0.8, short * SYNTH_CONTACT_BLUR_PCT / 100.0)
+    contact = cv2.GaussianBlur(
+        contact, (0, 0), sigmaX=c_sigma * SYNTH_CONTACT_SPREAD_X, sigmaY=c_sigma
+    )
+    c_gate_span = max(1.0, 0.008 * short)
+    c_gate = np.clip(
+        (yy - (bottom_curve[None, :] - 0.006 * short)) / c_gate_span, 0.0, 1.0
+    ).astype(np.float32)
+    contact = np.clip(contact * c_gate * SYNTH_CONTACT_STRENGTH, 0.0, 1.0)
+    contact = np.where(mb, 0.0, contact).astype(np.float32)
+
+    # Cast layer: shifted full silhouette, wider and softer, lower density.
+    cdx = SYNTH_CAST_OFFSET_X_PCT * short / 100.0
+    cdy = SYNTH_CAST_OFFSET_Y_PCT * short / 100.0
+    cast = cv2.warpAffine(
+        mb.astype(np.float32),
+        np.float32([[1.0, 0.0, cdx], [0.0, 1.0, cdy]]),
+        (width, height),
+        flags=cv2.INTER_LINEAR,
+        borderMode=cv2.BORDER_CONSTANT,
+        borderValue=0,
+    )
+    cast_sigma = max(1.0, short * SYNTH_CAST_BLUR_PCT / 100.0)
+    cast = cv2.GaussianBlur(
+        cast, (0, 0), sigmaX=cast_sigma * SYNTH_CAST_SPREAD_X, sigmaY=cast_sigma
+    )
+    cast_gate_span = max(1.0, 0.015 * short)
+    cast_gate = np.clip(
+        (yy - (bottom_curve[None, :] - 0.012 * short)) / cast_gate_span, 0.0, 1.0
+    ).astype(np.float32)
+    cast = np.clip(cast * cast_gate * SYNTH_CAST_STRENGTH, 0.0, 1.0)
+    cast = np.where(mb, 0.0, cast).astype(np.float32)
+
+    shadow = 1.0 - (1.0 - contact) * (1.0 - cast)
+    shadow = np.clip(shadow, 0.0, 0.85).astype(np.float32)
+    global _LAST_SYNTH_SHADOW
+    _LAST_SYNTH_SHADOW = shadow.copy()
+    out = field.astype(np.float32) * (1.0 - shadow[:, :, None])
+    info["contact_max"] = round(float(contact.max()) if contact.size else 0.0, 4)
+    info["cast_max"] = round(float(cast.max()) if cast.size else 0.0, 4)
+    info["kept_pixels"] = int((shadow > 0.002).sum())
+    info["max_drop"] = round(float(shadow.max()) if shadow.size else 0.0, 4)
     return out, info
 
 
@@ -3415,6 +3884,7 @@ def wash_stage(
         mask, remove = _wash_prop_region(image, mask, field_l, item_meta=item_meta)
         coverage = float((mask > 0).mean())
     mask, _subject_info = _subject_keep_guard(image, mask)
+    mask_before_extend = mask.copy()
     mask, extend_info = _extend_product_mask_lowcontrast(image, mask, field_early, remove)
     coverage = float((mask > 0).mean())
 
@@ -3430,7 +3900,28 @@ def wash_stage(
 
     if not glass and paper_uniform:
         mask = _release_edge_shadow(image, mask, field, paper_uniform)
+        extend_delta = ((mask > 0) & (mask_before_extend == 0)).astype(np.uint8) * 255
+        mask, matte_info = _shadow_invariant_matte(
+            image, mask, field, remove, editable=extend_delta if extend_delta.any() else None
+        )
+        mask, rim_peel_info = _shadow_rim_peel(image, mask, field, remove)
         coverage = float((mask > 0).mean())
+    else:
+        matte_info = {
+            "enabled": False,
+            "peeled_pixels": 0,
+            "peeled_fraction": 0.0,
+            "candidate_pixels": 0,
+            "components": 0,
+            "aborted": False,
+        }
+        rim_peel_info = {
+            "enabled": False,
+            "peeled_pixels": 0,
+            "peeled_fraction": 0.0,
+            "components": 0,
+            "aborted": False,
+        }
 
     if WASH_REQUIRE_PAPER and not paper_uniform:
         # Not a neutral paper backdrop (garment/wall/table). Rebuilding the field
@@ -3452,6 +3943,7 @@ def wash_stage(
 
     margin = max(2, int(round(min(height, width) * margin_pct / 100.0)))
     keep = cv2.dilate(mask, _ellipse(margin))
+    keep, margin_trim_info = _prune_shadow_margin(image, keep, mask, field, remove)
     guard_info: dict[str, Any] = {
         "enabled": bool(WASH_GUARD),
         "rescued_pixels": 0,
@@ -3466,7 +3958,7 @@ def wash_stage(
         )
         guard_info["enabled"] = True
         guard_info["background_uniform"] = True
-        peel_protected = source_mask if source_mask is not None else mask
+        peel_protected = mask if mask is not None else source_mask
         if rescued.any():
             keep = cv2.bitwise_or(keep, rescued)
             # S14/S16: a border/bulk/strong-feature product part rescued from
@@ -3495,7 +3987,14 @@ def wash_stage(
     if shadow_exclude is not None and getattr(shadow_exclude, "size", 0):
         if shadow_exclude.shape[:2] == (height, width) and (shadow_exclude > 0).any():
             shadow_ex = cv2.dilate((shadow_exclude > 0).astype(np.uint8), _ellipse(7))
-    field, shadow_info = _preserve_wash_shadow(shadow_source, keep, field, remove, exclude=shadow_ex)
+    if SYNTH_SHADOW:
+        global _LAST_SYNTH_SHADOW
+        _LAST_SYNTH_SHADOW = None
+        field, shadow_info = _compose_synthetic_shadow(field, mask)
+        shadow_info["natural_keep"] = False
+    else:
+        field, shadow_info = _preserve_wash_shadow(shadow_source, keep, field, remove, exclude=shadow_ex)
+        shadow_info["synthetic"] = False
     # Optional vision-model keep regions: protect product a mask might miss.
     protected_regions = 0
     protected_pixels = 0
@@ -3545,11 +4044,24 @@ def wash_stage(
         final[restored_mask > 0] = restore_source[restored_mask > 0]
     if original is not None and stable_rescue is not None and stable_rescue.any():
         final[stable_rescue > 0] = original[stable_rescue > 0]
-    rim_mask = source_mask if source_mask is not None else mask
-    if rim_mask is not None and rim_mask.shape[:2] == final.shape[:2]:
+    rim_mask = mask if mask is not None else source_mask
+    if (
+        (WASH_SHADOW_KEEP or SYNTH_SHADOW)
+        and rim_mask is not None
+        and rim_mask.shape[:2] == final.shape[:2]
+    ):
         final, rim_info = _smooth_shadow_rim(final, restore_source, rim_mask)
     else:
-        rim_info = {"enabled": False, "triggered": False, "passes": 0, "before": {}, "after": {}}
+        # Clean-paper output has no natural shadow band to smooth; blending the
+        # original rim here would paste the removed shadow back as a grey halo.
+        rim_info = {
+            "enabled": False,
+            "triggered": False,
+            "passes": 0,
+            "before": {},
+            "after": {},
+            "skipped_clean": True,
+        }
 
     diff_gray = cv2.cvtColor(cv2.absdiff(image, final), cv2.COLOR_BGR2GRAY)
     eroded = cv2.erode(keep, _ellipse(2))
@@ -3618,8 +4130,26 @@ def wash_stage(
         "product_restored_fraction": float(restore_info.get("fraction", 0.0)),
         "wash_mask_extend_pixels": int(extend_info.get("added_pixels", 0)),
         "wash_mask_extend_fraction": float(extend_info.get("added_fraction", 0.0)),
+        "wash_shadow_matte_enabled": bool(matte_info.get("enabled")),
+        "wash_shadow_matte_peeled_pixels": int(matte_info.get("peeled_pixels", 0)),
+        "wash_shadow_matte_peeled_fraction": float(matte_info.get("peeled_fraction", 0.0)),
+        "wash_shadow_matte_candidate_pixels": int(matte_info.get("candidate_pixels", 0)),
+        "wash_shadow_matte_components": int(matte_info.get("components", 0)),
+        "wash_shadow_matte_aborted": bool(matte_info.get("aborted", False)),
+        "wash_shadow_margin_pruned_pixels": int(margin_trim_info.get("pruned_pixels", 0)),
+        "wash_shadow_rim_peel_enabled": bool(rim_peel_info.get("enabled", False)),
+        "wash_shadow_rim_peel_pixels": int(rim_peel_info.get("peeled_pixels", 0)),
+        "wash_shadow_rim_peel_fraction": float(rim_peel_info.get("peeled_fraction", 0.0)),
+        "wash_shadow_rim_peel_aborted": bool(rim_peel_info.get("aborted", False)),
         "wash_shadow_kept_pixels": int(shadow_info.get("kept_pixels", 0)),
         "wash_shadow_max_drop": float(shadow_info.get("max_drop", 0.0)),
+        "wash_shadow_mode": (
+            "synthetic"
+            if shadow_info.get("synthetic")
+            else ("natural" if WASH_SHADOW_KEEP else "off")
+        ),
+        "wash_synth_contact_max": float(shadow_info.get("contact_max", 0.0)),
+        "wash_synth_cast_max": float(shadow_info.get("cast_max", 0.0)),
         "wash_rim_smooth_passes": int(rim_info.get("passes", 0)),
         "wash_rim_rough_before": float((rim_info.get("before") or {}).get("rim_roughness", 0.0)),
         "wash_rim_rough_after": float((rim_info.get("after") or {}).get("rim_roughness", 0.0)),
@@ -3681,6 +4211,9 @@ def wash_stage(
         "guard": guard_info,
         "product_restore": restore_info,
         "mask_extend": extend_info,
+        "shadow_matte": matte_info,
+        "shadow_rim_peel": rim_peel_info,
+        "shadow_margin_trim": margin_trim_info,
         "shadow_keep": shadow_info,
         "rim_smooth": rim_info,
         },

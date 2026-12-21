@@ -146,6 +146,93 @@ def _read_item_manifest(zf: zipfile.ZipFile) -> Any:
     return None
 
 
+def _normalize_item_meta(payload: Any) -> dict[str, Any] | None:
+    """Return the item dict from a stored item_meta payload, or None."""
+    if not isinstance(payload, dict):
+        return None
+    item = payload.get("item")
+    if isinstance(item, dict) and item:
+        return item
+    return payload if payload else None
+
+
+def _image_meta_map(item_manifest: Any) -> dict[str, dict[str, str]]:
+    """Map zip image basenames to their optional part/meta file."""
+    mapping: dict[str, dict[str, str]] = {}
+    if not isinstance(item_manifest, dict):
+        return mapping
+    for row in item_manifest.get("images") or []:
+        if not isinstance(row, dict):
+            continue
+        name = os.path.basename(str(row.get("name") or row.get("zipEntry") or ""))
+        if not name:
+            continue
+        part = str(row.get("partNumber") or "")
+        raw_item = row.get("item") if isinstance(row.get("item"), dict) else None
+        meta_name = os.path.basename(str(row.get("itemMetaPath") or ""))
+        if not meta_name and part and raw_item:
+            meta_name = f"{_safe_name(part)}.json"
+        if not raw_item and not meta_name:
+            continue
+        mapping[name] = {"partNumber": part, "metaFile": meta_name}
+    return mapping
+
+
+def _batch_meta_map_path(batch_dir: Path) -> Path:
+    return batch_dir / "image_meta.json"
+
+
+def _load_batch_meta_map(batch_dir: Path) -> dict[str, dict[str, str]]:
+    path = _batch_meta_map_path(batch_dir)
+    if not path.is_file():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    return {str(k): v for k, v in data.items() if isinstance(v, dict)}
+
+
+def _merge_batch_meta_map(batch_dir: Path, entries: dict[str, dict[str, str]]) -> None:
+    if not entries:
+        return
+    merged = _load_batch_meta_map(batch_dir)
+    merged.update(entries)
+    path = _batch_meta_map_path(batch_dir)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(merged, indent=2, sort_keys=True), encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def _load_image_item_meta(
+    batch_dir: Path,
+    image_name: str,
+    meta_map: dict[str, dict[str, str]] | None = None,
+) -> tuple[dict[str, Any] | None, str, str]:
+    """Return (optional item metadata, partNumber, relative meta file)."""
+    mapping = meta_map if meta_map is not None else _load_batch_meta_map(batch_dir)
+    entry = mapping.get(image_name)
+    if not isinstance(entry, dict):
+        return None, "", ""
+    part = str(entry.get("partNumber") or "")
+    meta_name = os.path.basename(str(entry.get("metaFile") or ""))
+    if not meta_name:
+        return None, part, ""
+    meta_path = batch_dir / "item_meta" / meta_name
+    if not meta_path.is_file():
+        return None, part, ""
+    try:
+        payload = json.loads(meta_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None, part, ""
+    item = _normalize_item_meta(payload)
+    if not item:
+        return None, part, ""
+    return item, part, f"item_meta/{meta_name}"
+
+
 def _write_batch_manifest(batch_dir: Path, rows: dict[str, dict[str, str]]) -> None:
     manifest = batch_dir / "manifest.csv"
     fields = [
@@ -222,9 +309,11 @@ def _extract_zip(zip_path: Path, daily_root: Path, state: dict) -> dict:
         zf = zipfile.ZipFile(zip_path)
     except (OSError, zipfile.BadZipFile) as exc:
         return {"zip": str(zip_path), "status": "bad-zip", "error": str(exc), "added": 0}
+    extra_meta: dict[str, dict[str, str]] = {}
     with zf:
         inner_manifest = _read_daily_manifest(zf)
         item_manifest = _read_item_manifest(zf)
+        name_meta = _image_meta_map(item_manifest)
         for info in zf.infolist():
             if info.is_dir():
                 continue
@@ -255,6 +344,9 @@ def _extract_zip(zip_path: Path, daily_root: Path, state: dict) -> dict:
             original_name = str(entry_meta.get("originalName") or base)
             # Preserve a readable name; prefix batch date when the entry lacks one.
             out_name = _safe_name(base) if base.startswith(batch_date) else _safe_name(f"{batch_date}_{base}")
+            meta_entry = name_meta.get(base) or name_meta.get(original_name)
+            if meta_entry:
+                extra_meta[out_name] = meta_entry
             dest = images_dir / out_name
             tmp = dest.with_name(dest.name + ".part")
             try:
@@ -285,6 +377,7 @@ def _extract_zip(zip_path: Path, daily_root: Path, state: dict) -> dict:
             }
     if rows:
         _write_batch_manifest(batch_dir, rows)
+    _merge_batch_meta_map(batch_dir, extra_meta)
     if item_manifest is not None:
         item_dir = batch_dir / "item-manifests"
         item_dir.mkdir(parents=True, exist_ok=True)
@@ -309,6 +402,7 @@ def _extract_zip(zip_path: Path, daily_root: Path, state: dict) -> dict:
         "added": added,
         "duplicates": dupes,
         "itemMeta": extracted_meta,
+        "imageMeta": len(_load_batch_meta_map(batch_dir)),
         "processedAt": datetime.now().isoformat(timespec="seconds"),
     }
     state["batches"][batch_date] = {
@@ -324,6 +418,7 @@ def _extract_zip(zip_path: Path, daily_root: Path, state: dict) -> dict:
         "duplicates": dupes,
         "skipped": skipped,
         "itemMeta": extracted_meta,
+        "imageMeta": len(extra_meta),
     }
 
 
@@ -424,6 +519,16 @@ def _stage_one(job: dict) -> dict:
     out = Path(job["out"])
     max_dim = int(job["max_dim"])
     mode = job["mode"]
+    item_meta = job.get("item") if isinstance(job.get("item"), dict) and job.get("item") else None
+    base = {
+        "src": str(src),
+        "out": "",
+        "has_meta": bool(item_meta),
+        "partNumber": str(job.get("part") or ""),
+        "meta_file": str(job.get("meta_file") or ""),
+        "meta_text_product": False,
+        "meta_hanger_apparel": False,
+    }
     started = time.time()
     try:
         sys.path.insert(0, str(ROOT / "kit" / "server"))
@@ -431,7 +536,7 @@ def _stage_one(job: dict) -> dict:
 
         image = cv2.imread(str(src), cv2.IMREAD_COLOR)
         if image is None:
-            return {"src": str(src), "out": "", "status": "error", "error": "unreadable"}
+            return {**base, "status": "error", "error": "unreadable"}
         h, w = image.shape[:2]
         longest = max(h, w)
         if max_dim and longest > max_dim:
@@ -439,8 +544,15 @@ def _stage_one(job: dict) -> dict:
             image = cv2.resize(
                 image, (int(round(w * scale)), int(round(h * scale))), interpolation=cv2.INTER_AREA
             )
+        if item_meta:
+            meta_flags = {
+                "meta_text_product": bool(stage._meta_is_text_product(item_meta)),
+                "meta_hanger_apparel": bool(stage._meta_has_hanger(item_meta)),
+            }
+        else:
+            meta_flags = {}
         result = (
-            stage.wash_heal_stage(image)
+            stage.wash_heal_stage(image, item_meta=item_meta)
             if mode == "wash_heal"
             else stage.heal_stage(image)
             if mode == "heal"
@@ -451,7 +563,8 @@ def _stage_one(job: dict) -> dict:
         params = result.get("params") or {}
         info = result.get("lasso_info") or {}
         return {
-            "src": str(src),
+            **base,
+            **meta_flags,
             "out": str(out),
             "status": "ok",
             "mode": info.get("mode") or params.get("mode") or mode,
@@ -459,10 +572,11 @@ def _stage_one(job: dict) -> dict:
             "error": "",
         }
     except Exception as exc:  # noqa: BLE001
-        return {"src": str(src), "out": "", "status": "error", "error": str(exc)[:400]}
+        return {**base, "status": "error", "error": str(exc)[:400]}
 
 
-def _stage_batches(daily_root: Path, workers: int, max_dim: int, mode: str) -> list[dict]:
+def _stage_batches(daily_root: Path, workers: int, max_dim: int, mode: str, limit: int = 0) -> list[dict]:
+    retry_errors = os.environ.get("PIPELINE_TRAIN_RETRY_ERRORS", "0").strip().lower() in ("1", "true", "yes")
     jobs: list[dict] = []
     for batch_dir in sorted(daily_root.iterdir()):
         if not batch_dir.is_dir():
@@ -477,16 +591,22 @@ def _stage_batches(daily_root: Path, workers: int, max_dim: int, mode: str) -> l
         if pairs_path.is_file():
             try:
                 for row in csv.DictReader(pairs_path.read_text(encoding="utf-8").splitlines()):
-                    if row.get("status") == "ok" and row.get("original"):
-                        done_srcs.add(row["original"])
+                    original = row.get("original") or ""
+                    if not original:
+                        continue
+                    status = (row.get("status") or "").strip().lower()
+                    if status == "ok" or (status == "error" and not retry_errors):
+                        done_srcs.add(original)
             except OSError:
                 pass
+        meta_map = _load_batch_meta_map(batch_dir)
         for src in sorted(images_dir.glob("*")):
             if src.suffix.lower() not in IMAGE_SUFFIXES:
                 continue
             if src.name in done_srcs:
                 continue
             out = staged_dir / f"{src.stem}__clean.png"
+            item_meta, part, meta_file = _load_image_item_meta(batch_dir, src.name, meta_map)
             jobs.append(
                 {
                     "batch": batch_dir.name,
@@ -495,8 +615,13 @@ def _stage_batches(daily_root: Path, workers: int, max_dim: int, mode: str) -> l
                     "original": src.name,
                     "max_dim": max_dim,
                     "mode": mode,
+                    "item": item_meta,
+                    "part": part,
+                    "meta_file": meta_file,
                 }
             )
+    if limit and limit > 0:
+        jobs = jobs[:limit]
     results: list[dict] = []
     if not jobs:
         return results
@@ -536,8 +661,25 @@ def _stage_batches(daily_root: Path, workers: int, max_dim: int, mode: str) -> l
                 "status": rec.get("status", ""),
                 "elapsed_s": str(rec.get("elapsed_s", "")),
                 "error": rec.get("error", ""),
+                "has_meta": "yes" if rec.get("has_meta") else "no",
+                "partNumber": rec.get("partNumber", ""),
+                "meta_file": rec.get("meta_file", ""),
+                "meta_text_product": "yes" if rec.get("meta_text_product") else "no",
+                "meta_hanger_apparel": "yes" if rec.get("meta_hanger_apparel") else "no",
             }
-        fields = ["original", "cleaned", "mode", "status", "elapsed_s", "error"]
+        fields = [
+            "original",
+            "cleaned",
+            "mode",
+            "status",
+            "elapsed_s",
+            "error",
+            "has_meta",
+            "partNumber",
+            "meta_file",
+            "meta_text_product",
+            "meta_hanger_apparel",
+        ]
         tmp = pairs_path.with_suffix(".tmp")
         with tmp.open("w", newline="", encoding="utf-8") as fh:
             writer = csv.DictWriter(fh, fieldnames=fields, lineterminator="\n")
@@ -690,6 +832,30 @@ def cmd_run(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_stage(args: argparse.Namespace) -> int:
+    """Stage pending pairs only (resumable, optional chunk limit for overnight runs)."""
+    daily_root = Path(args.daily)
+    daily_root.mkdir(parents=True, exist_ok=True)
+    started = time.time()
+    results = _stage_batches(
+        daily_root,
+        args.workers,
+        args.stage_dim,
+        args.mode,
+        limit=args.limit,
+    )
+    payload = {
+        "processed": len(results),
+        "ok": sum(1 for r in results if r.get("status") == "ok"),
+        "error": sum(1 for r in results if r.get("status") == "error"),
+        "withMeta": sum(1 for r in results if r.get("has_meta")),
+        "elapsed_s": round(time.time() - started, 1),
+        "errors": [r for r in results if r.get("status") == "error"][:10],
+    }
+    print(json.dumps(payload, indent=2))
+    return 0
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="Training data intake pipeline for Photo Pipeline.")
     sub = ap.add_subparsers(dest="cmd")
@@ -707,9 +873,17 @@ def main() -> int:
             p.add_argument("--eval-dim", type=int, default=900)
             p.add_argument("--workers", type=int, default=1)
             p.add_argument("--mode", default="wash_heal")
+    p_stage = sub.add_parser("stage")
+    p_stage.add_argument("--daily", default=str(DEFAULT_DAILY))
+    p_stage.add_argument("--stage-dim", type=int, default=1600)
+    p_stage.add_argument("--workers", type=int, default=1)
+    p_stage.add_argument("--mode", default="wash_heal")
+    p_stage.add_argument("--limit", type=int, default=0, help="max images to stage this invocation (0=all)")
     args = ap.parse_args()
     if args.cmd == "status":
         return cmd_status(args)
+    if args.cmd == "stage":
+        return cmd_stage(args)
     return cmd_run(args)
 
 

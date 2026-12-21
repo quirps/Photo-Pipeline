@@ -230,6 +230,8 @@ CLOSEUP_SPOT_MIN_CHANGED_PCT = 2.0
 EDGE_SHADOW_DELTA_FAIL = 1.5
 INNER_RIM_ROUGHNESS_FAIL = 2.5
 SUBTLE_EDIT_CHANGED_PCT = 8.0
+ABS_SHADOW_FAIL = float(os.environ.get("PIPELINE_ABS_SHADOW_FAIL", "8.0"))
+RIM_SHADOW_FAIL = float(os.environ.get("PIPELINE_RIM_SHADOW_FAIL", "3.0"))
 ERASED_ATTACHED_PCT_FAIL = 1.0
 ERASED_ATTACHED_SCORE_FAIL = 8.0
 ERASED_ATTACHED_STRONG_EDGE = 150.0
@@ -327,6 +329,8 @@ def _failure_modes(rec: dict, comment: str) -> list[str]:
     score = float(rec.get("birthmark_score") or 0.0)
     mark_score = float(rec["mark_score"]) if "mark_score" in rec else score
     shadow_score = float(rec.get("shadow_score") or 0.0)
+    abs_shadow = float(rec.get("abs_shadow_score") or 0.0)
+    rim_shadow = float(rec.get("rim_shadow_score") or 0.0)
     changed_pct = float(rec.get("changed_pct_gt8") or 0.0)
     erased_pct = float(rec.get("erased_attached_pct") or 0.0)
     erased_score = float(rec.get("erased_attached_score") or 0.0)
@@ -360,6 +364,8 @@ def _failure_modes(rec: dict, comment: str) -> list[str]:
             if spot_score >= 10.0 and changed_pct >= CLOSEUP_SPOT_MIN_CHANGED_PCT:
                 modes.add("closeup_artifact")
         else:
+            if rim_shadow >= RIM_SHADOW_FAIL:
+                modes.add("shadow_residue")
             if not phantom:
                 border_erased = _erased_border_signal(rec)
                 if not border_erased:
@@ -367,7 +373,7 @@ def _failure_modes(rec: dict, comment: str) -> list[str]:
                         modes.add("backdrop_patch")
                     elif mark_score > 0.5:
                         modes.add("minor_backdrop_mark")
-                    if shadow_score >= SHADOW_RESIDUE_FAIL:
+                    if shadow_score >= SHADOW_RESIDUE_FAIL or abs_shadow >= ABS_SHADOW_FAIL:
                         modes.add("shadow_residue")
                 outline_kind = str(rec.get("outline_kind") or "halo")
                 if outline >= OUTLINE_HALO_FAIL and outline_kind != "shadow_edge":
@@ -395,6 +401,8 @@ def _failure_modes(rec: dict, comment: str) -> list[str]:
         elif (
             mark_score <= 0.5
             and shadow_score < SHADOW_RESIDUE_FAIL
+            and abs_shadow < ABS_SHADOW_FAIL
+            and rim_shadow < RIM_SHADOW_FAIL
             and prod <= 2.0
             and outline < OUTLINE_HALO_FAIL
             and prop_score < PROP_FAIL
@@ -432,14 +440,21 @@ def _quality_pass(rec: dict, comment: str = "") -> bool:
         return True
     if _erased_attached_signal(rec) or _erased_border_signal(rec):
         return False
-    # Phantom metric noise on a practically unchanged frame is not a failure.
-    if _is_phantom(rec):
+    rim_shadow = float(rec.get("rim_shadow_score") or 0.0)
+    # Phantom metric noise on a practically unchanged frame is not a failure,
+    # but shadow bordering the product still counts even when little changed.
+    if _is_phantom(rec) and rim_shadow < RIM_SHADOW_FAIL:
         return True
     mark_score = float(rec["mark_score"]) if "mark_score" in rec else float(rec.get("birthmark_score") or 0.0)
     shadow_score = float(rec.get("shadow_score") or 0.0)
+    abs_shadow = float(rec.get("abs_shadow_score") or 0.0)
     if mark_score > 0.5:
         return False
-    if shadow_score >= SHADOW_RESIDUE_FAIL:
+    if (
+        shadow_score >= SHADOW_RESIDUE_FAIL
+        or abs_shadow >= ABS_SHADOW_FAIL
+        or rim_shadow >= RIM_SHADOW_FAIL
+    ):
         return False
     outline_score = float(rec.get("outline_score") or 0.0)
     if outline_score >= OUTLINE_HALO_FAIL and str(rec.get("outline_kind") or "halo") != "shadow_edge":

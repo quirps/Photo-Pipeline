@@ -1,0 +1,278 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mock folder import</title>
+<link rel="icon" href="/icon-192.png">
+<style>
+  :root { color-scheme: dark; --bg:#0b0d10; --panel:#151a20; --line:#2a323c; --text:#eef2f7; --muted:#9aa6b2; --ok:#34d399; --warn:#f5b94c; --bad:#f87171; --accent:#7aa2f7; }
+  * { box-sizing: border-box; }
+  body { margin:0; background: radial-gradient(900px 500px at 50% -10%, #1a2434 0%, var(--bg) 60%); color:var(--text); font:14px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif; padding:20px; }
+  header { display:flex; align-items:center; gap:14px; flex-wrap:wrap; margin-bottom:16px; }
+  header h1 { margin:0; font-size:20px; }
+  header .sub { color:var(--muted); font-size:12px; }
+  header .spacer { flex:1; }
+  a.btn, button { font:inherit; cursor:pointer; text-decoration:none; }
+  .btn { background:#1a2130; color:#dfe8fb; border:1px solid #33415c; border-radius:9px; padding:7px 12px; font-weight:600; font-size:12.5px; display:inline-block; }
+  .btn:hover { border-color:#5a6b91; }
+  .btn.primary { background:linear-gradient(115deg,#4c1d95,#7c3aed,#a855f7); border-color:#b58cff; color:#fff; }
+  .btn:disabled { opacity:.45; cursor:default; }
+  .panel { background:var(--panel); border:1px solid var(--line); border-radius:14px; padding:16px; max-width:860px; }
+  label.field { display:block; margin:0 0 12px; }
+  label.field span { display:block; color:var(--muted); font-size:12px; margin-bottom:4px; }
+  input[type=text], select { width:100%; padding:9px 10px; border-radius:9px; border:1px solid var(--line); background:#0d1218; color:var(--text); font:inherit; }
+  .drop { border:1px dashed #4a5568; border-radius:12px; padding:16px; text-align:center; color:var(--muted); margin:6px 0 12px; }
+  .drop strong { color:var(--text); }
+  .row { display:flex; gap:14px; flex-wrap:wrap; align-items:center; }
+  .row label { color:var(--muted); font-size:12.5px; display:flex; gap:6px; align-items:center; }
+  .hint { color:var(--muted); font-size:12px; }
+  .note { color:var(--muted); font-size:12px; border-left:2px solid #3b4a63; padding-left:10px; margin:12px 0; }
+  .thumbs { display:grid; grid-template-columns:repeat(auto-fill,minmax(92px,1fr)); gap:8px; margin:8px 0 14px; }
+  .thumb { position:relative; border:1px solid var(--line); border-radius:8px; overflow:hidden; aspect-ratio:1; background:#0a0e13; }
+  .thumb img { width:100%; height:100%; object-fit:cover; display:block; }
+  .thumb span { position:absolute; left:0; right:0; bottom:0; background:rgba(0,0,0,.6); font-size:10px; padding:2px 4px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .list { margin:14px 0 0; padding:0; list-style:none; font-size:12.5px; }
+  .list li { display:flex; gap:8px; padding:5px 0; border-bottom:1px solid #1e252e; }
+  .list li:last-child { border-bottom:0; }
+  .list .name { flex:1; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .st { font-family:ui-monospace,Consolas,monospace; font-size:11.5px; color:var(--muted); }
+  .st.ok { color:var(--ok); } .st.bad { color:var(--bad); } .st.run { color:var(--warn); }
+  .result { margin-top:14px; padding:10px 12px; border-radius:10px; border:1px solid #2f7a55; background:#10241b; color:#c9f7e1; display:none; }
+  .result.bad { border-color:#5b2a2a; background:#241417; color:#fecaca; }
+</style>
+</head>
+<body>
+<header>
+  <div>
+    <h1>Mock folder import</h1>
+    <div class="sub">Load images from a folder instead of the phone camera, then test the staging board.</div>
+  </div>
+  <div class="spacer"></div>
+  <a class="btn" href="/stage">Staging board</a>
+  <a class="btn" href="/review">Review cockpit</a>
+  <a class="btn" href="/">Home</a>
+</header>
+
+<main class="panel">
+  <label class="field">
+    <span>Part / barcode</span>
+    <input id="barcode" type="text" placeholder="MOCK-001" autocomplete="off">
+  </label>
+
+  <div class="drop">
+    <strong>Choose a folder</strong> of product images (JPEG/PNG/WebP).<br>
+    <span id="folder-note">No folder chosen yet.</span>
+    <input id="folder" type="file" accept="image/*" webkitdirectory multiple directory hidden>
+    <div style="margin-top:10px"><button class="btn" id="pick" type="button">Select folder</button></div>
+  </div>
+
+  <div class="row">
+    <label><input id="instant" type="checkbox" checked> Instant mock (no rembg; image is its own stage)</label>
+    <label><input id="suffix" type="checkbox" checked> Add a run suffix to the barcode</label>
+    <label><input id="transparent" type="checkbox"> Transparent item</label>
+  </div>
+  <div class="row" style="margin-top:8px">
+    <label>Real stage mode
+      <select id="mode" disabled>
+        <option value="wash_heal" selected>wash_heal (blend + heal)</option>
+        <option value="heal">heal</option>
+        <option value="wash">wash</option>
+        <option value="clean">clean</option>
+        <option value="light">light</option>
+      </select>
+    </label>
+    <span class="hint">Instant mock populates the UI immediately. Real stage runs the actual background remover and is slower.</span>
+  </div>
+
+  <div class="note">
+    Instant mock writes the chosen image as both the original and the cleaned result and marks the frame pass. Use it to test layout, eval badges, Original/Retake, brush strokes and publish flow; use Real stage when you need actual removal.
+  </div>
+
+  <div class="thumbs" id="thumbs"></div>
+
+  <button class="btn primary" id="import" type="button" disabled>Import folder</button>
+  <ul class="list" id="list"></ul>
+  <div class="result" id="result"></div>
+</main>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const IMAGE_RE = /\.(jpe?g|png|webp)$/i;
+let files = [];
+let barcodeDirty = false;
+let importing = false;
+
+function sanitize(value) {
+  return String(value || "").toUpperCase().replace(/[^A-Z0-9._-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40);
+}
+
+function naturalCompare(a, b) {
+  return a.localeCompare(b, undefined, { numeric: true, sensitivity: "base" });
+}
+
+function stamp() {
+  const d = new Date();
+  const p = (n) => String(n).padStart(2, "0");
+  return `${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`;
+}
+
+function folderName() {
+  const first = files[0];
+  const rel = first && (first.webkitRelativePath || "");
+  const top = rel.split("/")[0] || "";
+  return top.replace(/[^A-Za-z0-9._-]+/g, "-");
+}
+
+function renderThumbs() {
+  const box = $("thumbs");
+  box.innerHTML = "";
+  files.slice(0, 60).forEach((file) => {
+    const cell = document.createElement("div");
+    cell.className = "thumb";
+    const img = document.createElement("img");
+    img.loading = "lazy";
+    img.alt = "";
+    img.src = URL.createObjectURL(file);
+    img.onload = () => URL.revokeObjectURL(img.src);
+    const name = document.createElement("span");
+    name.textContent = file.name;
+    cell.append(img, name);
+    box.appendChild(cell);
+  });
+}
+
+function setFiles(selected) {
+  files = Array.from(selected || []).filter((file) => IMAGE_RE.test(file.name)).sort((a, b) => naturalCompare(a.name, b.name));
+  $("folder-note").textContent = files.length
+    ? `${files.length} image(s) from ${folderName() || "folder"}`
+    : "No usable images in that folder.";
+  if (!barcodeDirty) {
+    $("barcode").value = files.length ? "MOCK-" + sanitize(folderName() || "FOLDER") : "";
+  }
+  $("import").disabled = !files.length || importing;
+  renderThumbs();
+}
+
+function row(name) {
+  const li = document.createElement("li");
+  const span = document.createElement("span");
+  span.className = "name";
+  span.textContent = name;
+  const state = document.createElement("span");
+  state.className = "st";
+  state.textContent = "queued";
+  li.append(span, state);
+  $("list").appendChild(li);
+  return state;
+}
+
+function dimensions(file) {
+  return new Promise((resolve) => {
+    const url = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => { URL.revokeObjectURL(url); resolve([img.naturalWidth || 1200, img.naturalHeight || 1200]); };
+    img.onerror = () => { URL.revokeObjectURL(url); resolve([1200, 1200]); };
+    img.src = url;
+  });
+}
+
+async function importOne(file, barcode, instant, mode, transparent) {
+  const form = new FormData();
+  form.append("file", file, file.name || "mock.jpg");
+  form.append("barcode", barcode);
+  form.append("fast", "1");
+  if (transparent) form.append("transparent", "1");
+  if (instant) {
+    const [width, height] = await dimensions(file);
+    const stageinfo = {
+      mode: "mock",
+      mask_source: "mock",
+      params: { mock: true },
+      metrics: {
+        width, height, dimensions_match: true,
+        object_mask_coverage: 0.35, changed_fraction: 0.0,
+        product_delta_max: 0, seam_delta: 0,
+        background_p90: 235, background_l: 235,
+        product_l: 110, product_contrast: 125,
+        highlight_clip_fraction: 0.0, defect_pixels: 0
+      },
+      rule: { ok: true, verdict: "pass", checks: [{ name: "mock", ok: true, detail: "Mock folder import for UI/UX testing." }] }
+    };
+    form.append("original", file, file.name || "mock.jpg");
+    form.append("prestaged", "1");
+    form.append("stageinfo", JSON.stringify(stageinfo));
+  } else {
+    form.append("stage_mode", transparent ? "heal" : mode);
+  }
+  const response = await fetch("/upload", { method: "POST", body: form });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(data.error || `upload returned ${response.status}`);
+  return data;
+}
+
+async function runImport() {
+  if (importing || !files.length) return;
+  importing = true;
+  $("import").disabled = true;
+  $("result").style.display = "none";
+  $("list").innerHTML = "";
+  const base = sanitize($("barcode").value) || "MOCK";
+  const barcode = $("suffix").checked ? `${base}-${stamp()}` : base;
+  const instant = $("instant").checked;
+  const mode = $("mode").value;
+  const transparent = $("transparent").checked;
+  const rows = new Map();
+  files.forEach((file) => rows.set(file, row(file.name)));
+  let done = 0;
+  const failed = [];
+  const queue = files.slice();
+  const workers = Array.from({ length: Math.min(2, queue.length) }, async () => {
+    while (queue.length) {
+      const file = queue.shift();
+      const state = rows.get(file);
+      state.className = "st run";
+      state.textContent = instant ? "mock" : "staging";
+      try {
+        await importOne(file, barcode, instant, mode, transparent);
+        done += 1;
+        state.className = "st ok";
+        state.textContent = instant ? "done" : "queued";
+      } catch (error) {
+        failed.push(`${file.name}: ${error.message || error}`);
+        state.className = "st bad";
+        state.textContent = "failed";
+      }
+    }
+  });
+  await Promise.all(workers);
+  importing = false;
+  $("import").disabled = !files.length;
+  const box = $("result");
+  box.className = "result" + (failed.length ? " bad" : "");
+  box.style.display = "block";
+  box.innerHTML = "";
+  const line = document.createElement("div");
+  line.textContent = failed.length
+    ? `Imported ${done}/${files.length} into ${barcode}; ${failed.length} failed.`
+    : `Imported ${done} image(s) into ${barcode}.`;
+  box.appendChild(line);
+  if (failed.length) {
+    const ul = document.createElement("ul");
+    failed.forEach((msg) => { const li = document.createElement("li"); li.textContent = msg; ul.appendChild(li); });
+    box.appendChild(ul);
+  }
+  const links = document.createElement("div");
+  links.style.marginTop = "8px";
+  links.innerHTML = `<a class="btn" href="/stage">Open staging board</a> <a class="btn" href="/review">Open review cockpit</a>`;
+  box.appendChild(links);
+}
+
+$("pick").addEventListener("click", () => $("folder").click());
+$("folder").addEventListener("change", (event) => setFiles(event.target.files));
+$("barcode").addEventListener("input", () => { barcodeDirty = true; });
+$("instant").addEventListener("change", () => { $("mode").disabled = $("instant").checked; });
+$("import").addEventListener("click", runImport);
+</script>
+</body>
+</html>
