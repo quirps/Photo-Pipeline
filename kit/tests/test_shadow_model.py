@@ -48,6 +48,22 @@ def test_refine_mask_caps_peel_fraction():
     assert (out > 0).sum() >= total - int(0.05 * total)
 
 
+def test_refine_mask_band_limits_peel_depth():
+    img = np.full((128, 128, 3), 230, np.uint8)
+    mask = np.zeros((128, 128), np.uint8)
+    mask[16:112, 16:112] = 255
+    prob = np.zeros((128, 128), np.float32)
+    prob[16:112, 48:112] = 1.0
+    out, info = shadow_model.refine_mask_with_shadow_model(
+        img, mask, prob_map=prob, threshold=0.5, max_peel_frac=1.0, band_pct=8.0
+    )
+    assert info["band_px"] == 10
+    assert info["peeled_pixels"] > 0
+    # pixels deeper than 10px inside the silhouette are preserved
+    assert (out[60, 40] == 255).all()
+    assert (out[60, 105] == 0).all()
+
+
 def test_estimate_paper_ignores_dark_product():
     img = np.full((80, 80, 3), 235, np.uint8)
     img[20:60, 20:60] = 30

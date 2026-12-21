@@ -25,6 +25,7 @@ import numpy as np
 FEATURE_CHANNELS = 9
 DEFAULT_THRESHOLD = 0.5
 DEFAULT_MAX_PEEL_FRAC = 0.35
+DEFAULT_BAND_PCT = 0.0
 
 _MODEL_CACHE: dict[str, Any] = {}
 
@@ -238,13 +239,15 @@ def refine_mask_with_shadow_model(
     max_peel_frac: float | None = None,
     prob_map: np.ndarray | None = None,
     model_path: str | Path | None = None,
+    band_pct: float | None = None,
 ) -> tuple[np.ndarray, dict[str, Any]]:
     """Remove predicted shadow pixels from the product mask.
 
     Only peel components touching the mask silhouette (shadow hangs off the
     product edge), never isolated dark regions inside the product. Peel area is
-    capped at ``max_peel_frac`` of the mask so a bad prediction cannot erase the
-    whole product.
+    capped at ``max_peel_frac`` of the mask and optionally limited to an outer
+    rim band (``band_pct`` of the short side) so a bad prediction on a dark
+    product interior cannot erase the product body.
     """
     info: dict[str, Any] = {
         "enabled": True,
@@ -253,6 +256,7 @@ def refine_mask_with_shadow_model(
         "candidate_pixels": 0,
         "components": 0,
         "threshold": float(DEFAULT_THRESHOLD if threshold is None else threshold),
+        "band_px": 0,
         "aborted": False,
     }
     if mask is None or not (mask > 0).any():
@@ -268,6 +272,11 @@ def refine_mask_with_shadow_model(
         if max_peel_frac is None
         else max_peel_frac
     )
+    band_value = float(
+        os.environ.get("PIPELINE_SHADOW_MODEL_BAND_PCT", DEFAULT_BAND_PCT)
+        if band_pct is None
+        else band_pct
+    )
     info["threshold"] = thr
     try:
         prob = prob_map if prob_map is not None else shadow_prob_map(image_bgr, path=model_path)
@@ -279,6 +288,12 @@ def refine_mask_with_shadow_model(
     kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (13, 13))
     boundary = m & (cv2.dilate((~m).astype(np.uint8), kernel) > 0)
     peel = m & (prob > thr)
+    if band_value > 0.0:
+        short = float(min(mask.shape[:2]))
+        band_px = max(1, int(round(short * band_value / 100.0)))
+        info["band_px"] = band_px
+        dist_in = cv2.distanceTransform(m.astype(np.uint8), cv2.DIST_L2, 3)
+        peel = peel & (dist_in <= float(band_px))
     info["candidate_pixels"] = int(peel.sum())
     if not peel.any():
         return mask, info
