@@ -290,9 +290,46 @@ class SettingsActivity : Activity() {
         val workToken = token.text.toString().trim()
         val homeBase = DiagUploader.stageServer(stageServer.text.toString())
         val homeToken = stageToken.text.toString().trim()
-        BatchReturn.postLatest(applicationContext, workBase, workToken, homeBase, homeToken) { msg ->
-            runOnUiThread { status.text = msg }
+        val (dialog, message, bar) = showTransferDialog("Post staged results to work server")
+        message.text = "Checking home server for the latest staged batch..."
+        status.text = message.text
+        bar.isIndeterminate = true
+        var lastPercent = -1
+        val progress: (String, Long, Long) -> Unit = { label, sent, total ->
+            val pct = if (total > 0) ((sent * 1000L) / total).toInt().coerceIn(0, 1000) else -1
+            if (pct != lastPercent) {
+                lastPercent = pct
+                runOnUiThread {
+                    if (pct > 0) {
+                        bar.isIndeterminate = false
+                        bar.max = 1000
+                        bar.progress = pct
+                        val pctText = "%.0f".format(pct / 10.0)
+                        message.text = "$label ${formatMb(sent)} / ${formatMb(total)} MB ($pctText%)"
+                    } else {
+                        bar.isIndeterminate = true
+                        message.text = if (total > 0) {
+                            "$label ${formatMb(sent)} / ${formatMb(total)} MB"
+                        } else {
+                            label
+                        }
+                    }
+                    status.text = message.text
+                }
+            }
         }
+        BatchReturn.postLatest(
+            applicationContext,
+            workBase,
+            workToken,
+            homeBase,
+            homeToken,
+            onStatus = { msg -> runOnUiThread { status.text = msg } },
+            onProgress = progress,
+            onDone = { ok, msg ->
+                finishTransfer(dialog, message, bar, msg, ok = ok, indeterminate = !ok)
+            }
+        )
     }
 
     private fun sendBatchToHome() {

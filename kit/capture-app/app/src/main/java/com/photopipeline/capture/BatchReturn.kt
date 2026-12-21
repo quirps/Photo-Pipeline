@@ -6,6 +6,7 @@ import android.os.Looper
 import android.widget.Toast
 import org.json.JSONObject
 import java.io.File
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Implicit return leg for batch staging, with persistence + healing:
@@ -22,6 +23,7 @@ object BatchReturn {
     private const val KEY_PENDING = "batch_return_pending"
     private const val POLL_MS = 5000L
     private const val DEADLINE_MS = 30 * 60 * 1000L
+    private val posting = AtomicBoolean(false)
 
     fun start(
         context: Context,
@@ -113,6 +115,15 @@ object BatchReturn {
         return latest
     }
 
+    private fun isUsableZip(file: File): Boolean {
+        if (!file.isFile || file.length() < 1024) return false
+        return try {
+            java.util.zip.ZipFile(file).use { zf -> zf.size() > 0 }
+        } catch (_: Exception) {
+            false
+        }
+    }
+
     private fun fetchAndPost(
         app: Context,
         workBase: String,
@@ -120,13 +131,35 @@ object BatchReturn {
         homeBase: String,
         homeToken: String,
         name: String,
-        resultsUrl: String
+        resultsUrl: String,
+        onProgress: ((String, Long, Long) -> Unit)? = null
     ): JSONObject {
         val stem = name.removeSuffix(".zip")
         val url = resultsUrl.ifBlank { "/daily-batches/$stem/results.zip" }
         val zipFile = File(app.filesDir, "results-$stem.zip")
-        val bytes = ServerClient.downloadFile(homeBase, url, homeToken, zipFile)
-        AppLog.i("daily", "batch return: downloaded results $name (${bytes}B) from home")
+        val bytes: Long
+        if (isUsableZip(zipFile)) {
+            bytes = zipFile.length()
+            AppLog.i("daily", "batch return: reusing cached results $name (${bytes}B)")
+            onProgress?.invoke("Using cached results $name", bytes, bytes)
+        } else {
+            zipFile.delete()
+            onProgress?.invoke("Downloading staged results from home", 0L, 0L)
+            bytes = try {
+                ServerClient.downloadFile(homeBase, url, homeToken, zipFile) { sent, total ->
+                    onProgress?.invoke("Downloading staged results", sent, total)
+                }
+            } catch (e: Exception) {
+                zipFile.delete()
+                throw e
+            }
+            if (!isUsableZip(zipFile)) {
+                zipFile.delete()
+                throw IllegalStateException("home returned an invalid results zip ($bytes bytes)")
+            }
+            AppLog.i("daily", "batch return: downloaded results $name (${bytes}B) from home")
+        }
+        onProgress?.invoke("Posting $name to work server", 0L, bytes)
         val response = ServerClient.uploadRawFile(
             base = workBase,
             path = "/api/batch/results",
@@ -134,7 +167,9 @@ object BatchReturn {
             file = zipFile,
             filename = name,
             mime = "application/zip"
-        )
+        ) { sent, total ->
+            onProgress?.invoke("Posting staged results to work server", sent, total)
+        }
         zipFile.delete()
         return response
     }
@@ -197,7 +232,9 @@ object BatchReturn {
                 "daily",
                 "batch return: work server ingested $name applied=$applied skipped=$skipped errors=$errors"
             )
-            clearPending(app)
+            if (applied > 0) {
+                clearPending(app)
+            }
             val suffix = if (errors > 0) ", $errors error(s)" else ""
             toast(app, "Batch staged & returned: $applied image(s) applied$suffix")
             reportRemaining(app, workBase, workToken)
@@ -231,25 +268,44 @@ object BatchReturn {
         workToken: String,
         homeBase: String,
         homeToken: String,
-        onStatus: (String) -> Unit
+        onStatus: (String) -> Unit,
+        onProgress: ((String, Long, Long) -> Unit)? = null,
+        onDone: ((Boolean, String) -> Unit)? = null
     ) {
         val app = context.applicationContext
+        if (!posting.compareAndSet(false, true)) {
+            val busy = "Already posting the staged results; wait for the current attempt."
+            onStatus(busy)
+            onDone?.invoke(false, busy)
+            return
+        }
         Thread({
             try {
                 onStatus("Looking for latest staged batch on home server...")
+                onProgress?.invoke("Checking home server for the latest staged batch", 0L, 0L)
                 val latest = findDoneBatch(homeBase, homeToken)
                 if (latest == null) {
-                    onStatus("No finished staged batch found on home server.")
+                    val msg = "No finished staged batch found on home server."
+                    onStatus(msg)
+                    onDone?.invoke(false, msg)
                     return@Thread
                 }
                 val name = latest.optString("name")
                 val resultsUrl = latest.optString("resultsUrl")
                 onStatus("Posting $name to work server...")
-                val response = fetchAndPost(app, workBase, workToken, homeBase, homeToken, name, resultsUrl)
+                val response = fetchAndPost(
+                    app, workBase, workToken, homeBase, homeToken, name, resultsUrl, onProgress
+                )
                 val applied = response.optInt("applied", 0)
                 val skipped = response.optInt("skipped", 0)
                 val errors = response.optInt("errors", 0)
                 var msg = "Posted $name: applied=$applied skipped=$skipped errors=$errors"
+                val firstError = response.optJSONArray("errorDetail")
+                    ?.optJSONObject(0)?.optString("error").orEmpty()
+                val firstSkipped = response.optJSONArray("skippedDetail")
+                    ?.optJSONObject(0)?.optString("reason").orEmpty()
+                if (errors > 0 && firstError.isNotBlank()) msg += "\nFirst error: $firstError"
+                if (skipped > 0 && firstSkipped.isNotBlank()) msg += "\nFirst skipped: $firstSkipped"
                 try {
                     val failed = ServerClient.getJson(workBase, "/api/batch/returns/failed", workToken)
                     val remaining = failed.optJSONObject("counts")?.optInt("failed", 0) ?: 0
@@ -258,10 +314,32 @@ object BatchReturn {
                 }
                 AppLog.i("daily", msg.replace("\n", " | "))
                 onStatus(msg)
-                toast(app, "Posted staged results: $applied applied")
+                val ok = applied > 0
+                toast(
+                    app,
+                    if (ok && errors == 0) "Posted staged results: $applied applied"
+                    else "Posted with issues: applied=$applied errors=$errors"
+                )
+                onDone?.invoke(ok, msg)
             } catch (e: Exception) {
-                AppLog.e("daily", "manual return failed: ${e.message}")
-                onStatus("Return failed: ${e.message}")
+                val raw = e.message ?: e.javaClass.simpleName
+                val msg = when {
+                    raw.contains("HTTP 404") ->
+                        "Work PC server has no /api/batch/results (HTTP 404).\n" +
+                            "Update the work PC server code and restart it, then tap Post again.\n" +
+                            "The results zip is cached on the phone."
+                    raw.contains("HTTP 401") ->
+                        "Work PC rejected the token (HTTP 401). Check Pipeline token in Settings."
+                    raw.contains("HTTP 422") ->
+                        "Work PC rejected the results zip (HTTP 422): $raw"
+                    else -> "Return failed: $raw"
+                }
+                AppLog.e("daily", "manual return failed: $raw")
+                onStatus(msg)
+                toast(app, msg.lineSequence().first().take(160))
+                onDone?.invoke(false, msg)
+            } finally {
+                posting.set(false)
             }
         }, "batch-return-manual").apply {
             isDaemon = true
