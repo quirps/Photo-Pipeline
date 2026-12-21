@@ -2,6 +2,7 @@ package com.photopipeline.capture
 
 import android.app.Activity
 import android.app.AlertDialog
+import android.app.Dialog
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -15,6 +16,7 @@ import android.os.Looper
 import android.view.Gravity
 import android.view.ViewGroup
 import android.widget.Button
+import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -505,13 +507,89 @@ class StatusActivity : Activity() {
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
         ))
         loadThumb(photo, image)
+        holder.isClickable = true
+        holder.contentDescription = "Open ${photo.label}"
+        holder.setOnClickListener { showPhotoViewer(photo) }
         return holder
     }
 
-    private fun loadThumb(photo: Photo, target: ImageView) {
+    /** Full-screen viewer for a status image; tap anywhere to close. */
+    private fun showPhotoViewer(photo: Photo) {
+        val dialog = Dialog(this, android.R.style.Theme_Black_NoTitleBar_Fullscreen)
+        val rootView = FrameLayout(this)
+        rootView.setBackgroundColor(Color.rgb(6, 8, 12))
+
+        val image = ImageView(this)
+        image.scaleType = ImageView.ScaleType.FIT_CENTER
+        rootView.addView(image, FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
+        ))
+
+        val caption = TextView(this)
+        caption.setTextColor(Color.rgb(235, 238, 245))
+        caption.textSize = 13f
+        caption.setPadding(dp(14), dp(14), dp(14), dp(6))
+        caption.text = "${photo.barcode}  ${photo.label}  ${photo.statusText}"
+        rootView.addView(caption, FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP
+        ))
+
+        val hint = TextView(this)
+        hint.setTextColor(Color.rgb(150, 160, 175))
+        hint.textSize = 12f
+        hint.gravity = Gravity.CENTER
+        hint.setPadding(0, dp(8), 0, dp(16))
+        hint.text = "Tap to close"
+        rootView.addView(hint, FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM
+        ))
+
+        val loading = TextView(this)
+        loading.setTextColor(Color.rgb(180, 190, 205))
+        loading.textSize = 13f
+        loading.gravity = Gravity.CENTER
+        loading.text = "Loading image..."
+        rootView.addView(loading, FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER
+        ))
+
+        rootView.setOnClickListener { dialog.dismiss() }
+        dialog.setContentView(rootView)
+        dialog.show()
+
+        if (photo.previewUrl.isBlank() && photo.localFile.isBlank()) {
+            loading.text = "No image available for this photo."
+            return
+        }
+        val server = serverUrl()
+        val token = prefs.getString("token", "") ?: ""
+        imgWorker.execute {
+            val bitmap = try {
+                if (photo.previewUrl.isNotBlank()) {
+                    decodeBytes(ServerClient.getBytes(server, photo.previewUrl, token), VIEW_PX)
+                } else {
+                    decodeFile(photo.localFile, VIEW_PX)
+                }
+            } catch (e: Exception) {
+                null
+            }
+            runOnUiThread {
+                if (!dialog.isShowing) return@runOnUiThread
+                if (bitmap != null) {
+                    loading.visibility = android.view.View.GONE
+                    image.setImageBitmap(bitmap)
+                } else {
+                    loading.text = "Could not load image.\nCheck Server URL / connection."
+                }
+            }
+        }
+    }
+
+    private fun loadThumb(photo: Photo, target: ImageView, px: Int = THUMB_PX) {
         val cacheKey = if (photo.previewUrl.isNotBlank()) photo.previewUrl else photo.localFile
         if (cacheKey.isBlank()) return
-        val cached = synchronized(thumbCache) { thumbCache[cacheKey] }
+        val memoKey = "$px|$cacheKey"
+        val cached = synchronized(thumbCache) { thumbCache[memoKey] }
         if (cached != null) {
             target.setImageBitmap(cached)
             return
@@ -521,9 +599,9 @@ class StatusActivity : Activity() {
         imgWorker.execute {
             val bitmap = try {
                 if (photo.previewUrl.isNotBlank()) {
-                    decodeBytes(ServerClient.getBytes(server, photo.previewUrl, token), THUMB_PX)
+                    decodeBytes(ServerClient.getBytes(server, photo.previewUrl, token), px)
                 } else {
-                    decodeFile(photo.localFile, THUMB_PX)
+                    decodeFile(photo.localFile, px)
                 }
             } catch (e: Exception) {
                 null
@@ -531,7 +609,7 @@ class StatusActivity : Activity() {
             if (bitmap != null) {
                 synchronized(thumbCache) {
                     if (thumbCache.size > 160) thumbCache.clear()
-                    thumbCache[cacheKey] = bitmap
+                    thumbCache[memoKey] = bitmap
                 }
                 runOnUiThread { target.setImageBitmap(bitmap) }
             }
@@ -581,6 +659,19 @@ class StatusActivity : Activity() {
         head.textSize = 14f
         head.setTypeface(Typeface.DEFAULT_BOLD)
         row.addView(head)
+
+        if (photo.previewUrl.isNotBlank() || photo.localFile.isNotBlank()) {
+            val preview = ImageView(this)
+            preview.scaleType = ImageView.ScaleType.FIT_CENTER
+            preview.setBackgroundColor(Color.rgb(18, 20, 26))
+            preview.isClickable = true
+            preview.contentDescription = "Open ${photo.label}"
+            preview.setOnClickListener { showPhotoViewer(photo) }
+            row.addView(preview, LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(150)
+            ).apply { setMargins(0, dp(8), 0, dp(4)) })
+            loadThumb(photo, preview, ROW_PX)
+        }
 
         val status = TextView(this)
         status.text = photo.statusText
@@ -757,5 +848,7 @@ class StatusActivity : Activity() {
         private const val POLL_MS = 2000L
         private const val RECENT_WINDOW_MS = 6L * 60 * 60 * 1000
         private const val THUMB_PX = 220
+        private const val ROW_PX = 640
+        private const val VIEW_PX = 1600
     }
 }

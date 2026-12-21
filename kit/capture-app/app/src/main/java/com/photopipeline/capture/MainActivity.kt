@@ -35,6 +35,7 @@ import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.PopupMenu
+import android.widget.ProgressBar
 import android.widget.SeekBar
 import android.widget.TextView
 import org.json.JSONObject
@@ -158,17 +159,40 @@ class MainActivity : Activity() {
 
     private val pendingCaptures = ArrayDeque<PendingCapture>()
 
-    private data class BlurReview(
+    private data class PendingShot(
         val jpeg: ByteArray,
         val score: Double,
+        val blurry: Boolean,
         val barcode: String,
-        val context: String
+        val context: String,
+        val preview: Bitmap?
     )
 
-    private val pendingBlurReviews = ArrayDeque<BlurReview>()
-    private var blurDialog: AlertDialog? = null
+    private var cornerShot: PendingShot? = null
+    private var cornerDeadline = 0L
+    private var shotDialog: AlertDialog? = null
+    private lateinit var cornerPreview: FrameLayout
+    private lateinit var cornerImage: ImageView
+    private lateinit var cornerBar: ProgressBar
+    private val pendingShotReviews = ArrayDeque<PendingShot>()
     private val blurAlertsEnabled: Boolean by lazy { prefs.getBoolean("blur_alert", true) }
     private var lastUploadErrorAt = 0L
+
+    // Countdown tick for the transient corner preview (2s, removes it from sight).
+    private val cornerTick = object : Runnable {
+        override fun run() {
+            if (cornerShot == null) return
+            val remain = cornerDeadline - SystemClock.uptimeMillis()
+            if (remain <= 0L) {
+                cornerBar.progress = 0
+                onCornerTimeout()
+                return
+            }
+            val frac = remain.toFloat() / CORNER_PREVIEW_MS.toFloat()
+            cornerBar.progress = (frac * cornerBar.max).roundToInt().coerceIn(0, cornerBar.max)
+            handler.postDelayed(this, 30)
+        }
+    }
 
     private val hideToast = Runnable { toastView.visibility = View.GONE }
     private val pollRunnable = Runnable { pollOnce() }
@@ -221,6 +245,12 @@ class MainActivity : Activity() {
         resumed = false
         handler.removeCallbacks(pollRunnable)
         handler.removeCallbacks(burstRunnable)
+        handler.removeCallbacks(cornerTick)
+        cornerShot?.let { shot ->
+            cornerShot = null
+            hideCornerPreview()
+            autoAcceptShot(shot)
+        }
         controller.stop()
         cameraReady = false
         super.onPause()
@@ -298,6 +328,31 @@ class MainActivity : Activity() {
         toastView.background = panel(Color.argb(230, 18, 30, 42), dp(12).toFloat())
         toastView.visibility = View.GONE
         root.addView(toastView, toastParams())
+
+        cornerPreview = FrameLayout(this)
+        cornerPreview.background = GradientDrawable().apply {
+            cornerRadius = dp(12).toFloat()
+            setColor(Color.rgb(16, 20, 26))
+            setStroke(dp(2), Color.rgb(235, 238, 245))
+        }
+        cornerPreview.clipToOutline = true
+        cornerPreview.isClickable = true
+        cornerPreview.contentDescription = "Last photo preview"
+        cornerPreview.visibility = View.GONE
+        cornerImage = ImageView(this)
+        cornerImage.scaleType = ImageView.ScaleType.CENTER_CROP
+        cornerPreview.addView(cornerImage, FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
+        ))
+        cornerBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal)
+        cornerBar.max = 1000
+        cornerBar.progressTintList = ColorStateList.valueOf(Color.rgb(120, 220, 150))
+        cornerBar.progressBackgroundTintList = ColorStateList.valueOf(Color.argb(170, 255, 255, 255))
+        cornerPreview.addView(cornerBar, FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, dp(6), Gravity.BOTTOM
+        ))
+        cornerPreview.setOnClickListener { openCornerShot() }
+        root.addView(cornerPreview, cornerParams())
 
         root.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> updateLayoutInsets() }
         root.post { updateLayoutInsets() }
@@ -616,11 +671,10 @@ class MainActivity : Activity() {
                 } else {
                     Double.MAX_VALUE
                 }
-                if (blurScore >= BlurEstimator.ALERT_THRESHOLD) {
-                    enqueueCapture(processed, barcode, context)
-                } else {
-                    runOnUiThread { queueBlurReview(BlurReview(processed, blurScore, barcode, context)) }
-                }
+                val blurry = blurScore < BlurEstimator.ALERT_THRESHOLD
+                val preview = runCatching { BlurEstimator.preview(processed) }.getOrNull()
+                val shot = PendingShot(processed, blurScore, blurry, barcode, context, preview)
+                runOnUiThread { presentShot(shot) }
             }
         }
     }
@@ -1195,19 +1249,60 @@ class MainActivity : Activity() {
         runOnUiThread { showToast("Queued ${jpeg.size / 1024} KB") }
     }
 
-    private fun queueBlurReview(review: BlurReview) {
-        pendingBlurReviews.addLast(review)
-        if (blurDialog == null) showNextBlurReview()
+    /**
+     * Show a new shot as a small corner thumbnail with a 2s countdown bar.
+     * When the bar empties the thumbnail disappears from sight; a clear shot is
+     * auto-accepted, a blurry shot opens the Retake/Accept review instead.
+     */
+    private fun presentShot(shot: PendingShot) {
+        cornerShot?.let { previous ->
+            if (previous.blurry) pendingShotReviews.addLast(previous)
+            else autoAcceptShot(previous)
+        }
+        cornerShot = shot
+        cornerImage.setImageBitmap(shot.preview)
+        cornerBar.max = 1000
+        cornerBar.progress = 1000
+        cornerPreview.visibility = View.VISIBLE
+        cornerDeadline = SystemClock.uptimeMillis() + CORNER_PREVIEW_MS
+        handler.removeCallbacks(cornerTick)
+        handler.post(cornerTick)
     }
 
-    /** Pop the captured image with Accept / Retake. Retake discards the shot. */
-    private fun showNextBlurReview() {
-        val review = if (pendingBlurReviews.isEmpty()) null else pendingBlurReviews.removeFirst()
-        if (review == null) {
-            blurDialog = null
+    private fun hideCornerPreview() {
+        handler.removeCallbacks(cornerTick)
+        cornerPreview.visibility = View.GONE
+        cornerImage.setImageDrawable(null)
+    }
+
+    private fun autoAcceptShot(shot: PendingShot) {
+        processor.execute { enqueueCapture(shot.jpeg, shot.barcode, shot.context) }
+    }
+
+    private fun onCornerTimeout() {
+        val shot = cornerShot ?: return
+        cornerShot = null
+        hideCornerPreview()
+        if (shot.blurry) openShotReview(shot) else autoAcceptShot(shot)
+    }
+
+    private fun openCornerShot() {
+        val shot = cornerShot ?: return
+        cornerShot = null
+        hideCornerPreview()
+        openShotReview(shot)
+    }
+
+    private fun openShotReview(shot: PendingShot) {
+        if (shotDialog != null) {
+            pendingShotReviews.addLast(shot)
             return
         }
-        val preview = runCatching { BlurEstimator.preview(review.jpeg) }.getOrNull()
+        showShotReviewDialog(shot)
+    }
+
+    /** Large preview with Retake / Accept for a shot held in the corner popup. */
+    private fun showShotReviewDialog(shot: PendingShot) {
         val density = resources.displayMetrics.density
         val pad = (16 * density).roundToInt()
         val column = LinearLayout(this).apply {
@@ -1215,43 +1310,49 @@ class MainActivity : Activity() {
             setPadding(pad, pad, pad, pad)
         }
         val image = ImageView(this).apply {
-            setImageBitmap(preview)
+            setImageBitmap(shot.preview)
             adjustViewBounds = true
             scaleType = ImageView.ScaleType.FIT_CENTER
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
-                (240 * density).roundToInt()
+                (360 * density).roundToInt()
             )
         }
         val note = TextView(this).apply {
-            text = String.format(
-                Locale.US,
-                "Sharpness %.0f (alert below %.0f). Retake this shot?",
-                review.score,
-                BlurEstimator.ALERT_THRESHOLD
-            )
+            text = if (shot.blurry) {
+                String.format(
+                    Locale.US,
+                    "Sharpness %.0f (alert below %.0f). Retake this shot?",
+                    shot.score,
+                    BlurEstimator.ALERT_THRESHOLD
+                )
+            } else {
+                "Retake this shot or accept it to upload."
+            }
             textSize = 13f
             setPadding(0, (10 * density).roundToInt(), 0, 0)
         }
         column.addView(image)
         column.addView(note)
         val dialog = AlertDialog.Builder(this)
-            .setTitle("Blurry shot - " + review.barcode)
+            .setTitle((if (shot.blurry) "Blurry shot - " else "Review shot - ") + shot.barcode)
             .setView(column)
             .setCancelable(false)
             .setPositiveButton("Accept") { _, _ ->
-                processor.execute { enqueueCapture(review.jpeg, review.barcode, review.context) }
+                processor.execute { enqueueCapture(shot.jpeg, shot.barcode, shot.context) }
             }
             .setNegativeButton("Retake") { _, _ ->
                 showToast("Retake - adjust and shoot again", warn = true)
             }
             .create()
         dialog.setOnDismissListener {
-            if (preview != null && !preview.isRecycled) preview.recycle()
-            blurDialog = null
-            if (pendingBlurReviews.isNotEmpty()) handler.post { showNextBlurReview() }
+            if (shotDialog === dialog) shotDialog = null
+            if (pendingShotReviews.isNotEmpty() && shotDialog == null) {
+                val next = pendingShotReviews.removeFirst()
+                handler.post { openShotReview(next) }
+            }
         }
-        blurDialog = dialog
+        shotDialog = dialog
         dialog.show()
     }
 
@@ -1265,6 +1366,12 @@ class MainActivity : Activity() {
         if (params.bottomMargin != wanted) {
             params.bottomMargin = wanted
             toastView.layoutParams = params
+        }
+        val cornerParams = cornerPreview.layoutParams as? FrameLayout.LayoutParams
+        if (cornerParams != null && cornerParams.topMargin != top) {
+            cornerParams.topMargin = top
+            cornerParams.marginEnd = dp(12)
+            cornerPreview.layoutParams = cornerParams
         }
     }
 
@@ -1416,6 +1523,10 @@ class MainActivity : Activity() {
         bottomMargin = dp(10)
     }
 
+    private fun cornerParams(): FrameLayout.LayoutParams = FrameLayout.LayoutParams(
+        dp(96), dp(96), Gravity.END or Gravity.TOP
+    ).apply { topMargin = dp(190); marginEnd = dp(12) }
+
     private fun toastParams(): FrameLayout.LayoutParams = FrameLayout.LayoutParams(
         ViewGroup.LayoutParams.WRAP_CONTENT,
         ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -1435,5 +1546,6 @@ class MainActivity : Activity() {
 
     private companion object {
         const val REQ_CAMERA = 11
+        const val CORNER_PREVIEW_MS = 2000L
     }
 }
