@@ -14,6 +14,15 @@ from cleanup import (
     make_diff,
 )
 
+
+def _shadow_model_enabled() -> bool:
+    return str(os.environ.get("PIPELINE_SHADOW_MODEL", "0")).strip().lower() not in (
+        "",
+        "0",
+        "false",
+        "no",
+    )
+
 # Backdrop whitening defaults. Tuned conservatively for clear glass; raise
 # PIPELINE_WHITE_TARGET in small steps (238 -> 242 -> 246 ...) to inch up.
 WHITE_TARGET = float(os.environ.get("PIPELINE_WHITE_TARGET", "238"))
@@ -3870,6 +3879,29 @@ def wash_stage(
         fallback["params"]["wash_error"] = fallback_reason or "rembg unavailable"
         return fallback
 
+    shadow_model_info: dict[str, Any] = {
+        "enabled": False,
+        "peeled_pixels": 0,
+        "peeled_fraction": 0.0,
+        "components": 0,
+        "aborted": False,
+    }
+    if precomputed is None and _shadow_model_enabled():
+        try:
+            from shadow_model import refine_mask_with_shadow_model
+
+            mask, shadow_model_info = refine_mask_with_shadow_model(image, mask)
+            coverage = float((mask > 0).mean())
+        except Exception as exc:  # noqa: BLE001 - optional learned model
+            shadow_model_info = {
+                "enabled": True,
+                "peeled_pixels": 0,
+                "peeled_fraction": 0.0,
+                "components": 0,
+                "aborted": True,
+                "error": f"{type(exc).__name__}: {exc}"[:200],
+            }
+
     # Learn a clean paper field first; its tone is also used to spot bright
     # printed-paper props that u2net calls product.
     seed = _wash_paper_seed(image, mask)
@@ -4141,6 +4173,12 @@ def wash_stage(
         "wash_shadow_rim_peel_pixels": int(rim_peel_info.get("peeled_pixels", 0)),
         "wash_shadow_rim_peel_fraction": float(rim_peel_info.get("peeled_fraction", 0.0)),
         "wash_shadow_rim_peel_aborted": bool(rim_peel_info.get("aborted", False)),
+        "wash_shadow_model_enabled": bool(shadow_model_info.get("enabled", False)),
+        "wash_shadow_model_peeled_pixels": int(shadow_model_info.get("peeled_pixels", 0)),
+        "wash_shadow_model_peeled_fraction": float(
+            shadow_model_info.get("peeled_fraction", 0.0)
+        ),
+        "wash_shadow_model_aborted": bool(shadow_model_info.get("aborted", False)),
         "wash_shadow_kept_pixels": int(shadow_info.get("kept_pixels", 0)),
         "wash_shadow_max_drop": float(shadow_info.get("max_drop", 0.0)),
         "wash_shadow_mode": (
@@ -4212,6 +4250,7 @@ def wash_stage(
         "product_restore": restore_info,
         "mask_extend": extend_info,
         "shadow_matte": matte_info,
+        "shadow_model": shadow_model_info,
         "shadow_rim_peel": rim_peel_info,
         "shadow_margin_trim": margin_trim_info,
         "shadow_keep": shadow_info,
@@ -5406,6 +5445,27 @@ def wash_heal_stage(
         mask = _rembg_mask(image, threshold=96)
     except Exception:  # noqa: BLE001 - both stages fall back cleanly
         mask = None
+    shadow_model_info_wh: dict[str, Any] = {
+        "enabled": False,
+        "peeled_pixels": 0,
+        "peeled_fraction": 0.0,
+        "components": 0,
+        "aborted": False,
+    }
+    if mask is not None and _shadow_model_enabled():
+        try:
+            from shadow_model import refine_mask_with_shadow_model
+
+            mask, shadow_model_info_wh = refine_mask_with_shadow_model(image, mask)
+        except Exception as exc:  # noqa: BLE001 - optional learned model
+            shadow_model_info_wh = {
+                "enabled": True,
+                "peeled_pixels": 0,
+                "peeled_fraction": 0.0,
+                "components": 0,
+                "aborted": True,
+                "error": f"{type(exc).__name__}: {exc}"[:200],
+            }
     hanger_protected_wh = 0
     if HANGER_PROTECT and not glass and mask is not None and mask.any():
         hanger_mask = _hanger_protect_mask(image, mask, item_meta=item_meta)
@@ -5510,7 +5570,15 @@ def wash_heal_stage(
     )
     result["rule"] = {"ok": True, "verdict": "pass", "checks": checks}
 
+    metrics["wash_shadow_model_enabled"] = bool(shadow_model_info_wh.get("enabled", False))
+    metrics["wash_shadow_model_peeled_pixels"] = int(
+        shadow_model_info_wh.get("peeled_pixels", 0)
+    )
+    metrics["wash_shadow_model_peeled_fraction"] = float(
+        shadow_model_info_wh.get("peeled_fraction", 0.0)
+    )
     params = wash_params
+    params["shadow_model"] = shadow_model_info_wh
     params["requestedMode"] = "wash_heal"
     params["hanger_protected_pixels"] = int(hanger_protected_wh)
     params["heal_pass"] = heal_applied
