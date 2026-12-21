@@ -682,7 +682,7 @@ def run_tests(suite: Suite, args, main, alt, fake, stage):
         suite.skip("browser", "headless pages", "--no-browser")
 
     # -- emulator (optional) --------------------------------------------
-    emulator_tests(suite)
+    emulator_tests(suite, main, stage, getattr(args, "mock_work_ip", "10.0.2.2"))
 
 
 # ---------------------------------------------------------------------------
@@ -771,7 +771,7 @@ def playwright_tests(suite: Suite, base: str):
     suite.run("browser", "Playwright drives pages", run)
 
 
-def emulator_tests(suite: Suite):
+def emulator_tests(suite: Suite, main=None, stage=None, mock_work_ip: str = "10.0.2.2"):
     sdk = Path(os.environ.get("LOCALAPPDATA", "")) / "Android" / "Sdk"
     emu = sdk / "emulator" / "emulator.exe"
     adb = None
@@ -813,13 +813,42 @@ def emulator_tests(suite: Suite):
             else:
                 raise AssertionError("emulator did not finish booting in 240s")
             subprocess.run([str(adb), "install", "-r", str(apk)], check=True, capture_output=True, timeout=180)
+            # Point the emulated phone at the mock work/stage servers through the
+            # emulator's host-loopback alias (10.0.2.2), never the real work IP.
+            work_url = f"http://{mock_work_ip}:{getattr(main, 'port', 8787)}"
+            stage_url = f"http://{mock_work_ip}:{getattr(stage, 'port', 8789)}"
+            prefs_xml = (
+                "<?xml version='1.0' encoding='utf-8' standalone='yes' ?>\n<map>\n"
+                f"    <string name=\"server\">{work_url}</string>\n"
+                f"    <string name=\"stage_server\">{stage_url}</string>\n"
+                "    <string name=\"stage_token\">e2e-stage-token</string>\n"
+                "    <boolean name=\"direct_upload\" value=\"false\" />\n"
+                "</map>\n"
+            )
+            prefs_file = WORK / "capture-prefs.xml"
+            prefs_file.write_text(prefs_xml, encoding="utf-8")
+            subprocess.run([str(adb), "push", str(prefs_file), "/data/local/tmp/capture.xml"], check=True, capture_output=True, timeout=60)
+            subprocess.run([str(adb), "shell", "run-as", "com.photopipeline.capture", "mkdir", "-p", "shared_prefs"], capture_output=True, timeout=30)
+            cp = subprocess.run(
+                [str(adb), "shell", "run-as", "com.photopipeline.capture", "cp", "/data/local/tmp/capture.xml", "shared_prefs/capture.xml"],
+                capture_output=True, text=True, timeout=30,
+            )
+            verify = subprocess.run(
+                [str(adb), "shell", "run-as", "com.photopipeline.capture", "cat", "shared_prefs/capture.xml"],
+                capture_output=True, text=True, timeout=30,
+            )
+            prefs_ok = cp.returncode == 0 and mock_work_ip in verify.stdout and work_url in verify.stdout
             subprocess.run([str(adb), "shell", "am", "start", "-n", "com.photopipeline.capture/.MainActivity"], capture_output=True, timeout=60)
             time.sleep(4)
             shot = subprocess.run([str(adb), "exec-out", "screencap", "-p"], capture_output=True, timeout=60)
             target = REPORT_DIR / "emulator.png"
             target.write_bytes(shot.stdout)
             assert target.stat().st_size > 1000, "empty emulator screenshot"
-            return f"AVD {name}: installed APK, launched, screenshot {target.stat().st_size}B"
+            assert prefs_ok, f"mock work IP prefs not applied: cp_rc={cp.returncode} verify={verify.stdout[:200]}"
+            return (
+                f"AVD {name}: installed APK, mock work IP {mock_work_ip} ({work_url}), "
+                f"launched, screenshot {target.stat().st_size}B"
+            )
         finally:
             subprocess.run([str(adb), "emu", "kill"], capture_output=True, timeout=20)
             try:
@@ -867,6 +896,8 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--no-rembg", action="store_true", help="skip real rembg stage variants")
     parser.add_argument("--no-browser", action="store_true", help="skip headless browser checks")
+    parser.add_argument("--mock-work-ip", default=os.environ.get("PP_MOCK_WORK_IP", "10.0.2.2"),
+                        help="host alias the emulated phone uses for the mock work/stage servers")
     args = parser.parse_args()
 
     if REPORT_DIR.exists():
