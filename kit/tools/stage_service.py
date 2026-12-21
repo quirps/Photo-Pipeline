@@ -728,14 +728,18 @@ def _run_gcp_batch(
                         item = candidate
                 stage = (item or {}).get("stage") or {}
                 st = str(stage.get("state") or "queued")
+                # The remote batch being "done" is not this side being done:
+                # results.zip still has to be pulled and unpacked into outDir.
+                # Keep state "running" until that finishes so a polling client
+                # (the phone) never downloads a stale results.zip.
                 update(
-                    state="running" if st in ("queued", "running") else st,
+                    state="running" if st in ("queued", "running", "done") else st,
                     total=stage.get("total"),
                     done=stage.get("done"),
                     ok=stage.get("ok"),
                     errors=stage.get("errors"),
                     withMeta=stage.get("withMeta"),
-                    detail=st,
+                    detail="pulling results" if st == "done" else st,
                 )
                 key = (st, stage.get("done"), stage.get("total"))
                 if key != last_logged:
