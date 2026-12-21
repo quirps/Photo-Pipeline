@@ -42,9 +42,19 @@ object BatchReturn {
         app.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
             .putString(KEY_PENDING, job.toString())
             .apply()
-        Thread({ run(app, workBase, workToken, homeBase, homeToken, name) }, "batch-return").apply {
-            isDaemon = true
-            start()
+        BatchReturnService.begin(app)
+    }
+
+    internal fun pendingJob(context: Context): JSONObject? {
+        val raw = context.applicationContext
+            .getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getString(KEY_PENDING, "")
+            .orEmpty()
+        if (raw.isBlank()) return null
+        return try {
+            JSONObject(raw)
+        } catch (_: Exception) {
+            null
         }
     }
 
@@ -54,22 +64,12 @@ object BatchReturn {
         val prefs = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val raw = prefs.getString(KEY_PENDING, "").orEmpty()
         if (raw.isNotBlank()) {
-            try {
-                val job = JSONObject(raw)
-                Thread({
-                    run(
-                        app,
-                        job.optString("workBase"),
-                        job.optString("workToken"),
-                        job.optString("homeBase"),
-                        job.optString("homeToken"),
-                        job.optString("name")
-                    )
-                }, "batch-return-resume").apply { isDaemon = true; start() }
+            val job = pendingJob(app)
+            if (job != null) {
+                BatchReturnService.begin(app)
                 return
-            } catch (_: Exception) {
-                prefs.edit().remove(KEY_PENDING).apply()
             }
+            prefs.edit().remove(KEY_PENDING).apply()
         }
         val workBase = prefs.getString("server", "")?.trim().orEmpty()
             .ifEmpty { DiagUploader.DEFAULT_SERVER }
@@ -139,7 +139,7 @@ object BatchReturn {
         return response
     }
 
-    private fun run(
+    internal fun run(
         app: Context,
         workBase: String,
         workToken: String,

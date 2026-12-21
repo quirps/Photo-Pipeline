@@ -214,6 +214,7 @@ class MainActivity : Activity() {
         if (hasCameraPermission()) startCamera()
         startPolling()
         updateTargetUi()
+        BatchReturn.resumePending(applicationContext)
     }
 
     override fun onPause() {
