@@ -1,129 +1,108 @@
-# Photo Pipeline — session handoff (2026-12-17)
+# Photo Pipeline session handoff (2026-12-21, overnight shadow-matte CNN)
 
-Continuation of the S14–S18 / pre-GCP work. Full morning report is in
-`HANDOFF-2026-12-17-overnight.md`; this file is the conversation resume point.
+Branch: `feature/shadow-matte-model` (cut from `production` at `1f6a133`, pushed to
+`origin/feature/shadow-matte-model`). Previous handoff: `.ai` ignored; see git history /
+`HANDOFF-2026-12-19-shadow.md`.
 
-## Current state
+## TL;DR
 
-- Commits pushed to `origin/main`: `b70e6ba` (S14–S18), `117102a` (gap closeout,
-  Docker CPU/GPU images, GCP scripts, 150-image comparison).
-- **Stage/eval gaps**
-  - Fixed: `corpus_IMG_0037`, `p20_1634_0040`, `corpus_IMG_0047`
-    (title/cover preserved), `p20_1634_0052` (deep dark part restored).
-  - Still open: `new_2026-12-14_0002/_0004/_0007` stage shadow residue and
-    `p20_1625_0115` edge shadow. Contour-median smoothing was rejected after 15
-    product_delta regressions; leave `PIPELINE_EDGE_SHADOW_CONTOUR_MEDIAN_PCT=0`.
-  - Feedback probe final: 33/37 pass (89.2%), operator label agreement 22/22
-    (100%). `.ai/harness/birthmark/probe-feedback-final/`.
-  - Gold final3 `.ai/harness/birthmark/gold-s14-s18-final3-2026-12-16/`:
-    441/441, 0 fallbacks, birthmark total 9.03; guard gate passed=True 0
-    regressions vs old baseline and vs final1.
-- **Docker**
-  - Images built in WSL Docker: `photo-pipeline-stage:cpu` (latest
-    `sha256:e7aeca3b083e…`) and `photo-pipeline-stage:gpu`
-    (`sha256:695552f45528…`, CUDA 12.4/cuDNN runtime, `onnxruntime-gpu 1.23.2`).
-  - 150-image validation (`validation/gcp-150`): local 150/150 vs Docker CPU
-    150/150; compare passed=True: 136/150 pixel-identical, max case mean abs
-    diff 0.001, pct>8 0.0%, SSIM min 0.99999, mask IoU 1.0, eval pass 116/150
-    both sides, 0 failure-mode differences. Reports:
-    `validation/gcp-150/compare-docker-cpu.{json,md}`.
-  - Validation containers and WSL keepalive were stopped/removed.
-- **GCP**
-  - Files: `kit/deploy/gcp/{startup.sh,provision-vm.sh,validate-on-gcp.sh}`;
-    docs `kit/docs/gcp-l4-batch.md`; local token in ignored `.ai/gcp-token.txt`.
-  - Project `swedemom`, billing `01C4E8-3CB996-CC478B`, compute API enabled,
-    DLVM image family `common-cu129-ubuntu-2204-nvidia-580` in
-    `deeplearning-platform-release`, regional `NVIDIA_L4_GPUS` = 1 in
-    us-central1/us-west1, L4 available in us-central1-a/b/c and us-west1-a/b/c.
-  - Existing unrelated VM `crate-fit-hub` (us-west1-b, e2-micro) untouched.
+- Resumed expanded shadow eval (timeboxed 3h): **1,134 / 1,281 done** (1,047 new), 0 errors,
+  **336 shadow_residue** in expanded (was 42) -> combined with the 1,755 big set: 2,889 cases,
+  **820 shadow_residue**. **147 cases left** (123 in `expanded_daily_2026-12-17`, 24 in 12-18/root).
+- Generated synthetic shadow training data from 737 passing clean plates -> **5,159 patches**
+  (4,634 train / 525 val; 192px; exact shadow labels).
+- Trained a small depthwise U-Net shadow matte (PyTorch CPU 2.16.0+cpu, 143,929 params) 10 epochs
+  in ~108 min: **val dice 0.9487 / IoU 0.9025** (best epoch 8) on synthetic val.
+- Small held-out golden test (30 cases, final config threshold 0.6, rim band 3%, max peel 0.15):
+  **gate NOT passed** - shadow residue 12 -> 11 (1 fixed, 8.3% reduction), 0 control
+  regressions, 0 numeric product_damage, inference 0.52s/image, rim median 39.6 -> 33.5.
+  **Visually the model still damages dark/grey product edges** (black box `p20_1625_0116`,
+  grey box wall `2026-12-17_0377_NMB17086`: white bites) that the numeric product_damage
+  check misses. Model is not production-ready; keep `PIPELINE_SHADOW_MODEL` off by default.
+- Report (standard review format): `reports/shadow-matte-test-2026-12-20/index.html`,
+  served by tracked job `pp-shadow-matte-report` at **http://127.0.0.1:8799/** (test config:
+  wipe between Orig / model and Baseline / model).
 
-## GPU spawning unlock (done this session)
+## What was built (feature branch)
 
-The blocker was **not** the regional L4 quota (it was already 1): the
-project-level global quota `GPUS_ALL_REGIONS` was **0.0**.
-- Enabled `cloudquotas.googleapis.com` on `swedemom`.
-- Queried Cloud Quotas: quota id `GPUS-ALL-REGIONS-per-project` was
-  precise and eligible (`isEligible: true`).
-- Submitted a quota preference (auto-approved, no console waiting):
-  ```powershell
-  gcloud quotas preferences create `
-    --service=compute.googleapis.com --project=swedemom `
-    --quota-id=GPUS-ALL-REGIONS-per-project --preferred-value=1 `
-    --preference-id=gpus-all-regions-1 --email=moosepaw9@gmail.com `
-    --justification="Single NVIDIA L4 GPU VM for Photo Pipeline background-removal batch validation; one L4 at a time, stopped/deleted after validation."
-  ```
-- Verified `gcloud compute project-info describe --project swedemom` now shows
-  `GPUS_ALL_REGIONS` limit **1.0**, usage 0.0.
-- Earlier failed zone attempts (before quota unlock): `us-central1-a`
-  `ZONE_RESOURCE_POOL_EXHAUSTED`, others `GPUS_ALL_REGIONS exceeded 0.0`.
-  After unlocking, spawn may still need a zone with L4 capacity; try
-  `us-central1-a`, then `us-central1-b/c`, then `us-west1-a/b/c`.
+- `kit/server/shadow_model.py`: paper-relative 9-channel features (`compute_features`), small
+  U-Net (~144k params), torch/onnx loader, `shadow_prob_map`, and
+  `refine_mask_with_shadow_model` (peels predicted shadow comps that touch the silhouette;
+  optional rim band `PIPELINE_SHADOW_MODEL_BAND_PCT`, cap `PIPELINE_SHADOW_MODEL_MAX_PEEL`,
+  threshold `PIPELINE_SHADOW_MODEL_THRESHOLD`; never peels isolated interior islands).
+- `kit/server/stage.py`: env-gated hook. `PIPELINE_SHADOW_MODEL=1` +
+  `PIPELINE_SHADOW_MODEL_PATH=<pt|onnx>` refines the u2net mask in `wash_heal_stage` (and
+  `wash_stage` when it computes its own mask). Metrics: `wash_shadow_model_*`.
+- `kit/tools/shadow_model/`: `synthetic.py` (silhouette + contact/cast/penumbra shadow renderer),
+  `dataset.py` (patches from big-set passing plates; golden/commented holdouts excluded by
+  sha1+id), `train.py`, `eval_model.py` (mimics stage_set closeup guard; accepts threshold/band/
+  cap), `build_report.py` (standard `review_report` builder).
+- `kit/tests/test_shadow_model.py` (5 tests; passed with `test_shadow_policy.py` +
+  `test_staging_modes.py` = 33 passed).
 
-## Resume commands (next session)
+## Overnight artifacts (`.ai/harness/shadow-matte-2026-12-20/`, gitignored)
+
+- `run.json`, `checkpoint.json`, `events.jsonl`, `logs/` (dataset/train/test/report).
+- `dataset/` (X.npy 5159x192x192x3, Y.npy, meta.jsonl, summary.json), `train/best.pt` (epoch 8).
+- `test/` results_base/model.jsonl, summary.json, images (final config).
+- `sweep/sweep.json`: 12-config sweep (threshold 0.4/0.5/0.6/0.7 x band 0/3/6%):
+  lower thresholds peel more but add damage/regressions; 0.6 + band 3% gave the best
+  pass count (11 -> 12) with only closeup/black-box damage.
+- `montage_0114.png`: visual check of 0114 (closeup, now guarded), p20_1625, 0377, 0673.
+- Expanded eval: `.ai/research/shadow-fix-2026-12-20/expanded-set/out/all/results.jsonl`
+  (1,134 rows; timebox summary `.ai/harness/shadow-matte-2026-12-20/eval_timebox.json`).
+
+## Key findings for next session
+
+1. **Rim eval still has dark-product false positives.** Golden top failures `p20_1629_0099`,
+   `p20_1629_0097`, `new_2026-12-14_0004` (black pan), `corpus_NRC25197__0001` (navy cloth),
+   `p20_1629_0004`, `p20_1634_0046`, `corpus_IMG_0082`, `h50_NRR6001__0002` mostly have model
+   shadow prob ~0 inside the product mask and barely change. Audit labels before trusting
+   shadow-reduction totals (REPORT.md gap #1).
+2. **Dark/grey smooth product edges are the failure mode of the synthetic-trained matte.**
+   Model confidence is high (0.7-0.9) on dark label/box surfaces -> visible damage. A band +
+   threshold + cap reduced but did not remove it. Needed: hard-negative training on dark/grey
+   product surfaces (and dark plates), a mask-prior/geometry channel (peel must hug the outer
+   silhouette and be thin), and real human-corrected shadow cases for fine-tuning.
+3. **What worked:** genuine ground/rim shadow cases improved modestly or passed -
+   `2026-12-17_0673_NRC25532` 6.32 -> 2.72 (pass), `p20_1625_0116` 37.3 -> 29.5,
+   `2026-12-17_0377_NMB17086` 41.9 -> 37.5; no control regressions; inference 0.52s/image
+   (target <=2s met); CPU training is viable (~11 min/epoch for 4,634 patches at 192px).
+
+## Services / jobs (tracked in `.ai/jobs/`)
+
+- Running: `pp-shadow-matte-report` (port 8799, review report server); plus pre-existing
+  8787 main server, 8789 stage service, 8795/8796/8797 reports, and an unrelated company
+  reports http.server on port 8798 (bound to Tailscale IP; do not reuse 8798).
+- Stopped/finished: `shadow-expanded-eval2` (timeboxed, stopped at deadline),
+  `shadow-matte-pipeline` (completed all phases), `shadow-model-sweep` (exited),
+  `shadow-model-test-final` (exited), `pip-torch-cpu` (installed torch 2.16.0+cpu).
+
+## Next steps (in order)
+
+1. **Finish expanded eval** (147 left): resume with
+   `& "C:\Users\Joe\Documents\Playground\AIUniverse\runtime\scripts\start-service.ps1" -Name shadow-expanded-eval2 -Cwd "C:\Users\Joe\Documents\Playground\photo-pipeline" -FilePath "C:\Users\Joe\Documents\Playground\photo-pipeline\.venv\Scripts\python.exe" -ArgumentList "-u","C:\Users\Joe\Documents\Playground\photo-pipeline\.ai\harness\shadow-matte-2026-12-20\eval_timebox.py","--deadline-min","120","--max-new","200"`
+   then merge counts with big set (2,889 + 147).
+2. **Audit dark-product rim FPs** in the golden report (8796) and store verdicts; add a
+   product-material guard to `_boundary_shadow_residual` before re-ranking.
+3. **Retrain v2** on `feature/shadow-matte-model`: add hard negatives (dark/grey smooth product
+   surfaces, dark plates, synthetic shadow on dark plates), feed the u2net mask prior as an input
+   channel (training prior = silhouette U shadow-near-silhouette), and/or restrict peel to a thin
+   silhouette-hugging band with an edge-crossing guard. Re-run the 30-case test until
+   shadow reduction >=50% with zero visible damage; then operator review via the standard report.
+4. **Do not enable `PIPELINE_SHADOW_MODEL` in production** until the gate passes; `PIPELINE_SHADOW_MODEL_BAND_PCT`
+   and `PIPELINE_SHADOW_MODEL_MAX_PEEL`/`THRESHOLD` are the tuning knobs if revisited.
+
+## Test / report commands
 
 ```powershell
-$r = "C:\Users\Joe\Documents\Playground\photo-pipeline"
-$tok = Get-Content "$r\.ai\gcp-token.txt" -Raw
-
-# Spawn the L4 VM (startup installs docker/nvidia runtime, builds GPU image, starts service on 127.0.0.1:8789)
-& "C:\Program Files\Git\bin\bash.exe" -lc "cd /c/Users/Joe/Documents/Playground/photo-pipeline && STAGE_TOKEN='$tok' ZONE=us-central1-a bash kit/deploy/gcp/provision-vm.sh create"
-# if ZONE_RESOURCE_POOL_EXHAUSTED retry with ZONE=us-central1-b / us-central1-c / us-west1-a / us-west1-b / us-west1-c
-
-# Watch startup ready marker
-gcloud compute ssh photo-pipeline-l4 --project swedemom --zone us-central1-a --command 'sudo tail -n 80 /var/log/pp-stage-startup.log'
-
-# Run 150-image L4 validation + compare to local baseline (opens SSH tunnel on 18789)
-# first: cd repo; run: .venv\Scripts\python.exe kit\tools\e2e\gcp_validate_run.py --out validation\gcp-150\out-local --workers 4
-# then:  STAGE_TOKEN=$tok bash kit/deploy/gcp/validate-on-gcp.sh --skip-provision
-
-# Cost guardrail after validation
-& "C:\Program Files\Git\bin\bash.exe" -lc "cd /c/Users/Joe/Documents/Playground/photo-pipeline && bash kit/deploy/gcp/provision-vm.sh stop"   # or delete
+# unit tests
+.venv\Scripts\python.exe -m pytest kit\tests\test_shadow_model.py kit\tests\test_shadow_policy.py kit\tests\test_staging_modes.py -q
+# rebuild dataset / train / test / report (dataset 5 min, train ~108 min, test ~6 min)
+.venv\Scripts\python.exe kit\tools\shadow_model\dataset.py --max-plates 1000 --variants 4
+.venv\Scripts\python.exe kit\tools\shadow_model\train.py --dataset .ai\harness\shadow-matte-2026-12-20\dataset --out .ai\harness\shadow-matte-2026-12-20\train --epochs 10 --batch 16 --lr 0.001 --threads 8 --time-limit-min 210
+.venv\Scripts\python.exe kit\tools\shadow_model\eval_model.py --model .ai\harness\shadow-matte-2026-12-20\train\best.pt --out .ai\harness\shadow-matte-2026-12-20\test --limit 30 --threshold 0.6 --band-pct 3 --max-peel 0.15
+.venv\Scripts\python.exe kit\tools\shadow_model\build_report.py --test-dir .ai\harness\shadow-matte-2026-12-20\test --out reports\shadow-matte-test-2026-12-20
+# report server (already running as pp-shadow-matte-report on 8799)
+& "C:\Users\Joe\Documents\Playground\AIUniverse\runtime\scripts\start-service.ps1" -Name pp-shadow-matte-report -Cwd "C:\Users\Joe\Documents\Playground\photo-pipeline" -FilePath "C:\Users\Joe\Documents\Playground\photo-pipeline\.venv\Scripts\python.exe" -ArgumentList "kit\tools\e2e\review_report\server.py","--dir","reports\shadow-matte-test-2026-12-20","--port","8799","--bind","0.0.0.0" -Ports 8799 -HealthUrl "http://127.0.0.1:8799/" -HealthTimeoutSeconds 15 -Owner "opencode"
 ```
-
-## Decisions / notes for continuation
-
-- Do not re-enable rim contour median smoothing without a product-safe selector.
-- Local validation on this machine: use 3–4 workers (6 workers hit transient
-  MemoryErrors); local baseline already has 150/150 merged in `out-local`.
-- Docker GPU image was CPU-fallback tested only; real CUDA provider check awaits
-  the L4 VM. Run GCP validation with `PIPELINE_MASK_CACHE` unset (real model) to
-  measure GPU-vs-local mask IoU and latency; target gate defaults in
-  `gcp_validate_compare.py` (mask IoU >= 0.98, pixel/SSIM/metric tolerances).
-- WSL Docker containers die when WSL has no attached process (`Exited 255`);
-  keep `wsl -d Ubuntu-24.04 sleep 3600` attached when running local containers
-  (not an issue on GCP Linux).
-- `handoff.md` is currently uncommitted; `HANDOFF-2026-12-17-overnight.md` and
-  all code/docs/validation manifests are already committed at `117102a`.
-
-## Compute policy (2026-12-18)
-
-- **NO NONLOCAL / CLOUD COMPUTE until the founder explicitly authorizes it.**
-  This includes GCP, Azure, AWS, RunPod, Lambda, remote workers, and any
-  off-machine upload for validation/staging. Run everything locally. The
-  authorization state is recorded in
-  `.ai/harness/batch-2026-12-17/run.json` (`compute_policy`,
-  `compute_authorized_nonlocal: false`).
-
-## Batch 2026-12-17 meta vs non-meta test (in progress)
-
-- Harness: `.ai/harness/batch-2026-12-17/` (`run_batch_meta_test.py`,
-  `run-overnight.ps1`); results `validation/batch-2026-12-17/results/results.jsonl`,
-  previews `validation/batch-2026-12-17/report/web/<id>/`.
-- 88 items / 725 images; latest pipeline defaults (`birefnet-general-lite`,
-  max_dim 900, `wash_heal_stage` + `closeup_guard_stage`), comparing
-  `item_meta=<manifest item>` vs `item_meta=None`.
-- Memory: one BiRefNet worker needs ~5-11 GB working set / ~17 GB pagefile on
-  this 16 GB box. Never run >1 worker. 4 workers OOM'd (ONNX/OpenCV) at 150/725.
-  `ProcessPoolExecutor(max_tasks_per_child=6)` deadlocked; use the chunked
-  supervisor (one in-process python per 5 images, detached via
-  `AIUniverse/runtime/scripts/start-service.ps1` as job `batch-overnight`).
-- Progress: 541/725 ok at 2026-12-18 08:56, 184 pending; resumed via the
-  supervisor. One prior OpenCV OOM record (`2026-12-17_0147_NMB17064`) was
-  retried. Non-pertinent apps (firefox/discord/steam/battlenet/ollama/edge
-  webview) were stopped to free RAM.
-- No-flag items (both metadata flags false) run a single pass because
-  `item_meta` is only read by `_meta_is_text_product` / `_meta_has_hanger`
-  gates; flagged items run both passes.
-- Still to do after completion: mobile-friendly report
-  (`validation/batch-2026-12-17/report/index.html`), failure-mode retrieval,
-  per-mode plans of attack and suggestions; serve report locally.
