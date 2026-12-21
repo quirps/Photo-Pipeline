@@ -70,6 +70,9 @@ def main() -> int:
     ap.add_argument("--out", default=str(ROOT / ".ai" / "harness" / "shadow-matte-2026-12-20" / "test"))
     ap.add_argument("--limit", type=int, default=30)
     ap.add_argument("--max-dim", type=int, default=900)
+    ap.add_argument("--threshold", type=float, default=None)
+    ap.add_argument("--band-pct", type=float, default=None)
+    ap.add_argument("--max-peel", type=float, default=None)
     args = ap.parse_args()
 
     import birthmark_eval as be
@@ -107,14 +110,18 @@ def main() -> int:
 
         return cached_rembg
 
-    def run_stage(orig, glass):
+    def run_stage(orig, glass, closeup_info):
         stage._rembg_mask = cached_rembg_factory()
         t0 = time.time()
-        result = stage.wash_heal_stage(orig, glass=glass)
+        if closeup_info.get("closeup"):
+            result = stage.closeup_guard_stage(
+                orig, reason=closeup_info.get("reason") or "close-up"
+            )
+        else:
+            result = stage.wash_heal_stage(orig, glass=glass)
         return result, time.time() - t0
 
-    def evaluate(row, tag, orig, cleaned, base_metrics):
-        info = stage.classify_closeup(orig) if False else {"closeup": False}
+    def evaluate(row, tag, orig, cleaned, base_metrics, closeup_guard):
         mask96 = stage._rembg_mask(orig, 96)
         metrics = be._analyze(orig, cleaned, mask96, shadow_mode="off")
         rec = {
@@ -124,7 +131,7 @@ def main() -> int:
             "operator_note": row.get("operator_note", ""),
             "review_state": row.get("review_state", ""),
             "category": row.get("category", ""),
-            "closeup_guard": False,
+            "closeup_guard": bool(closeup_guard),
             "fallback": False,
             **metrics,
             **base_metrics,
@@ -143,13 +150,21 @@ def main() -> int:
         img_path = golden_dir / (row.get("gold_path") or row.get("source_path") or "")
         orig = be._load_orig(img_path, args.max_dim)
         glass = str(row.get("glass") or "").strip().lower() in ("yes", "1", "true")
+        closeup_info = stage.classify_closeup(orig)
+        closeup_guard = bool(closeup_info.get("closeup"))
 
         os.environ["PIPELINE_SHADOW_MODEL"] = "0"
-        base_res, base_s = run_stage(orig, glass)
+        base_res, base_s = run_stage(orig, glass, closeup_info)
         base_cleaned = base_res["cleaned"]
         os.environ["PIPELINE_SHADOW_MODEL"] = "1"
         os.environ["PIPELINE_SHADOW_MODEL_PATH"] = str(args.model)
-        model_res, model_s = run_stage(orig, glass)
+        if args.threshold is not None:
+            os.environ["PIPELINE_SHADOW_MODEL_THRESHOLD"] = str(args.threshold)
+        if args.band_pct is not None:
+            os.environ["PIPELINE_SHADOW_MODEL_BAND_PCT"] = str(args.band_pct)
+        if args.max_peel is not None:
+            os.environ["PIPELINE_SHADOW_MODEL_MAX_PEEL"] = str(args.max_peel)
+        model_res, model_s = run_stage(orig, glass, closeup_info)
         model_cleaned = model_res["cleaned"]
         os.environ["PIPELINE_SHADOW_MODEL"] = "0"
 
@@ -157,9 +172,9 @@ def main() -> int:
         cv2.imwrite(str(out_dir / "base" / f"{rid}.jpg"), base_cleaned, [cv2.IMWRITE_JPEG_QUALITY, 92])
         cv2.imwrite(str(out_dir / "model" / f"{rid}.jpg"), model_cleaned, [cv2.IMWRITE_JPEG_QUALITY, 92])
 
-        brec = evaluate(row, rid, orig, base_cleaned, base_res.get("metrics") or {})
+        brec = evaluate(row, rid, orig, base_cleaned, base_res.get("metrics") or {}, closeup_guard)
         brec["elapsed_s"] = round(base_s, 2)
-        mrec = evaluate(row, rid, orig, model_cleaned, model_res.get("metrics") or {})
+        mrec = evaluate(row, rid, orig, model_cleaned, model_res.get("metrics") or {}, closeup_guard)
         mrec["elapsed_s"] = round(model_s, 2)
         mrec["shadow_model"] = (model_res.get("params") or {}).get("shadow_model")
         base_recs.append(brec)
@@ -233,6 +248,11 @@ def main() -> int:
         "ts": datetime.now().isoformat(timespec="seconds"),
         "model": str(args.model),
         "limit": args.limit,
+        "config": {
+            "threshold": args.threshold,
+            "band_pct": args.band_pct,
+            "max_peel": args.max_peel,
+        },
         "elapsed_s": round(time.time() - t_all, 1),
         "baseline": base_sum,
         "model_run": model_sum,
