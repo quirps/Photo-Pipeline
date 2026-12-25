@@ -44,6 +44,14 @@ ALPHA_FLOOR = 0.35
 OUTLIER_HIGH_SUBJECT = 0.8
 OUTLIER_HIGH_SOFT = 0.2
 
+# Product-damage warning: a coherent missed-product region is enough to flag a
+# case even when total missed area is below the 5% tail threshold. Validated on
+# the founder labels (2026-12-25): 11/11 known product-damage fails flagged,
+# 0/15 labeled passes flagged.
+MISSED_LIGHT_RATE = 0.004
+MISSED_COHERE_RATE = 0.0015
+MISSED_COHERE_FRAME = 0.00025
+
 
 def load_items(package: Path) -> list[dict]:
     rows = list(csv.DictReader((package / "manifest_joined.csv").open(encoding="utf-8-sig")))
@@ -156,6 +164,14 @@ def score_masks(pred: np.ndarray, target: np.ndarray) -> dict:
     soft = (target > 0.05) & (target < 0.95)
     soft_mae = float(np.abs(pred - target)[soft].mean()) if soft.any() else 0.0
     bf1 = _boundary_f1(pb, tb, tolerance=2)
+    fn_mask = ((~pb) & tb).astype(np.uint8)
+    n_fn, _, fn_stats, _ = cv2.connectedComponentsWithStats(fn_mask, 8)
+    fn_largest_px = int(fn_stats[1:, cv2.CC_STAT_AREA].max()) if n_fn > 1 else 0
+    fn_largest_frame = float(fn_largest_px) / float(max(1, frame))
+    missed_light = bool(
+        fn_rate > MISSED_LIGHT_RATE
+        or (fn_rate > MISSED_COHERE_RATE and fn_largest_frame > MISSED_COHERE_FRAME)
+    )
     return {
         "iou": round(iou, 5),
         "dice": round(dice, 5),
@@ -168,6 +184,9 @@ def score_masks(pred: np.ndarray, target: np.ndarray) -> dict:
         "extra_px": fp,
         "missed_frame_pct": round(100.0 * fn / frame, 4),
         "extra_frame_pct": round(100.0 * fp / frame, 4),
+        "fn_largest_px": fn_largest_px,
+        "fn_largest_frame": round(fn_largest_frame, 6),
+        "missed_product_light": missed_light,
         "pred_cov": round(float(pb.mean()), 5),
         "target_cov": round(float(tb.mean()), 5),
         "cov_delta": round(float(pb.mean() - tb.mean()), 5),
@@ -188,6 +207,7 @@ def summarize(rows: list[dict]) -> dict:
     keys = [
         "iou", "dice", "alpha_mae", "soft_mae", "boundary_f1",
         "fn_rate", "fp_rate", "missed_frame_pct", "extra_frame_pct",
+        "fn_largest_frame",
         "pred_cov", "target_cov", "cov_delta",
     ]
     agg = {k: {"mean": _mean(rows, k), "median": _median(rows, k)} for k in keys}
@@ -202,6 +222,9 @@ def summarize(rows: list[dict]) -> dict:
     )
     agg["removed_blob_flagged"] = sum(
         1 for r in rows if r.get("removed_blob_flag")
+    )
+    agg["missed_product_light_flagged"] = sum(
+        1 for r in rows if r.get("missed_product_light")
     )
     return agg
 

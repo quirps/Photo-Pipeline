@@ -159,6 +159,29 @@ def test_removed_blob_flags_one_deleted_object_but_not_spread_holes():
     assert dpf.removed_blob_score(holed, alpha2) < dpf.REMOVED_BLOB_THRESHOLD
 
 
+def test_mask_bench_small_miss_flag_needs_coherent_component():
+    import numpy as np
+
+    tools = Path(__file__).resolve().parents[1] / "tools" / "lightroom"
+    if str(tools) not in sys.path:
+        sys.path.insert(0, str(tools))
+    import mask_bench  # type: ignore
+
+    target = np.zeros((100, 100), dtype=np.float32)
+    target[5:95, 5:95] = 1.0
+    clean = mask_bench.score_masks(target, target)
+    assert clean["missed_product_light"] is False
+    assert clean["fn_largest_px"] == 0
+
+    # 30 px coherent miss: 0.37% of product (< 0.4%) but one 0.03% frame blob.
+    pred = target.copy()
+    pred[40:45, 40:46] = 0.0
+    sc = mask_bench.score_masks(pred, target)
+    assert sc["fn_largest_px"] == 30
+    assert sc["fn_largest_frame"] > mask_bench.MISSED_COHERE_FRAME
+    assert sc["missed_product_light"] is True
+
+
 def test_deleted_product_flag_cli_writes_sorted_csv(tmp_path):
     import numpy as np
 
