@@ -25,7 +25,12 @@ import cv2
 import numpy as np
 from PIL import Image
 
-from deleted_product_flag import REVIEW_THRESHOLD, deleted_product_score
+from deleted_product_flag import (
+    REMOVED_BLOB_THRESHOLD,
+    REVIEW_THRESHOLD,
+    deleted_product_score,
+    removed_blob_score,
+)
 
 ROOT = Path(__file__).resolve().parents[3]
 DEFAULT_PACKAGE = Path(r"C:\PhotoPipeline\lightroom-work\lightroom-ai-masks-2026-12-22")
@@ -195,6 +200,9 @@ def summarize(rows: list[dict]) -> dict:
     agg["deleted_product_flagged"] = sum(
         1 for r in rows if r.get("deleted_product_flag")
     )
+    agg["removed_blob_flagged"] = sum(
+        1 for r in rows if r.get("removed_blob_flag")
+    )
     return agg
 
 
@@ -346,7 +354,9 @@ def run_eval(args: argparse.Namespace) -> dict:
             if pred.shape[:2] != image.shape[:2]:
                 pred = cv2.resize(pred, (image.shape[1], image.shape[0]), interpolation=cv2.INTER_LINEAR)
             sc = score_masks(pred, target)
-            dp_score = deleted_product_score(image[:, :, ::-1], pred)
+            rgb = image[:, :, ::-1]
+            dp_score = deleted_product_score(rgb, pred)
+            blob_score = removed_blob_score(rgb, pred)
             row = {
                 "id": item_id,
                 "source": args.source,
@@ -364,6 +374,8 @@ def run_eval(args: argparse.Namespace) -> dict:
                 **sc,
                 "deleted_product_score": round(dp_score, 4),
                 "deleted_product_flag": bool(dp_score > REVIEW_THRESHOLD),
+                "removed_blob_score": round(blob_score, 4),
+                "removed_blob_flag": bool(blob_score > REMOVED_BLOB_THRESHOLD),
             }
             rows.append(row)
         except Exception as exc:  # noqa: BLE001

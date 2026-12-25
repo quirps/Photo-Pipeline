@@ -6,9 +6,17 @@ grey/white studio backdrop (gray <= 100 or HSV saturation >= 50), after a 9x9
 morphological opening. Above ``REVIEW_THRESHOLD`` (0.5) almost every non-backdrop
 pixel is gone, so a reviewer should look at the case. It never changes a mask.
 
-The 0.5 cutoff was chosen after looking at all 123 Lightroom pairs, so treat it
-as a review flag, not a gate. Known blind spot: light-grey product that reads as
-backdrop (e.g. corpus_NRC25198__0003, which scores 0.04 while losing 43% FN).
+A second review warning, ``removed_blob_score``, is the largest connected
+removed non-backdrop component (share of frame). Flagging a single blob above
+0.05 catches obvious product deletion that keeps some product (e.g.
+corpus_IMG_0104, which scores 0.21 total but one 21% blob), while spread-out
+lace holes stay small. It can fire on a dark/coloured non-studio backdrop
+(e.g. a hanger on a wall), so it is a prompt to review, not a gate.
+
+The cutoffs were chosen after looking at all 123 Lightroom pairs, so treat them
+as review flags, not gates. Known blind spot: light-grey product that reads as
+backdrop (e.g. corpus_NRC25198__0003, which scores 0.04 while losing 43% FN;
+that case is already flagged by missed-product FN > 5%).
 """
 from __future__ import annotations
 
@@ -21,6 +29,7 @@ import numpy as np
 from PIL import Image
 
 REVIEW_THRESHOLD = 0.5
+REMOVED_BLOB_THRESHOLD = 0.05
 BACKDROP_MAX_GRAY = 100
 BACKDROP_MAX_SAT = 50
 OPEN_KERNEL = (9, 9)
@@ -40,12 +49,8 @@ def product_binary(alpha: np.ndarray) -> np.ndarray:
     return a >= 128
 
 
-def deleted_product_score(rgb: np.ndarray, alpha: np.ndarray) -> float:
-    """Share of the frame removed by ``alpha`` that is not backdrop-like.
-
-    ``rgb`` is HxWx3 RGB (PIL order, not OpenCV BGR); ``alpha`` is the product
-    alpha map (255 = product). Same shape; returns a value in 0..1.
-    """
+def _removed_opened(rgb: np.ndarray, alpha: np.ndarray) -> np.ndarray:
+    """Binary (uint8 0/1) map of removed non-backdrop pixels after the 9x9 opening."""
     rgb = np.asarray(rgb)
     if rgb.ndim != 3 or rgb.shape[2] != 3:
         raise ValueError(f"rgb must be HxWx3, got shape {rgb.shape}")
@@ -60,11 +65,35 @@ def deleted_product_score(rgb: np.ndarray, alpha: np.ndarray) -> float:
     sat = cv2.cvtColor(rgb, cv2.COLOR_RGB2HSV)[..., 1]
     backdrop = (gray > BACKDROP_MAX_GRAY) & (sat < BACKDROP_MAX_SAT)
     bad = ((~product) & ~backdrop).astype(np.uint8)
-    opened = cv2.morphologyEx(bad, cv2.MORPH_OPEN, np.ones(OPEN_KERNEL, np.uint8))
-    return float(opened.mean())
+    return cv2.morphologyEx(bad, cv2.MORPH_OPEN, np.ones(OPEN_KERNEL, np.uint8))
+
+
+def deleted_product_score(rgb: np.ndarray, alpha: np.ndarray) -> float:
+    """Share of the frame removed by ``alpha`` that is not backdrop-like.
+
+    ``rgb`` is HxWx3 RGB (PIL order, not OpenCV BGR); ``alpha`` is the product
+    alpha map (255 = product). Same shape; returns a value in 0..1.
+    """
+    return float(_removed_opened(rgb, alpha).mean())
+
+
+def removed_blob_score(rgb: np.ndarray, alpha: np.ndarray) -> float:
+    """Largest connected removed non-backdrop component, as a share of the frame."""
+    opened = _removed_opened(rgb, alpha)
+    if not opened.any():
+        return 0.0
+    count, _labels, stats, _ = cv2.connectedComponentsWithStats(opened, 8)
+    if count <= 1:
+        return 0.0
+    largest = int(stats[1:, cv2.CC_STAT_AREA].max())
+    return float(largest) / float(opened.size)
 
 
 def is_flagged(score: float, threshold: float = REVIEW_THRESHOLD) -> bool:
+    return bool(float(score) > float(threshold))
+
+
+def is_blob_flagged(score: float, threshold: float = REMOVED_BLOB_THRESHOLD) -> bool:
     return bool(float(score) > float(threshold))
 
 

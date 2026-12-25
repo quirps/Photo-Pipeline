@@ -134,6 +134,31 @@ def test_deleted_product_flag_blind_spot_light_grey():
         dpf.deleted_product_score(light_grey, np.zeros((64, 64), dtype=np.uint8))
 
 
+def test_removed_blob_flags_one_deleted_object_but_not_spread_holes():
+    import numpy as np
+
+    dpf = _load_flag()
+    # Light backdrop ring with a dark product field; mask keeps only a small
+    # centre patch, so one large removed dark blob surrounds it.
+    frame = _rgb_array((235, 235, 235), size=(120, 120))
+    frame[20:100, 20:100] = (40, 42, 46)
+    alpha = np.zeros((120, 120), dtype=np.uint8)
+    alpha[50:70, 50:70] = 255
+    blob = dpf.removed_blob_score(frame, alpha)
+    assert blob > dpf.REMOVED_BLOB_THRESHOLD
+    assert dpf.is_blob_flagged(blob)
+
+    # Same dark field with many separate removed holes: total removed is high
+    # but no single hole is large, so the blob warning stays quiet.
+    holed = _rgb_array((90, 40, 40), size=(120, 120))
+    alpha2 = np.full((120, 120), 255, dtype=np.uint8)
+    for y in (8, 40, 72, 100):
+        for x in (8, 40, 72, 100):
+            alpha2[y:y + 12, x:x + 12] = 0
+    assert dpf.deleted_product_score(holed, alpha2) > 0.05
+    assert dpf.removed_blob_score(holed, alpha2) < dpf.REMOVED_BLOB_THRESHOLD
+
+
 def test_deleted_product_flag_cli_writes_sorted_csv(tmp_path):
     import numpy as np
 
