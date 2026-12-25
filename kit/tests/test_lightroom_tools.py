@@ -3,6 +3,7 @@ import json
 import sys
 from pathlib import Path
 
+import pytest
 from PIL import Image
 
 
@@ -79,3 +80,77 @@ def test_build_export_packages_ok_and_skipped_rows(tmp_path):
     assert (pkg / "masks" / f"{stem_ok}.png").is_file()
     assert (work / "exports" / "test-pkg.zip").is_file()
     assert (pkg / "HANDOFF.md").is_file()
+
+
+def _load_flag():
+    tools = Path(__file__).resolve().parents[1] / "tools" / "lightroom"
+    if str(tools) not in sys.path:
+        sys.path.insert(0, str(tools))
+    import deleted_product_flag  # type: ignore
+
+    return deleted_product_flag
+
+
+def _rgb_array(color, size=(96, 96)):
+    import numpy as np
+
+    arr = np.empty((size[1], size[0], 3), dtype=np.uint8)
+    arr[:] = color
+    return arr
+
+
+def test_deleted_product_flag_scores_removed_nonbackdrop():
+    import numpy as np
+
+    dpf = _load_flag()
+    rgb = _rgb_array((235, 235, 235))
+    rgb[24:72, 24:72] = (200, 30, 30)
+    alpha = np.zeros((96, 96), dtype=np.uint8)
+    alpha[24:72, 24:72] = 255
+    assert dpf.deleted_product_score(rgb, alpha) == 0.0
+    assert not dpf.is_flagged(dpf.deleted_product_score(rgb, alpha))
+
+    # Whole red product removed: almost the whole frame is lost product.
+    red = _rgb_array((190, 40, 40))
+    removed = dpf.deleted_product_score(red, np.zeros((96, 96), dtype=np.uint8))
+    assert removed > dpf.REVIEW_THRESHOLD
+    assert dpf.is_flagged(removed)
+
+    # Float alpha (0..1) matches uint8 alpha (0..255).
+    soft = alpha.astype(np.float32) / 255.0
+    assert dpf.deleted_product_score(rgb, alpha) == pytest.approx(
+        dpf.deleted_product_score(rgb, soft)
+    )
+
+
+def test_deleted_product_flag_blind_spot_light_grey():
+    import numpy as np
+
+    dpf = _load_flag()
+    light_grey = _rgb_array((185, 185, 182))
+    alpha = np.zeros((96, 96), dtype=np.uint8)
+    assert dpf.deleted_product_score(light_grey, alpha) < 0.05
+    with pytest.raises(ValueError):
+        dpf.deleted_product_score(light_grey, np.zeros((64, 64), dtype=np.uint8))
+
+
+def test_deleted_product_flag_cli_writes_sorted_csv(tmp_path):
+    import numpy as np
+
+    dpf = _load_flag()
+    images = tmp_path / "images"
+    masks = tmp_path / "masks"
+    images.mkdir()
+    masks.mkdir()
+    Image.fromarray(_rgb_array((220, 220, 220), size=(64, 64))).save(images / "clean.jpg")
+    Image.fromarray(_rgb_array((190, 40, 40), size=(64, 64))).save(images / "lost.jpg")
+    clean = np.zeros((64, 64), dtype=np.uint8)
+    clean[16:48, 16:48] = 255
+    Image.fromarray(clean).save(masks / "clean.png")
+    Image.fromarray(np.zeros((64, 64), dtype=np.uint8)).save(masks / "lost.png")
+    out = tmp_path / "flags.csv"
+    assert dpf.main([str(images), str(masks), str(out)]) == 0
+    rows = list(csv.DictReader(out.open(encoding="utf-8")))
+    assert [r["id"] for r in rows] == ["lost", "clean"]
+    assert float(rows[0]["score"]) > dpf.REVIEW_THRESHOLD
+    assert float(rows[1]["score"]) == 0.0
