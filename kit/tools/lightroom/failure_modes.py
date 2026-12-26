@@ -42,6 +42,9 @@ SHADOW_BLOB_FRAME = 0.0005
 # jagged boundary threshold on contour residual RMS (pixels at 900px)
 JAGGED_RMS = 0.30
 JAGGED_SMOOTH_SIGMA = 4.0
+# larger-scale waviness (bumps a few px wide) alongside pixel stair-stepping;
+# Lightroom targets have ~equal rms4 but clearly lower rms8 on wavy base masks.
+WAVINESS_SIGMA = 8.0
 
 
 def _bool_mask(a) -> np.ndarray:
@@ -58,7 +61,7 @@ def _bool_mask(a) -> np.ndarray:
 
 
 def _periodic_gaussian(v: np.ndarray, sigma: float) -> np.ndarray:
-    r = max(1, int(round(3 * sigma)))
+    r = max(1, min(int(round(3 * sigma)), max(1, len(v) - 1)))
     x = np.arange(-r, r + 1, dtype=np.float32)
     k = np.exp(-0.5 * (x / sigma) ** 2)
     k = k / k.sum()
@@ -66,21 +69,28 @@ def _periodic_gaussian(v: np.ndarray, sigma: float) -> np.ndarray:
     return np.convolve(padded, k, mode="valid")
 
 
+def contour_residual_rms(pred: np.ndarray, sigma: float) -> float:
+    """RMS distance (px) from the largest external contour to its periodic smoother."""
+    counts, _ = cv2.findContours(pred.astype(np.uint8), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
+    if not counts:
+        return 0.0
+    c = max(counts, key=cv2.contourArea)
+    pts = c[:, 0, :].astype(np.float32)
+    if len(pts) < 40:
+        return 0.0
+    xs = _periodic_gaussian(pts[:, 0], sigma)
+    ys = _periodic_gaussian(pts[:, 1], sigma)
+    res = np.sqrt((pts[:, 0] - xs) ** 2 + (pts[:, 1] - ys) ** 2)
+    return float(np.sqrt(np.mean(res ** 2)))
+
+
 def jaggedness(rgb: np.ndarray, pred: np.ndarray) -> tuple[float, float]:
     """Return (contour residual RMS px, object high-frequency level)."""
-    counts, _ = cv2.findContours(pred.astype(np.uint8), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
-    rms = 0.0
-    if counts:
-        c = max(counts, key=cv2.contourArea)
-        pts = c[:, 0, :].astype(np.float32)
-        if len(pts) >= 40:
-            xs = _periodic_gaussian(pts[:, 0], JAGGED_SMOOTH_SIGMA)
-            ys = _periodic_gaussian(pts[:, 1], JAGGED_SMOOTH_SIGMA)
-            res = np.sqrt((pts[:, 0] - xs) ** 2 + (pts[:, 1] - ys) ** 2)
-            rms = float(np.sqrt(np.mean(res ** 2)))
+    pred_b = _bool_mask(pred)
+    rms = contour_residual_rms(pred_b, JAGGED_SMOOTH_SIGMA)
     gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY).astype(np.float32)
     lap = np.abs(cv2.Laplacian(gray, cv2.CV_32F))
-    inner = cv2.erode(pred.astype(np.uint8), np.ones((5, 5), np.uint8)) > 0
+    inner = cv2.erode(pred_b.astype(np.uint8), np.ones((5, 5), np.uint8)) > 0
     hf = float(lap[inner].mean()) if inner.any() else 0.0
     return rms, hf
 
@@ -99,9 +109,11 @@ def evaluate(rgb: np.ndarray, alpha, target=None) -> dict:
     sat = cv2.cvtColor(rgb, cv2.COLOR_RGB2HSV)[..., 1]
 
     # ---- original-only product damage signals ----
-    removed = _removed_opened(rgb, alpha)
+    # pass the normalized bool mask (soft/bool/uint8 inputs all work)
+    pred_u8 = (pred.astype(np.uint8) * 255)
+    removed = _removed_opened(rgb, pred_u8)
     whole_score = float(removed.mean())
-    blob_score = removed_blob_score(rgb, alpha)
+    blob_score = removed_blob_score(rgb, pred_u8)
     whole_flag = whole_score > REVIEW_THRESHOLD
     blob_flag = blob_score > REMOVED_BLOB_THRESHOLD
 
@@ -131,6 +143,7 @@ def evaluate(rgb: np.ndarray, alpha, target=None) -> dict:
         "missed_hole_rate": None,
         "leftover_shadow_score": None,
         "jagged_rms": None,
+        "jagged_rms8": None,
         "object_hf": None,
         "flags": {},
     }
@@ -199,6 +212,7 @@ def evaluate(rgb: np.ndarray, alpha, target=None) -> dict:
     rms, hf = jaggedness(rgb, pred)
     jagged_flag = bool(rms > JAGGED_RMS)
     out["jagged_rms"] = round(rms, 3)
+    out["jagged_rms8"] = round(contour_residual_rms(pred, WAVINESS_SIGMA), 3)
     out["object_hf"] = round(hf, 2)
     if jagged_flag:
         reasons.append("jagged_boundary")

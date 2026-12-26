@@ -255,3 +255,116 @@ def test_deleted_product_flag_cli_writes_sorted_csv(tmp_path):
     assert [r["id"] for r in rows] == ["lost", "clean"]
     assert float(rows[0]["score"]) > dpf.REVIEW_THRESHOLD
     assert float(rows[1]["score"]) == 0.0
+
+
+def _load_mask_tool(name):
+    tools = Path(__file__).resolve().parents[1] / "tools" / "lightroom"
+    if str(tools) not in sys.path:
+        sys.path.insert(0, str(tools))
+    return __import__(name)
+
+
+def test_mask_smooth_adaptive_edge_and_protection():
+    import numpy as np
+
+    ms = _load_mask_tool("mask_smooth")
+    # Smooth object on white paper: strong smoothing + soft edge.
+    import cv2
+    rgb = np.full((160, 160, 3), 235, dtype=np.uint8)
+    rgb[40:120, 40:120] = 120
+    rgb = cv2.GaussianBlur(rgb, (0, 0), 4)
+    mask = np.zeros((160, 160), dtype=bool)
+    mask[40:120, 40:120] = True
+    soft, info = ms.adaptive_smooth(rgb, mask)
+    assert soft.shape == mask.shape
+    assert 0.0 <= float(soft.min()) and float(soft.max()) <= 1.0
+    assert info["low_detail_band_frac"] > 0.8
+    mid = soft[36:44, 40:120]
+    assert float(((mid > 0.05) & (mid < 0.95)).mean()) > 0.0
+    # whole-frame mask stays opaque (no NaN from an empty background)
+    full, _ = ms.adaptive_smooth(rgb, np.ones((40, 40), dtype=bool))
+    assert np.isfinite(full).all() and float(full.min()) == 1.0
+    # thin high-contrast wire is protected (weak smoothing)
+    thin = np.zeros((160, 160), dtype=bool)
+    thin[78:81, 20:140] = True
+    line_rgb = np.full((160, 160, 3), 235, dtype=np.uint8)
+    line_rgb[78:81, 20:140] = 20
+    _, thin_info = ms.adaptive_smooth(line_rgb, thin)
+    assert thin_info["sigma_mean_band"] <= ms.S_MIN + 0.05
+
+
+def test_mask_rules_full_frame_light_and_whole_frame():
+    import numpy as np
+
+    mr = _load_mask_tool("mask_rules")
+    rng = np.random.default_rng(3)
+    textured = rng.integers(110, 190, size=(200, 200, 3), dtype=np.uint8)
+    base = np.zeros((200, 200), dtype=bool)
+    base[30:170, 30:170] = True
+    assert mr.is_full_frame_light(textured, base) is True
+    flat = np.full((200, 200, 3), 240, dtype=np.uint8)
+    flat_base = np.zeros((200, 200), dtype=bool)
+    flat_base[50:150, 50:150] = True
+    assert mr.is_full_frame_light(flat, flat_base) is False
+    red = np.full((80, 80, 3), (190, 40, 40), dtype=np.uint8)
+    whole, info = mr.should_whole_frame(red, np.zeros((80, 80), dtype=np.uint8))
+    assert whole is True and info["del_score"] > mr.WHOLE_DEL_THRESHOLD
+
+
+def test_mask_rules_blob_recovery_skips_dark_shadow():
+    import cv2
+    import numpy as np
+
+    mr = _load_mask_tool("mask_rules")
+    rgb = np.full((120, 120, 3), 235, dtype=np.uint8)
+    rgb[20:50, 20:50] = (170, 30, 30)      # colored product blob
+    rgb[60:90, 60:90] = (40, 40, 42)       # dark low-sat shadow blob
+    alpha = np.zeros((120, 120), dtype=np.uint8)
+    base = np.zeros((120, 120), dtype=bool)
+    base[100:110, 100:110] = True
+    out, added = mr.recover_removed_blobs(rgb, alpha, base)
+    assert added == 1
+    assert out[30, 30] and not out[70, 70]
+
+
+def test_mask_rules_remove_rail_keeps_product():
+    import numpy as np
+
+    mr = _load_mask_tool("mask_rules")
+    rgb = np.full((300, 300, 3), 240, dtype=np.uint8)
+    rgb[100:124, :] = (10, 10, 10)
+    rgb[60:260, 130:170] = (120, 140, 160)
+    mask = np.zeros((300, 300), dtype=bool)
+    mask[100:124, :] = True
+    mask[60:260, 130:170] = True
+    out, removed = mr.remove_rail(rgb, mask)
+    assert removed == 1
+    assert not out[110, 10]
+    assert not out[110, 290]
+    assert out[110, 150] and out[200, 150]
+
+
+def test_failure_modes_waviness_metric_and_small_contour():
+    import cv2
+    import numpy as np
+
+    fm = _load_mask_tool("failure_modes")
+    rgb = _rgb_array((235, 235, 235), size=(120, 120))
+    rgb[30:90, 30:90] = (190, 40, 40)
+    mask = np.zeros((120, 120), dtype=np.uint8)
+    mask[30:90, 30:90] = 255
+    clean = fm.evaluate(rgb, mask, mask >= 128)
+    assert clean["jagged_rms8"] >= 0
+    # a bumpy edge has higher sigma-8 residual than sigma-4 stair residual
+    wavy = mask.copy()
+    for x in range(30, 90):
+        w = int(round(6 * np.sin((x - 30) / 60 * 2 * np.pi)))
+        if w > 0:
+            wavy[30:30 + w, x] = 0
+    wavy_res = fm.contour_residual_rms(wavy >= 128, fm.WAVINESS_SIGMA)
+    stair_res = fm.contour_residual_rms(wavy >= 128, fm.JAGGED_SMOOTH_SIGMA)
+    assert wavy_res > stair_res > 0
+    # tiny contour does not raise when sigma exceeds contour length
+    tiny = np.zeros((20, 20), dtype=np.uint8)
+    tiny[8:12, 8:12] = 1
+    assert fm.contour_residual_rms(tiny >= 1, 8.0) >= 0.0
