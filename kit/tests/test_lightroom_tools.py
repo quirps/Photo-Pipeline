@@ -159,6 +159,59 @@ def test_removed_blob_flags_one_deleted_object_but_not_spread_holes():
     assert dpf.removed_blob_score(holed, alpha2) < dpf.REMOVED_BLOB_THRESHOLD
 
 
+def _load_failure_modes():
+    tools = Path(__file__).resolve().parents[1] / "tools" / "lightroom"
+    if str(tools) not in sys.path:
+        sys.path.insert(0, str(tools))
+    import failure_modes  # type: ignore
+
+    return failure_modes
+
+
+def test_failure_modes_product_damage_boundary_and_whole():
+    import numpy as np
+
+    fm = _load_failure_modes()
+    rgb = _rgb_array((235, 235, 235), size=(100, 100))
+    rgb[30:70, 30:70] = (190, 40, 40)
+    target = np.zeros((100, 100), dtype=bool)
+    target[30:70, 30:70] = True
+
+    full = np.zeros((100, 100), dtype=np.uint8)
+    full[30:70, 30:70] = 255
+    clean = fm.evaluate(rgb, full, target)
+    assert clean["flags"]["product_damage_boundary"] is False
+    assert clean["flags"]["product_damage_nonboundary"] is False
+    assert clean["flags"]["leftover_shadow_fragment"] is False
+
+    eroded = np.zeros((100, 100), dtype=np.uint8)
+    eroded[32:68, 32:68] = 255
+    edge = fm.evaluate(rgb, eroded, target)
+    assert edge["flags"]["product_damage_boundary"] is True
+    assert edge["flags"]["product_damage_nonboundary"] is False
+
+    whole = fm.evaluate(rgb, np.zeros((100, 100), dtype=np.uint8), target)
+    assert whole["flags"]["product_damage_nonboundary"] is True
+
+
+def test_failure_modes_shadow_fragment_extra_dark_blob():
+    import numpy as np
+
+    fm = _load_failure_modes()
+    rgb = _rgb_array((235, 235, 235), size=(120, 120))
+    rgb[30:90, 30:90] = (190, 40, 40)
+    target = np.zeros((120, 120), dtype=bool)
+    target[30:90, 30:90] = True
+    rgb[85:95, 30:50] = (90, 90, 90)  # dark low-sat shadow blob under product
+    mask = target.copy()
+    mask[85:95, 30:50] = True
+    res = fm.evaluate(rgb, mask.astype(np.uint8) * 255, target)
+    assert res["flags"]["leftover_shadow_fragment"] is True
+
+    clean = fm.evaluate(rgb, target.astype(np.uint8) * 255, target)
+    assert clean["flags"]["leftover_shadow_fragment"] is False
+
+
 def test_mask_bench_small_miss_flag_needs_coherent_component():
     import numpy as np
 
