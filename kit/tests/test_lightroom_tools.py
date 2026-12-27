@@ -368,3 +368,63 @@ def test_failure_modes_waviness_metric_and_small_contour():
     tiny = np.zeros((20, 20), dtype=np.uint8)
     tiny[8:12, 8:12] = 1
     assert fm.contour_residual_rms(tiny >= 1, 8.0) >= 0.0
+
+
+def test_failure_modes_white_blotch_and_kept_background():
+    import numpy as np
+
+    fm = _load_mask_tool("failure_modes")
+    # Dark product with a white notch cut in at the top frame border, bounded by product.
+    rgb = _rgb_array((235, 235, 235), size=(200, 200))
+    rgb[0:190, 20:180] = (40, 40, 45)
+    rgb[0:25, 80:120] = (235, 235, 235)  # white blotch touching the top edge, bounded by product
+    mask = np.zeros((200, 200), dtype=bool)
+    mask[0:190, 20:180] = True
+    mask[0:25, 80:120] = False
+    res = fm.evaluate(rgb, mask.astype(np.uint8) * 255, mask)
+    assert res["flags"]["white_product_removed"] is True
+    assert res["white_blotch_area"] > 0
+    clean = np.zeros((200, 200), dtype=bool)
+    clean[0:190, 20:180] = True
+    assert fm.evaluate(rgb, clean.astype(np.uint8) * 255, clean)["flags"]["white_product_removed"] is False
+
+    # Whole-frame mask over a bright smooth corner keeps old background.
+    frame = _rgb_array((150, 150, 150), size=(120, 120))
+    frame[0:28, 88:120] = (232, 232, 230)
+    full = np.ones((120, 120), dtype=bool)
+    assert fm.evaluate(frame, full.astype(np.uint8) * 255, full)["flags"]["kept_background"] is True
+    solid = _rgb_array((120, 60, 50), size=(120, 120))
+    assert fm.evaluate(solid, full.astype(np.uint8) * 255, full)["flags"]["kept_background"] is False
+
+
+def test_mode_router_routes_transparent_white_gaps_and_cutout():
+    import numpy as np
+
+    mr = _load_mask_tool("mode_router")
+    # Dark product on white paper -> cutout
+    rgb = _rgb_array((235, 235, 235), size=(120, 120))
+    rgb[30:90, 30:90] = (40, 60, 110)
+    mask = np.zeros((120, 120), dtype=bool)
+    mask[30:90, 30:90] = True
+    assert mr.assess(rgb, mask)["recommended"] == "cutout"
+
+    # Clear/white product on white paper -> bg_match
+    pale = _rgb_array((235, 235, 235), size=(120, 120))
+    pale[30:90, 30:90] = (226, 226, 224)
+    assert mr.assess(pale, mask)["recommended"] == "bg_match"
+
+    # White doily with many holes -> bg_match
+    lace = _rgb_array((236, 236, 236), size=(140, 140))
+    lm = np.zeros((140, 140), dtype=bool)
+    lm[20:120, 20:120] = True
+    for y in range(26, 116, 10):
+        for x in range(26, 116, 10):
+            lm[y:y + 4, x:x + 4] = False
+    lace[lm] = (214, 210, 198)
+    rec = mr.assess(lace, lm)
+    assert rec["recommended"] == "bg_match"
+    assert "many_holes" in rec["reasons"] or "white_product" in rec["reasons"]
+
+    # Whole-frame close-up -> whole_frame
+    full = np.ones((120, 120), dtype=bool)
+    assert mr.assess(rgb, full)["recommended"] == "whole_frame"

@@ -109,3 +109,34 @@ sigma, bfl-disagreement shadow subtraction (removed real product), union/isnet/u
 - Tests: `.ai\harness\lightroom-mask-iteration3-2026-12-25\.venv\Scripts\python.exe -m pytest kit\tests\test_lightroom_tools.py -q`.
 - Re-run pipeline: `finalize_candidate.py` -> `run_pending.py` -> `run_evals.py` -> `build_report.py`.
 - Prior handoff: `kit/docs/lightroom-mask-trial-1-handoff-2026-12-26.md`.
+
+## Update 2026-12-27: new founder labels, efficacy + eval status
+
+- Trial-1 label store now has 53 labels: **41 pass, 6 maybe, 5 fail, 1 note** (45 new
+  since 2026-12-26 14:00: 36 pass, 3 maybe, 5 fail, 1 note). Candidate page verdicts
+  improved substantially; the 5 current fails are:
+  - `corpus_NRC25198__0003` "old background showing top right": the whole-frame light
+    rule kept a 6.8k px bright paper corner (0.84% frame, gray 212, sat 12).
+  - `corpus_NRC25253__0005` "two white blotches at top of shirt": mask (and Lightroom)
+    removed 1771 + 3370 px bright regions enclosed by the shirt.
+  - `new_2026-12-14_0094`: residual 3217 px light-grey plate chunk; isnet/u2net recover
+    100%, bfl 0%.
+  - `2026-12-17_0651_NRC25520`: laces sliver 784 px; isnet 66% / u2net 42%.
+  - `corpus_NNB5805__0002` "shadow in inner leg": 3633 px extra blob between legs,
+    84% already in base (shadow/bounce tint, gray 106 sat 69).
+- 6 maybes: `IMG_0104` (top jags), `0652` (lace shadows), `0485` (hanger top jags),
+  `0334` (thin 1-3 px side strips missing, eroded indents), `orphan` (rail trace 984 px
+  + 1,086 px over-cut at pants), `0670` (shadow vs black boot); `0673` note = same.
+- New review-only eval signals in `failure_modes.py`:
+  - `white_product_removed` (removed bright low-sat region enclosed >= 0.67 by product,
+    area >= 0.18% frame): catches `NRC25253__0005`, 0 pass false flags.
+  - `kept_background` (whole-frame mask with a bright smooth paper corner >= 0.3%
+    frame): catches `NRC25198__0003`, 0 pass false flags.
+  - `jagged_rms8` already added; existing eval over-flags on the 53 labels:
+    jagged rms4 23/41 passes, boundary 9/41, shadow 5/41 - needs eval v2 thresholds.
+- Eval coverage on the 5 fails: 0094 (nonboundary), 0651 (boundary/jagged),
+  NNB5805 (jagged only - shadow miss), NRC25198__0003 (kept_background),
+  NRC25253__0005 (white_product_removed). Shadow-vs-dark-product (0670/0673) and
+  shadow-in-gap (0652, NNB5805) remain uncovered.
+- Background-matcher routing eval: `kit/docs/lightroom-mask-bgmatcher-eval-2026-12-27.md`
+  (`kit/tools/lightroom/mode_router.py`, report `http://127.0.0.1:8797/`).

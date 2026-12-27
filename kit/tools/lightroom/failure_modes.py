@@ -46,6 +46,21 @@ JAGGED_SMOOTH_SIGMA = 4.0
 # Lightroom targets have ~equal rms4 but clearly lower rms8 on wavy base masks.
 WAVINESS_SIGMA = 8.0
 
+# white-blotch product damage: bright, low-saturation background-like pixels
+# removed from inside the product silhouette (surrounded/enclosed by product).
+WHITE_BLOTCH_GRAY = 195
+WHITE_BLOTCH_SAT = 25
+WHITE_BLOTCH_MIN_FRAME = 0.0018
+WHITE_BLOTCH_ENCLOSURE = 0.67
+
+# kept background on a whole-frame override: a bright smooth paper corner left
+# inside a full-frame mask (e.g. the light-jacket close-up top-right corner).
+KEPT_BG_COV = 0.985
+KEPT_BG_MIN_FRAME = 0.003
+KEPT_BG_GRAY = 200
+KEPT_BG_SAT = 20
+KEPT_BG_TEX = 5.0
+
 
 def _bool_mask(a) -> np.ndarray:
     a = np.asarray(a)
@@ -95,6 +110,62 @@ def jaggedness(rgb: np.ndarray, pred: np.ndarray) -> tuple[float, float]:
     return rms, hf
 
 
+def white_blotch_area(rgb: np.ndarray, pred: np.ndarray) -> float:
+    """Largest removed bright low-sat region enclosed by the product (frame share).
+
+    Catches white product areas the mask (and sometimes Lightroom too) removes:
+    they show as white blotches in the cutout, so Lightroom-target comparison
+    alone cannot see them.
+    """
+    pred = _bool_mask(pred)
+    H, W = pred.shape
+    frame = H * W
+    gray = cv2.cvtColor(np.asarray(rgb), cv2.COLOR_RGB2GRAY)
+    sat = cv2.cvtColor(np.asarray(rgb), cv2.COLOR_RGB2HSV)[..., 1]
+    rem = (~pred) & (gray > WHITE_BLOTCH_GRAY) & (sat < WHITE_BLOTCH_SAT)
+    if not rem.any():
+        return 0.0
+    pp = np.pad(pred.astype(np.uint8), 3, mode="constant", constant_values=1)
+    k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))
+    n, lab, st, _ = cv2.connectedComponentsWithStats(rem.astype(np.uint8), 8)
+    best = 0.0
+    for i in range(1, n):
+        a = int(st[i, cv2.CC_STAT_AREA])
+        if a < max(60, WHITE_BLOTCH_MIN_FRAME * frame) or a > 0.05 * frame:
+            continue
+        comp = (lab == i).astype(np.uint8)
+        cp = np.pad(comp, 3, mode="constant", constant_values=0)
+        ring = (cv2.dilate(cp, k) > 0) & (cp == 0)
+        enc = float(pp[ring].mean()) if ring.any() else 0.0
+        if enc >= WHITE_BLOTCH_ENCLOSURE:
+            best = max(best, a / frame)
+    return float(best)
+
+
+def has_kept_background(rgb: np.ndarray, pred: np.ndarray) -> bool:
+    """Whole-frame override that still keeps a bright smooth paper corner."""
+    pred = _bool_mask(pred)
+    if float(pred.mean()) < KEPT_BG_COV:
+        return False
+    H, W = pred.shape
+    frame = H * W
+    rgb = np.asarray(rgb)
+    gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY).astype(np.float32)
+    sat = cv2.cvtColor(rgb, cv2.COLOR_RGB2HSV)[..., 1].astype(np.float32)
+    tex = cv2.GaussianBlur(np.abs(cv2.Laplacian(gray, cv2.CV_32F, ksize=3)), (0, 0), 2.0)
+    paper = ((gray > KEPT_BG_GRAY) & (sat < KEPT_BG_SAT) & (tex < KEPT_BG_TEX)).astype(np.uint8)
+    n, _lab, st, _ = cv2.connectedComponentsWithStats(paper, 8)
+    for i in range(1, n):
+        x, y, w, h, a = st[i]
+        if a < KEPT_BG_MIN_FRAME * frame:
+            continue
+        touches_x = x <= 1 or x + w >= W - 1
+        touches_y = y <= 1 or y + h >= H - 1
+        if touches_x and touches_y:
+            return True
+    return False
+
+
 def evaluate(rgb: np.ndarray, alpha, target=None) -> dict:
     """Evaluate the failure modes for one image/mask pair."""
     rgb = np.asarray(rgb)
@@ -142,6 +213,8 @@ def evaluate(rgb: np.ndarray, alpha, target=None) -> dict:
         "missed_boundary_rate": None,
         "missed_hole_rate": None,
         "leftover_shadow_score": None,
+        "white_blotch_area": 0.0,
+        "kept_background": False,
         "jagged_rms": None,
         "jagged_rms8": None,
         "object_hf": None,
@@ -209,6 +282,16 @@ def evaluate(rgb: np.ndarray, alpha, target=None) -> dict:
         boundary = False
         shadow_flag = False
 
+    wb_area = white_blotch_area(rgb, pred) if not pred.all() else 0.0
+    white_blotch = bool(wb_area > 0.0)
+    out["white_blotch_area"] = round(wb_area, 5)
+    if white_blotch:
+        reasons.append("white_product_removed")
+    kept_bg = has_kept_background(rgb, pred)
+    out["kept_background"] = bool(kept_bg)
+    if kept_bg:
+        reasons.append("kept_background")
+
     rms, hf = jaggedness(rgb, pred)
     jagged_flag = bool(rms > JAGGED_RMS)
     out["jagged_rms"] = round(rms, 3)
@@ -221,6 +304,8 @@ def evaluate(rgb: np.ndarray, alpha, target=None) -> dict:
         "product_damage_nonboundary": bool(nonboundary),
         "product_damage_boundary": bool(boundary),
         "leftover_shadow_fragment": bool(shadow_flag),
+        "white_product_removed": bool(white_blotch),
+        "kept_background": bool(kept_bg),
         "jagged_boundary": bool(jagged_flag),
         "hole_policy": bool(hole_policy),
         "reasons": reasons,
