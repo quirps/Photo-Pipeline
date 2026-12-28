@@ -493,3 +493,28 @@ def test_mode_router_guards_mask_trust():
     rec3 = mr.assess(rgb3, mask3)
     assert rec3["recommended"] == "cutout"
     assert "fragmented_white_product" in rec3["guards"]
+
+
+def test_mask_rules_fill_dark_perforations():
+    import numpy as np
+
+    mr = _load_mask_tool("mask_rules")
+    rgb = _rgb_array((236, 236, 236), size=(160, 160))
+    rgb[30:130, 30:130] = (35, 35, 38)
+    base = np.zeros((160, 160), dtype=bool)
+    base[30:130, 30:130] = True
+    coords = [(y, x) for y in range(38, 90, 8) for x in range(38, 90, 8)]
+    mask = base.copy()
+    for y, x in coords:
+        rgb[y:y + 4, x:x + 4] = (25, 25, 28)
+        mask[y:y + 4, x:x + 4] = False
+    out, n = mr.fill_dark_perforations(rgb, mask)
+    assert n == len(coords)
+    assert int(out.sum()) == int(mask.sum()) + 16 * len(coords)
+    # a few dark gaps (below PERF_MIN_HOLES) are left untouched
+    mask2 = base.copy()
+    rgb2 = rgb.copy()
+    for y, x in coords[:5]:
+        mask2[y:y + 4, x:x + 4] = False
+    out2, n2 = mr.fill_dark_perforations(rgb2, mask2)
+    assert n2 == 0 and np.array_equal(out2, mask2)

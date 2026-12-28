@@ -11,6 +11,9 @@ Rules (all deterministic, no model training):
   not a tiny thin structure (hanger wires scatter into thousands of fragments).
 - rail removal: drop a dark, thin, full-width horizontal bar (rail) bridging
   opposite frame borders.
+- perforation fill: when a solid dark product's mask punches >= 10 small dark
+  enclosed holes (vent/grille/speaker perforations), fill them so the cutout
+  keeps the product's real appearance instead of showing background dots.
 
 A rejected hypothesis: subtracting dark low-sat blobs that birefnet-lite
 excludes removed real product on many cases (only helped 2 of 9 cases it fired on)
@@ -48,6 +51,16 @@ RAIL_TMIN = 12
 RAIL_TMAX = 45
 RAIL_MIN_LEN = 60
 RAIL_DARK = 45
+
+PERF_MIN_AREA_FRAC = 0.00005
+PERF_MAX_AREA_FRAC = 0.001
+PERF_GRAY = 110
+PERF_SAT = 70
+PERF_MIN_HOLES = 10
+# after perforation mode triggers, also fill small non-backdrop holes/notches
+# (glare triangles, border-touching notches) up to this size; the main outer
+# backdrop component is never filled.
+PERF_FILL_MAX_FRAC = 0.006
 
 
 def _rgb(rgb) -> np.ndarray:
@@ -246,6 +259,53 @@ def remove_rail(rgb, mask: np.ndarray, tmin: int = RAIL_TMIN, tmax: int = RAIL_T
     return mask & ~sel, 1
 
 
+def fill_dark_perforations(rgb, mask: np.ndarray) -> tuple[np.ndarray, int]:
+    """Fill many small dark enclosed holes (vents/grille) in a dark product.
+
+    Only fires when at least PERF_MIN_HOLES qualifying holes exist, so lace,
+    cable bundles and mesh with a few dark gaps are untouched.
+    """
+    pred = np.asarray(mask, dtype=bool)
+    H, W = pred.shape
+    frame = H * W
+    gray, sat = _gray_sat(rgb)
+    inv = (~pred).astype(np.uint8)
+    n, lab, st, _ = cv2.connectedComponentsWithStats(inv, 4)
+    min_a = max(16, int(PERF_MIN_AREA_FRAC * frame))
+    max_a = int(PERF_MAX_AREA_FRAC * frame)
+    cands = []
+    for i in range(1, n):
+        x, y, w, h, a = st[i]
+        if x == 0 or y == 0 or x + w >= W or y + h >= H:
+            continue
+        if a < min_a or a > max_a:
+            continue
+        comp = lab == i
+        if float(np.median(gray[comp])) < PERF_GRAY and float(np.median(sat[comp])) < PERF_SAT:
+            cands.append(i)
+    if len(cands) < PERF_MIN_HOLES:
+        return pred, 0
+    # perforation mode: also fill every other small background component
+    # (glare vents, border-touching notches) except the main outer backdrop.
+    n2, lab2, st2, _ = cv2.connectedComponentsWithStats(inv, 8)
+    big = 0
+    if n2 > 1:
+        areas = [(int(st2[i, cv2.CC_STAT_AREA]), i) for i in range(1, n2)]
+        big = max(areas)[1]
+    max_fill = int(PERF_FILL_MAX_FRAC * frame)
+    out = pred.copy()
+    filled = 0
+    for i in range(1, n2):
+        if i == big:
+            continue
+        a = int(st2[i, cv2.CC_STAT_AREA])
+        if a > max_fill:
+            continue
+        out |= lab2 == i
+        filled += 1
+    return out, filled
+
+
 def is_flagged(rgb, alpha, base: np.ndarray, target_fn=None) -> bool:
     """Same eval-flag gate as the trial candidate: when is the base mask suspicious?"""
     rgb = _rgb(rgb)
@@ -290,4 +350,8 @@ def repair_mask(rgb, alpha, bfl: np.ndarray | None = None, *, base: np.ndarray |
     if n_rail:
         info["rail_removed"] = 1
         info["rules"].append("rail_removed")
+    pred, n_perf = fill_dark_perforations(rgb, pred)
+    if n_perf:
+        info["perforations_filled"] = n_perf
+        info["rules"].append("perforations_filled")
     return pred, info

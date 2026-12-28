@@ -102,7 +102,7 @@ Masks may be `.npy` or `.png`; images `<id>.jpg`.
 | Item | Verdict | Diagnosis | Router v2 |
 |---|---|---|---|
 | `2026-12-17_0212_NBC15708` (recipe card) | fail ("daange") | mask fragments the white card; bg-match paints paper over it | `fragmented_white_product` guard -> cutout |
-| `p20_1629_0109` (router grille) | fail ("damage") | 223 vent holes read as gaps; paper fills them with white dots | gaps gated to light/transparent products -> cutout |
+| `p20_1629_0109` (router grille) | fail ("damage") | vent holes are real gaps, but punching them transparent/paper makes the product look wrong | gaps gated to light/transparent products -> cutout, plus `mask_rules.fill_dark_perforations` fills the vents (cov .611 -> .698, holes 0); cutout now matches the original router |
 | `p20_1634_0048` (leather macro) | fail ("product damage") | mask misses the dark shoe; contaminated backdrop fooled low-contrast | `mask_misses_product` guard (leak .55) -> cutout |
 | `h50_NMB16365__0001` (clear glasses) | maybe ("gradient in the transparent glass ... we may want to try and match") | renderer keeps the original gradient inside glass | stays bg_match; renderer refinement note |
 
