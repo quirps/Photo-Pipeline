@@ -428,3 +428,28 @@ def test_mode_router_routes_transparent_white_gaps_and_cutout():
     # Whole-frame close-up -> whole_frame
     full = np.ones((120, 120), dtype=bool)
     assert mr.assess(rgb, full)["recommended"] == "whole_frame"
+
+
+def test_failure_modes_background_remnant_shadow_gap():
+    import numpy as np
+
+    fm = _load_mask_tool("failure_modes")
+    H = W = 240
+    rgb = np.full((H, W, 3), 235, dtype=np.uint8)
+    rgb[30:170, 20:100] = (60, 90, 140)
+    rgb[30:170, 124:220] = (60, 90, 140)
+    # shadowed gap between limbs; the shadow continues just outside the mask and fades
+    for y in range(30, 180):
+        rgb[y, 100:124] = (200, 196, 194)
+    for y in range(180, 220):
+        t = (y - 180) / 39.0
+        col = np.array([200, 196, 194], dtype=np.float32) * (1 - t) + np.array([235, 235, 235], dtype=np.float32) * t
+        rgb[y, 100:124] = col.astype(np.uint8)
+    mask = np.zeros((H, W), dtype=bool)
+    mask[30:170, 20:220] = True
+    res = fm.evaluate(rgb, mask.astype(np.uint8) * 255, mask)
+    assert res["flags"]["background_remnant"] is True
+    assert res["background_remnant_area"] > 0
+    solid = np.full((H, W, 3), 235, dtype=np.uint8)
+    solid[30:170, 20:220] = (60, 90, 140)
+    assert fm.evaluate(solid, mask.astype(np.uint8) * 255, mask)["flags"]["background_remnant"] is False

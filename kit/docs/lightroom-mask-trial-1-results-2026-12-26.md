@@ -140,3 +140,5 @@ sigma, bfl-disagreement shadow subtraction (removed real product), union/isnet/u
   shadow-in-gap (0652, NNB5805) remain uncovered.
 - Background-matcher routing eval: `kit/docs/lightroom-mask-bgmatcher-eval-2026-12-27.md`
   (`kit/tools/lightroom/mode_router.py`, report `http://127.0.0.1:8797/`).
+- Added `background_remnant` (smooth neutral region darker than the backdrop, connected to the outside across a very weak edge, 0.2-8% frame; neutral product-dominant items skipped): catches `corpus_NNB5805__0002` inner-leg shadow and `new_2026-12-14_0094`, 0 pass false flags (4 flags/123, 2 unlabelled).
+- Previewers refreshed: trial-1 `http://127.0.0.1:8796/` has a "Background-match candidates (23)" chip + badges and the updated eval table (53 candidate labels, new signals); background-matcher showcase `http://127.0.0.1:8797/` now opens on the bg_match showcase (27 items, table with anchors, cutout vs real paper-matched render).

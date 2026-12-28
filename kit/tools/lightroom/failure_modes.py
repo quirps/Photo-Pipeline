@@ -61,6 +61,18 @@ KEPT_BG_GRAY = 200
 KEPT_BG_SAT = 20
 KEPT_BG_TEX = 5.0
 
+# background remnant / swallowed shadow inside the mask: a smooth, neutral
+# region darker than the backdrop, connected to the outside across a very weak
+# boundary (e.g. the shadowed gap between two limbs). Product-dominant neutral
+# items (white fabric, glass) are skipped because they are a mode-router class.
+REMNANT_TEX = 16.0
+REMNANT_CHROMA = 24.0
+REMNANT_GRAD = 10.0
+REMNANT_MIN_FRAME = 0.002
+REMNANT_MAX_FRAME = 0.08
+REMNANT_NEUT_FRAC_MAX = 0.5
+REMNANT_DARK_L = 12.0
+
 
 def _bool_mask(a) -> np.ndarray:
     a = np.asarray(a)
@@ -166,6 +178,51 @@ def has_kept_background(rgb: np.ndarray, pred: np.ndarray) -> bool:
     return False
 
 
+def background_remnant_area(rgb: np.ndarray, pred: np.ndarray) -> float:
+    """Largest smooth neutral shadow/background region inside the mask that is
+    connected to the backdrop across a weak edge (frame share, 0 if none)."""
+    pred = _bool_mask(pred)
+    H, W = pred.shape
+    frame = H * W
+    m8 = pred.astype(np.uint8)
+    bg = cv2.erode((1 - m8).astype(np.uint8), np.ones((5, 5), np.uint8)) > 0
+    if int(bg.sum()) < 200 or float(pred.mean()) > KEPT_BG_COV:
+        return 0.0
+    rgb = np.asarray(rgb)
+    gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY).astype(np.float32)
+    lab = cv2.cvtColor(rgb, cv2.COLOR_RGB2LAB).astype(np.float32)
+    tex = cv2.GaussianBlur(np.abs(cv2.Laplacian(gray, cv2.CV_32F, ksize=3)), (0, 0), 3.0)
+    bglab = np.median(lab[bg], axis=0)
+    cdist = np.sqrt((lab[..., 1] - bglab[1]) ** 2 + (lab[..., 2] - bglab[2]) ** 2)
+    L = lab[..., 0]
+    bgL = float(bglab[0])
+    smooth = tex < REMNANT_TEX
+    neut = smooth & (cdist < REMNANT_CHROMA) & (L > 35)
+    if float(neut[pred].mean()) > REMNANT_NEUT_FRAC_MAX:
+        return 0.0
+    cand = pred & neut & (L < bgL - REMNANT_DARK_L)
+    if not cand.any():
+        return 0.0
+    gx = cv2.Sobel(gray, cv2.CV_32F, 1, 0, ksize=3)
+    gy = cv2.Sobel(gray, cv2.CV_32F, 0, 1, ksize=3)
+    gm = np.sqrt(gx * gx + gy * gy)
+    near_bg = cv2.dilate((~pred).astype(np.uint8), np.ones((5, 5), np.uint8)) > 0
+    n, lc, st, _ = cv2.connectedComponentsWithStats(cand.astype(np.uint8), 8)
+    best = 0.0
+    for i in range(1, n):
+        a = int(st[i, cv2.CC_STAT_AREA])
+        if a < REMNANT_MIN_FRAME * frame or a > REMNANT_MAX_FRAME * frame:
+            continue
+        comp = lc == i
+        adj = comp & near_bg
+        if not adj.any():
+            continue
+        if float(np.median(gm[adj])) > REMNANT_GRAD:
+            continue
+        best = max(best, a / frame)
+    return float(best)
+
+
 def evaluate(rgb: np.ndarray, alpha, target=None) -> dict:
     """Evaluate the failure modes for one image/mask pair."""
     rgb = np.asarray(rgb)
@@ -215,6 +272,7 @@ def evaluate(rgb: np.ndarray, alpha, target=None) -> dict:
         "leftover_shadow_score": None,
         "white_blotch_area": 0.0,
         "kept_background": False,
+        "background_remnant_area": 0.0,
         "jagged_rms": None,
         "jagged_rms8": None,
         "object_hf": None,
@@ -291,6 +349,11 @@ def evaluate(rgb: np.ndarray, alpha, target=None) -> dict:
     out["kept_background"] = bool(kept_bg)
     if kept_bg:
         reasons.append("kept_background")
+    rem_area = background_remnant_area(rgb, pred)
+    remnant = bool(rem_area > 0.0)
+    out["background_remnant_area"] = round(rem_area, 5)
+    if remnant:
+        reasons.append("background_remnant")
 
     rms, hf = jaggedness(rgb, pred)
     jagged_flag = bool(rms > JAGGED_RMS)
@@ -306,6 +369,7 @@ def evaluate(rgb: np.ndarray, alpha, target=None) -> dict:
         "leftover_shadow_fragment": bool(shadow_flag),
         "white_product_removed": bool(white_blotch),
         "kept_background": bool(kept_bg),
+        "background_remnant": bool(remnant),
         "jagged_boundary": bool(jagged_flag),
         "hole_policy": bool(hole_policy),
         "reasons": reasons,

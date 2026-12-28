@@ -92,3 +92,7 @@ Masks may be `.npy` or `.png`; images `<id>.jpg`.
 - Production integration (next): call `assess` in the stage/mask provider; when
   `bg_match`, render with the existing wash/heal paper-matched path; when
   `cutout`, keep the transparent alpha; when `whole_frame`, keep the frame.
+
+## Previewer showcase (updated)
+
+The 8797 report now opens on the **Showcase: bg_match** view (all 27 bg_match routes first, sorted by set and score, with a jump table); switch to All to see the borderline cutout controls. The trial-1 report at 8796 also tags every card with its routing call and adds a **Background-match candidates (23)** chip (17 pairs + 6 pending).
