@@ -50,6 +50,17 @@ LIGHT_NEUTRAL_SAT = 35.0
 LIGHT_NEUTRAL_LAB = 35.0
 MANY_GAPS_RATIO = 0.09
 MANY_HOLES_COUNT = 40
+# Mask-trust guards (from the founder's 2026-12-27 bg-match review):
+# - holes/gaps only justify bg_match on a light/transparent product; on a dark
+#   high-contrast product they are perforations (grille/vents), a mask issue.
+LACE_MIN_P_LUM = 130.0
+# - if the region outside the mask still holds product-like dark/chromatic
+#   textured content, the mask misses product: bg_match would paint paper over it.
+BG_LEAK_MAX = 0.45
+# - a light product whose mask covers < 20% with > 10% gap area is fragmented.
+FRAG_COV_MAX = 0.20
+FRAG_GAP_MIN = 0.10
+FRAG_BRIGHT_MIN = 0.30
 
 
 def _disk(r: int) -> np.ndarray:
@@ -136,6 +147,18 @@ def router_features(rgb: np.ndarray, mask) -> dict:
         b_sat = float(sat[bg].mean()) if bg.any() else 0.0
         bright_low_sat = float(((gray[core] > 195) & (sat[core] < 30)).mean()) if core.any() else 0.0
 
+    # backdrop leakage: product-like content left outside the mask
+    bg_leak = 0.0
+    if not no_backdrop and int(bg.sum()) >= 200:
+        sat_u8 = cv2.cvtColor(rgb, cv2.COLOR_RGB2HSV)[..., 1]
+        tex = cv2.GaussianBlur(np.abs(cv2.Laplacian(gray, cv2.CV_32F, ksize=3)), (0, 0), 2.0)
+        paper = bg & (gray > 200) & (sat_u8 < 45)
+        if int(paper.sum()) < 50:
+            paper = bg & (gray > 170) & (sat_u8 < 60)
+        pl = float(np.median(gray[paper])) if paper.any() else float(np.median(gray[bg]))
+        leak = bg & ((gray < pl - 70) | (sat_u8 > 60)) & (tex > 6)
+        bg_leak = float(leak.sum() / max(1, int(bg.sum())))
+
     # contour edge strength
     er = cv2.erode(m8, np.ones((3, 3), np.uint8)) > 0
     boundary = mask & ~er
@@ -171,6 +194,7 @@ def router_features(rgb: np.ndarray, mask) -> dict:
         "b_sat": round(b_sat, 1),
         "bg_similar": round(bg_similar, 3),
         "bright_low_sat": round(bright_low_sat, 3),
+        "bg_leak": round(bg_leak, 3),
         "edge_med": round(edge_med, 1),
         "weak_edge": round(weak_edge, 3),
         "border_paper": round(border_paper, 3),
@@ -188,6 +212,7 @@ def route_from_features(f: dict) -> dict:
             "recommended": "whole_frame",
             "bg_match_score": 0.0,
             "reasons": ["whole_frame"],
+            "guards": [],
             "component_scores": {"transparency": 0.0, "light_product": 0.0, "gaps_holes": 0.0},
         }
     lab = f.get("lab_delta")
@@ -211,10 +236,14 @@ def route_from_features(f: dict) -> dict:
     )
     if white_neutral or light_neutral:
         light_product = max(light_product, 0.9 if light_neutral else 1.0)
-    gaps = max(
+    gaps_raw = max(
         _clip01((f["gap_ratio"] - MANY_GAPS_RATIO) / 0.08),
         _clip01((f["n_holes"] - MANY_HOLES_COUNT) / 80.0),
     )
+    # holes/gaps only justify the paper matcher on a light/transparent product;
+    # on a dark high-contrast product they are perforations, a mask issue.
+    light_or_clear = f["p_lum"] > LACE_MIN_P_LUM or light_product >= 0.5 or transparency >= 0.5
+    gaps = gaps_raw if light_or_clear else gaps_raw * 0.3
     score = 100.0 * _clip01(max(transparency * 0.9, light_product * 0.85, gaps * 0.9))
     reasons = []
     if lab is not None and lab < LOW_CONTRAST_LAB:
@@ -230,12 +259,22 @@ def route_from_features(f: dict) -> dict:
     if f["n_holes"] >= MANY_HOLES_COUNT:
         reasons.append("many_holes")
     recommended = "bg_match" if score >= BG_MATCH_THRESHOLD else "cutout"
+    guards = []
+    if f.get("bg_leak", 0.0) > BG_LEAK_MAX:
+        guards.append("mask_misses_product")
+    if (f["coverage"] < FRAG_COV_MAX and f["gap_ratio"] > FRAG_GAP_MIN
+            and f["bright_low_sat"] > FRAG_BRIGHT_MIN):
+        guards.append("fragmented_white_product")
+    if guards:
+        recommended = "cutout"
+        reasons = guards + reasons
     if recommended == "bg_match" and not reasons:
         reasons.append("combined_evidence")
     return {
         "recommended": recommended,
         "bg_match_score": round(score, 1),
         "reasons": reasons,
+        "guards": guards,
         "component_scores": {
             "transparency": round(transparency, 3),
             "light_product": round(light_product, 3),
@@ -270,9 +309,9 @@ def main(argv: list[str] | None = None) -> int:
         rec = assess(rgb, mask)
         rec["id"] = iid
         rows.append(rec)
-    fields = ["id", "recommended", "bg_match_score", "reasons", "coverage", "no_backdrop",
+    fields = ["id", "recommended", "bg_match_score", "reasons", "guards", "coverage", "no_backdrop",
               "n_holes", "hole_area_frac", "hole_ratio", "gap_ratio", "lab_delta", "lum_delta",
-              "p_lum", "p_sat", "bg_similar", "bright_low_sat", "edge_med", "weak_edge", "border_paper"]
+              "p_lum", "p_sat", "bg_similar", "bright_low_sat", "bg_leak", "edge_med", "weak_edge", "border_paper"]
     out.parent.mkdir(parents=True, exist_ok=True)
     with out.open("w", newline="", encoding="utf-8") as fh:
         w = csv.DictWriter(fh, fieldnames=fields)
@@ -280,6 +319,7 @@ def main(argv: list[str] | None = None) -> int:
         for r in rows:
             row = {k: r.get(k) for k in fields}
             row["reasons"] = ";".join(r.get("reasons", []))
+            row["guards"] = ";".join(r.get("guards", []))
             w.writerow(row)
     return 0
 

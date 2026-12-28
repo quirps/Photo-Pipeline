@@ -453,3 +453,43 @@ def test_failure_modes_background_remnant_shadow_gap():
     solid = np.full((H, W, 3), 235, dtype=np.uint8)
     solid[30:170, 20:220] = (60, 90, 140)
     assert fm.evaluate(solid, mask.astype(np.uint8) * 255, mask)["flags"]["background_remnant"] is False
+
+
+def test_mode_router_guards_mask_trust():
+    import numpy as np
+
+    mr = _load_mask_tool("mode_router")
+    # dark perforated product (vents) -> holes are a mask issue, not bg_match
+    rgb = _rgb_array((236, 236, 236), size=(160, 160))
+    rgb[30:130, 30:130] = (35, 35, 38)
+    mask = np.zeros((160, 160), dtype=bool)
+    mask[30:130, 30:130] = True
+    for y in range(36, 124, 8):
+        for x in range(36, 124, 8):
+            mask[y:y + 4, x:x + 4] = False
+            rgb[y:y + 4, x:x + 4] = (200, 200, 200)
+    rec = mr.assess(rgb, mask)
+    assert rec["recommended"] == "cutout"
+    assert rec["bg_match_score"] < mr.BG_MATCH_THRESHOLD
+
+    # mask misses product: dark product spills outside the mask -> guard
+    rgb2 = _rgb_array((236, 236, 236), size=(200, 200))
+    rng = np.random.default_rng(5)
+    rgb2[40:180, 40:180] = rng.integers(20, 75, size=(140, 140, 3), dtype=np.uint8)
+    mask2 = np.zeros((200, 200), dtype=bool)
+    mask2[80:120, 80:120] = True
+    rec2 = mr.assess(rgb2, mask2)
+    assert rec2["recommended"] == "cutout"
+    assert "mask_misses_product" in rec2["guards"]
+
+    # fragmented white product -> guard
+    rgb3 = _rgb_array((243, 243, 243), size=(200, 200))
+    rgb3[40:160, 40:160] = (225, 222, 215)
+    mask3 = np.zeros((200, 200), dtype=bool)
+    mask3[60:100, 60:100] = True
+    for y in range(64, 100, 10):
+        for x in range(64, 100, 10):
+            mask3[y:y + 4, x:x + 4] = False
+    rec3 = mr.assess(rgb3, mask3)
+    assert rec3["recommended"] == "cutout"
+    assert "fragmented_white_product" in rec3["guards"]

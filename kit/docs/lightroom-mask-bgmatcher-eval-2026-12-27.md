@@ -27,8 +27,8 @@ visible) vs the real background-matcher output** rendered with
 | Set | n | bg_match | cutout | whole_frame |
 |---|---|---|---|---|
 | 123 Lightroom pairs | 123 | 17 | 96 | 10 |
-| 18 Lightroom `no_mask` | 18 | 4 | 11 | 3 |
-| 39 pending (bfl masks) | 39 | 6 | 31 | 2 |
+| 18 Lightroom `no_mask` | 18 | 3 | 12 | 3 |
+| 39 pending (bfl masks) | 39 | 4 | 33 | 2 |
 
 Calibration facts:
 - Of the founder's 41 passed pair cases, only 4 route `bg_match`:
@@ -41,9 +41,8 @@ Calibration facts:
   cards/tags), 3 whole-frame close-ups, 11 high-contrast multi-item / close-up
   cases where Lightroom failed for reasons other than transparency (cards, power
   supplies, hanger jacket). `no_mask` is not a pure bg_match label.
-- Pending bg_match: `p20_1629_0109` (223 holes), `p20_1634_0010` (low-contrast
-  white), `0011` (light wood cutout parts), `0051` (white paper product),
-  `0057` (white/light apparel edge), `0048` (low-contrast dark apparel macro).
+- Pending bg_match (4): `p20_1634_0010` (low-contrast white), `0011` (light wood
+  cutout parts), `0051` (white paper product), `0057` (white/light apparel edge).
 
 ## Signals and thresholds
 
@@ -58,9 +57,14 @@ coverage >= 0.85 (`whole_frame`).
   neutral core (lum > 195, sat < 35, contrast < 60) / (lum > 160, sat < 35,
   contrast < 35, edge < 60) - catches white doilies/lace, white paper products.
 - **Gaps / holes**: enclosed holes >= 40, or narrow-gap area (background inside a
-  17 px morphological closing) > 9% of mask - catches crochet/doily, grilles,
-  mesh, cable coils. A single handle-loop hole or a few holes with high contrast
-  does not fire.
+  17 px morphological closing) > 9% of mask - catches crochet/doily, mesh, cable
+  coils. Only counts on a light/transparent product (lum > 130 or transparent/
+  white evidence); on a dark high-contrast product holes are perforations
+  (vents/grille), a mask issue.
+- **Mask-trust guards** (override bg_match -> cutout): `mask_misses_product` when
+  > 45% of the region outside the mask is product-like dark/chromatic textured
+  content (paper replacement would erase product); `fragmented_white_product`
+  when a light product's mask covers < 20% with > 10% gap area.
 - Rejected signals during calibration: standalone soft-edge (fired on yellow bowls
   and a cable bundle), hole-area ratio (fired on a basket handle loop), pure hole
   count (fired on a red printed sticker and a cable bundle).
@@ -92,6 +96,19 @@ Masks may be `.npy` or `.png`; images `<id>.jpg`.
 - Production integration (next): call `assess` in the stage/mask provider; when
   `bg_match`, render with the existing wash/heal paper-matched path; when
   `cutout`, keep the transparent alpha; when `whole_frame`, keep the frame.
+
+## Founder review 2026-12-27 (4 items on the showcase)
+
+| Item | Verdict | Diagnosis | Router v2 |
+|---|---|---|---|
+| `2026-12-17_0212_NBC15708` (recipe card) | fail ("daange") | mask fragments the white card; bg-match paints paper over it | `fragmented_white_product` guard -> cutout |
+| `p20_1629_0109` (router grille) | fail ("damage") | 223 vent holes read as gaps; paper fills them with white dots | gaps gated to light/transparent products -> cutout |
+| `p20_1634_0048` (leather macro) | fail ("product damage") | mask misses the dark shoe; contaminated backdrop fooled low-contrast | `mask_misses_product` guard (leak .55) -> cutout |
+| `h50_NMB16365__0001` (clear glasses) | maybe ("gradient in the transparent glass ... we may want to try and match") | renderer keeps the original gradient inside glass | stays bg_match; renderer refinement note |
+
+All four remain visible in the report with the founder verdict; the three guard
+overrides route to `cutout` and show a `guards:` badge. 17 pair bg_match routes
+are unchanged (the 4 passed pairs flagged as safer alternatives still stand).
 
 ## Previewer showcase (updated)
 
