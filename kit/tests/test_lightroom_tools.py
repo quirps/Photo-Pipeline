@@ -518,3 +518,72 @@ def test_mask_rules_fill_dark_perforations():
         mask2[y:y + 4, x:x + 4] = False
     out2, n2 = mr.fill_dark_perforations(rgb2, mask2)
     assert n2 == 0 and np.array_equal(out2, mask2)
+
+
+def test_mask_rules_round2_bright_consensus_and_white_blotch():
+    import numpy as np
+
+    mr = _load_mask_tool("mask_rules")
+    # bright missed region agreed by isnet and u2net adjacent to the mask
+    rgb = _rgb_array((235, 235, 235), size=(200, 200))
+    rgb[60:140, 60:140] = (60, 70, 90)
+    rgb[60:72, 140:160] = (205, 202, 198)  # bright plate area missed by base
+    mask = np.zeros((200, 200), dtype=bool)
+    mask[60:140, 60:140] = True
+    isnet = mask.copy()
+    isnet[60:72, 140:160] = True
+    u2net = isnet.copy()
+    out, n, px = mr.patch_bright_consensus(rgb, mask, isnet, u2net)
+    assert n == 1 and int(out[66, 150]) == 1
+    # one model alone is not enough
+    out2, n2, _ = mr.patch_bright_consensus(rgb, mask, isnet, mask)
+    assert n2 == 0 and int(out2.sum()) == int(mask.sum())
+
+    # white blotch bounded by dark product and the top frame border -> filled
+    rgb2 = _rgb_array((235, 235, 235), size=(200, 200))
+    rgb2[0:190, 20:180] = (40, 40, 45)
+    rng = np.random.default_rng(9)
+    noise = rng.integers(-10, 11, size=(25, 40, 1))
+    rgb2[0:25, 80:120] = np.clip(225 + noise, 0, 255).astype(np.uint8)  # textured white area
+    mask2 = np.zeros((200, 200), dtype=bool)
+    mask2[0:190, 20:180] = True
+    mask2[0:25, 80:120] = False
+    out3, n3, px3 = mr.fill_white_blotches(rgb2, mask2)
+    assert n3 == 1 and int(out3[10, 100]) == 1
+
+
+def test_mask_rules_round2_paper_corner_and_remnant():
+    import numpy as np
+
+    mr = _load_mask_tool("mask_rules")
+    # bright smooth corner trimmed in a whole-frame light mask
+    rgb = _rgb_array((150, 150, 150), size=(240, 240))
+    rgb[0:28, 212:240] = (232, 232, 230)
+    full = np.ones((240, 240), dtype=bool)
+    out, n, removed = mr.trim_paper_corners(rgb, full)
+    assert n == 1 and int(out[10, 225]) == 0 and removed > 0
+    assert int(out.sum()) == int(full.sum()) - removed
+    # bright interior patch (not a corner) is not trimmed
+    rgb2 = _rgb_array((150, 150, 150), size=(240, 240))
+    rgb2[100:128, 100:128] = (232, 232, 230)
+    out2, n2, _ = mr.trim_paper_corners(rgb2, full)
+    assert n2 == 0
+
+    # mid-dark smooth shadow gap inside mask released; very dark product kept
+    H = W = 240
+    rgb3 = np.full((H, W, 3), 235, dtype=np.uint8)
+    rgb3[30:170, 20:100] = (60, 90, 140)
+    rgb3[30:170, 124:220] = (60, 90, 140)
+    for y in range(30, 180):
+        rgb3[y, 100:124] = (150, 140, 138)
+    for y in range(180, 220):
+        t = (y - 180) / 39.0
+        rgb3[y, 100:124] = (np.array([150, 140, 138]) * (1 - t) + np.array([235, 235, 235]) * t).astype(np.uint8)
+    mask3 = np.zeros((H, W), dtype=bool)
+    mask3[30:170, 20:220] = True
+    out3, n3, _ = mr.release_background_remnants(rgb3, mask3)
+    assert n3 == 1 and int(out3[100, 112]) == 0
+    rgb4 = rgb3.copy()
+    rgb4[30:170, 100:124] = (25, 25, 28)  # very dark product-like region
+    out4, n4, _ = mr.release_background_remnants(rgb4, mask3)
+    assert n4 == 0 and int(out4.sum()) == int(mask3.sum())

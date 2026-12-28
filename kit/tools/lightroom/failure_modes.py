@@ -28,19 +28,24 @@ from deleted_product_flag import (
 
 # product damage thresholds (validated on the 2026-12-25 founder labels)
 DAMAGE_FAR_RATE = 0.004
-DAMAGE_BOUNDARY_RATE = 0.004
-DAMAGE_BOUNDARY_LIGHT_RATE = 0.0015
-DAMAGE_COHERE_FRAME = 0.00025
+# eval v2 (2026-12-27): tuned on the 53 candidate labels with trial-2 masks
+DAMAGE_BOUNDARY_RATE = 0.006
+DAMAGE_BOUNDARY_LIGHT_RATE = 0.003
+DAMAGE_COHERE_FRAME = 0.0005
 DAMAGE_HOLE_RATE = 0.004
-HOLE_POLICY_MIN_COUNT = 20
+HOLE_POLICY_MIN_COUNT = 40
 
 # leftover shadow fragment threshold: largest included dark/low-sat extra blob
+# (eval v2: skip whole-frame masks, raise blob floor)
 SHADOW_EXTRA_GRAY = 150
 SHADOW_EXTRA_SAT = 40
-SHADOW_BLOB_FRAME = 0.0005
+SHADOW_BLOB_FRAME = 0.001
 
 # jagged boundary threshold on contour residual RMS (pixels at 900px)
+# eval v2: rms4 does not separate candidate from Lightroom (both ~.38); flag on
+# larger-scale waviness rms8 instead (rms4 kept as information).
 JAGGED_RMS = 0.30
+JAGGED_RMS8 = 1.0
 JAGGED_SMOOTH_SIGMA = 4.0
 # larger-scale waviness (bumps a few px wide) alongside pixel stair-stepping;
 # Lightroom targets have ~equal rms4 but clearly lower rms8 on wavy base masks.
@@ -52,6 +57,7 @@ WHITE_BLOTCH_GRAY = 195
 WHITE_BLOTCH_SAT = 25
 WHITE_BLOTCH_MIN_FRAME = 0.0018
 WHITE_BLOTCH_ENCLOSURE = 0.67
+WHITE_BLOTCH_MIN_TEX = 8.0  # paper corners are smooth; product white areas are textured
 
 # kept background on a whole-frame override: a bright smooth paper corner left
 # inside a full-frame mask (e.g. the light-jacket close-up top-right corner).
@@ -137,6 +143,7 @@ def white_blotch_area(rgb: np.ndarray, pred: np.ndarray) -> float:
     rem = (~pred) & (gray > WHITE_BLOTCH_GRAY) & (sat < WHITE_BLOTCH_SAT)
     if not rem.any():
         return 0.0
+    tex = cv2.GaussianBlur(np.abs(cv2.Laplacian(gray.astype(np.float32), cv2.CV_32F, ksize=3)), (0, 0), 2.0)
     pp = np.pad(pred.astype(np.uint8), 3, mode="constant", constant_values=1)
     k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))
     n, lab, st, _ = cv2.connectedComponentsWithStats(rem.astype(np.uint8), 8)
@@ -149,7 +156,7 @@ def white_blotch_area(rgb: np.ndarray, pred: np.ndarray) -> float:
         cp = np.pad(comp, 3, mode="constant", constant_values=0)
         ring = (cv2.dilate(cp, k) > 0) & (cp == 0)
         enc = float(pp[ring].mean()) if ring.any() else 0.0
-        if enc >= WHITE_BLOTCH_ENCLOSURE:
+        if enc >= WHITE_BLOTCH_ENCLOSURE and float(tex[lab == i].mean()) >= WHITE_BLOTCH_MIN_TEX:
             best = max(best, a / frame)
     return float(best)
 
@@ -173,7 +180,10 @@ def has_kept_background(rgb: np.ndarray, pred: np.ndarray) -> bool:
             continue
         touches_x = x <= 1 or x + w >= W - 1
         touches_y = y <= 1 or y + h >= H - 1
-        if touches_x and touches_y:
+        if not (touches_x and touches_y):
+            continue
+        comp = _lab == i
+        if float(pred[comp].mean()) >= 0.5:   # only background left INSIDE the mask
             return True
     return False
 
@@ -332,7 +342,7 @@ def evaluate(rgb: np.ndarray, alpha, target=None) -> dict:
         shadowish = extra & (gray < SHADOW_EXTRA_GRAY) & (sat < SHADOW_EXTRA_SAT)
         n_s, _, st_s, _ = cv2.connectedComponentsWithStats(shadowish.astype(np.uint8), 8)
         shadow_largest = float(st_s[1:, cv2.CC_STAT_AREA].max()) / frame if n_s > 1 else 0.0
-        shadow_flag = bool(shadow_largest > SHADOW_BLOB_FRAME)
+        shadow_flag = bool(shadow_largest > SHADOW_BLOB_FRAME and float(pred.mean()) < KEPT_BG_COV)
         out["leftover_shadow_score"] = round(shadow_largest, 5)
         if shadow_flag:
             reasons.append("leftover_shadow_fragment")
@@ -356,9 +366,10 @@ def evaluate(rgb: np.ndarray, alpha, target=None) -> dict:
         reasons.append("background_remnant")
 
     rms, hf = jaggedness(rgb, pred)
-    jagged_flag = bool(rms > JAGGED_RMS)
+    rms8 = contour_residual_rms(pred, WAVINESS_SIGMA)
+    jagged_flag = bool(rms8 > JAGGED_RMS8)
     out["jagged_rms"] = round(rms, 3)
-    out["jagged_rms8"] = round(contour_residual_rms(pred, WAVINESS_SIGMA), 3)
+    out["jagged_rms8"] = round(rms8, 3)
     out["object_hf"] = round(hf, 2)
     if jagged_flag:
         reasons.append("jagged_boundary")

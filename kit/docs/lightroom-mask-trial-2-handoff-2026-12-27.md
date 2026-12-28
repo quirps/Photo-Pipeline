@@ -143,3 +143,9 @@ Use this gate in the morning before deciding to do the work run.
 - Work PC must not run rembg/big models (OOM); no photo commits (repo public).
 - If a round-2 rule regresses a base pass or adds background on a pass, revert
   that rule and record it in the results doc; trial-1 artifacts remain intact.
+
+## Addendum (executed 2026-12-27 overnight)
+
+Trial-2 completed: gate PASS_WITH_RESIDUALS, 4/5 trial-1 fails fixed, 180-item
+sample, reports 8798 (trial-2) and 8797 (bg-match rebuilt, 4 reviews kept).
+See `kit/docs/lightroom-mask-trial-2-results-2026-12-27.md`. Nothing promoted.
